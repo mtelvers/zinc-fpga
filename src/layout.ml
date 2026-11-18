@@ -1,0 +1,49 @@
+(* Memory layout and value representation, shared by the hardware and the host
+   tools that build memory images.
+
+   Values are 32 bits, as in 32-bit OCaml:
+   - an integer n is (n lsl 1) lor 1, so ints are 31 bits;
+   - a pointer is the *byte* address of a block's first field (always a multiple
+     of 4), so bit 0 distinguishes the two;
+   - a block's header is the word before its first field:
+     wosize (22 bits) | colour (2 bits) | tag (8 bits).
+
+   Data memory is word-addressed:
+   - word 0 is unused, so a zero pointer never points at a valid block;
+   - words [atom_base, atom_base + 256) are the headers of the 256 zero-sized
+     "atoms", like the runtime's caml_atom_table;
+   - the heap starts at [heap_start] and grows upwards;
+   - the stack starts at [stack_top] and grows downwards (the first push writes
+     word stack_top - 1). *)
+
+open! Base
+
+let word_bits = 32
+let code_bits = 14 (* 16K words of bytecode *)
+let data_bits = 16 (* 64K words (256 KB) of stack + heap *)
+let code_words = 1 lsl code_bits
+let data_words = 1 lsl data_bits
+let atom_base = 1
+let heap_start = atom_base + 256
+let stack_top = data_words
+let mask32 = 0xFFFF_FFFF
+let header ~size ~tag = ((size lsl 10) lor tag) land mask32
+let header_size h = (h land mask32) lsr 10
+let header_tag h = h land 0xFF
+let val_int n = ((n lsl 1) lor 1) land mask32
+let val_unit = val_int 0
+let pointer ~word = word * 4
+
+(* Atom(i): a pointer just past the i-th atom header. *)
+let atom i = pointer ~word:(atom_base + i + 1)
+let min_int31 = -(1 lsl 30)
+let max_int31 = (1 lsl 30) - 1
+
+(* Decode a 32-bit value, sign-extending a 31-bit integer. *)
+let int_of_value v =
+  let n = (v land mask32) lsr 1 in
+  if n land (1 lsl 30) <> 0 then n - (1 lsl 31) else n
+;;
+
+let is_int v = v land 1 = 1
+let word_of_pointer v = (v land mask32) lsr 2

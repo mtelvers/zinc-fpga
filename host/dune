@@ -1,0 +1,5 @@
+(library
+ (name zinc_host)
+ (libraries zinc_fpga hardcaml base stdio)
+ (preprocess
+  (pps ppx_jane)))

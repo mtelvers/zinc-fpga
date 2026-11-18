@@ -1,0 +1,81 @@
+; Each test program is compiled without the standard library, then run under
+; the debug runtime with instruction tracing. The trace is the reference that
+; the core is checked against.
+
+(rule
+ (targets arith.byte)
+ (deps arith.ml)
+ (action
+  (run
+   %{bin:ocamlc}
+   -nopervasives
+   -nostdlib
+   ; -nostdlib still needs runtime-launch-info from the stdlib directory.
+   -I
+   %{ocaml_where}
+   %{deps}
+   -o
+   %{targets})))
+
+(rule
+ (targets arith.trace)
+ (deps arith.byte)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   t=2,v=0
+   (with-stdout-to
+    %{targets}
+    (run %{bin:ocamlrund} ./%{deps})))))
+
+(rule
+ (targets intops.byte)
+ (deps intops.ml)
+ (action
+  (run
+   %{bin:ocamlc}
+   -nopervasives
+   -nostdlib
+   ; -nostdlib still needs runtime-launch-info from the stdlib directory.
+   -I
+   %{ocaml_where}
+   %{deps}
+   -o
+   %{targets})))
+
+(rule
+ (targets intops.trace)
+ (deps intops.byte)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   t=2,v=0
+   (with-stdout-to
+    %{targets}
+    (run %{bin:ocamlrund} ./%{deps})))))
+
+(rule
+ (targets loop.byte)
+ (deps loop.ml)
+ (action
+  (run
+   %{bin:ocamlc}
+   -nopervasives
+   -nostdlib
+   ; -nostdlib still needs runtime-launch-info from the stdlib directory.
+   -I
+   %{ocaml_where}
+   %{deps}
+   -o
+   %{targets})))
+
+(rule
+ (targets loop.trace)
+ (deps loop.byte)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   t=2,v=0
+   (with-stdout-to
+    %{targets}
+    (run %{bin:ocamlrund} ./%{deps})))))

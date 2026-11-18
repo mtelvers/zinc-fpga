@@ -1,0 +1,126 @@
+(* Parsing the instruction trace printed by the debug runtime:
+
+     OCAMLRUNPARAM=t=2,v=0 ocamlrund prog.byte
+
+   Before each instruction it prints:
+
+     ##3
+     [00]      2  MULINT
+     env=0x5f090bbd9628=block<T0/s0>
+     accu=0x5=long2
+      sp=0x5f0946c87a88 @1:
+     [1] 0x7=long3
+
+   i.e. a step number, the domain and code offset (in words) with the
+   instruction and its operands, then env, accu, the stack depth and the stack
+   contents, all as they are *before* the instruction executes. Values are
+   described in a word-size-independent way (long3, block<T0/s1>), which is what
+   lets a 64-bit ocamlrund check a 32-bit core. *)
+
+open! Base
+
+module Value = struct
+  type t =
+    | Long of int
+    | Block of
+        { tag : int
+        ; size : int
+        }
+    | Other of string
+  [@@deriving equal, sexp_of]
+
+  (* Parse the description after "0x...=". *)
+  let of_description d =
+    match String.chop_prefix d ~prefix:"long" with
+    | Some n -> (try Long (Int.of_string n) with _ -> Other d)
+    | None ->
+      (try Stdlib.Scanf.sscanf d "block<T%d/s%d>" (fun tag size -> Block { tag; size }) with
+       | _ -> Other d)
+  ;;
+
+  (* "accu=0x5=long2" -> Long 2; "[1] 0x7=long3" -> Long 3. The description
+     itself may contain '=', as in "block<T0/s1>=(0xf)", so split on the first
+     '=' after the "0x". *)
+  let of_field s =
+    match String.substr_index s ~pattern:"0x" with
+    | None -> Other s
+    | Some i ->
+      (match String.lsplit2 (String.drop_prefix s i) ~on:'=' with
+       | Some (_, d) -> of_description d
+       | None -> Other s)
+  ;;
+end
+
+type step =
+  { pc : int
+  ; instruction : string (* opcode name and operands, e.g. "MAKEBLOCK1 0" *)
+  ; env : Value.t
+  ; accu : Value.t
+  ; depth : int
+  ; stack : Value.t list (* top first, as far as ocamlrund prints it *)
+  }
+[@@deriving sexp_of]
+
+let opcode_name step =
+  match String.lsplit2 step.instruction ~on:' ' with
+  | Some (name, _) -> name
+  | None -> step.instruction
+;;
+
+let parse_step lines =
+  let find prefix =
+    List.find_map lines ~f:(fun l ->
+      String.chop_prefix (String.lstrip l) ~prefix |> Option.map ~f:(fun _ -> String.lstrip l))
+  in
+  let get prefix =
+    match find prefix with
+    | Some l -> l
+    | None -> failwith ("trace: step without a " ^ prefix ^ " line")
+  in
+  let instr_line = get "[00]" in
+  let pc, instruction =
+    let rest = String.lstrip (String.drop_prefix instr_line 4) in
+    match String.lsplit2 rest ~on:' ' with
+    | Some (pc, instr) -> Int.of_string pc, String.strip instr
+    | None -> failwith ("trace: can't parse " ^ instr_line)
+  in
+  let sp_line = get "sp=" in
+  let depth =
+    match String.lsplit2 sp_line ~on:'@' with
+    | Some (_, d) -> Int.of_string (String.rstrip d ~drop:(Char.equal ':'))
+    | None -> failwith ("trace: can't parse " ^ sp_line)
+  in
+  let stack =
+    List.drop_while lines ~f:(fun l -> not (String.is_prefix (String.lstrip l) ~prefix:"sp="))
+    |> List.tl
+    |> Option.value ~default:[]
+    |> List.filter ~f:(fun l -> String.is_prefix l ~prefix:"[")
+    |> List.map ~f:Value.of_field
+  in
+  { pc
+  ; instruction
+  ; env = Value.of_field (get "env=")
+  ; accu = Value.of_field (get "accu=")
+  ; depth
+  ; stack
+  }
+;;
+
+(* Split the output on "##N" lines and parse each step. Anything the program
+   itself printed is ignored. *)
+let of_string s =
+  let lines = String.split_lines s in
+  let rec group acc current = function
+    | [] -> List.rev (if List.is_empty current then acc else List.rev current :: acc)
+    | l :: rest when String.is_prefix l ~prefix:"##" ->
+      group (if List.is_empty current then acc else List.rev current :: acc) [] rest
+    | l :: rest -> group acc (l :: current) rest
+  in
+  match group [] [] lines with
+  | [] -> []
+  | _preamble :: steps when not (String.is_prefix s ~prefix:"##") ->
+    List.map steps ~f:parse_step
+  | steps -> List.map steps ~f:parse_step
+;;
+
+let read path = of_string (Stdio.In_channel.read_all path)

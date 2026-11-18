@@ -1,6 +1,9 @@
 (library
  (name zinc_fpga_test)
- (libraries zinc_fpga hardcaml stdio)
- (inline_tests)
+ (libraries zinc_fpga zinc_host hardcaml stdio)
+ (inline_tests
+  (deps
+   (glob_files programs/*.byte)
+   (glob_files programs/*.trace)))
  (preprocess
   (pps ppx_jane ppx_expect)))
