@@ -1,0 +1,7 @@
+_build/
+fpga/build/
+.Xil/
+fpga/build-openxc7/
+fpga/*.out
+fpga/top.v
+fpga/*.err
