@@ -79,3 +79,83 @@
    (with-stdout-to
     %{targets}
     (run %{bin:ocamlrund} ./%{deps})))))
+
+(rule
+ (targets fib.byte)
+ (deps fib.ml)
+ (action
+  (run
+   %{bin:ocamlc}
+   -nopervasives
+   -nostdlib
+   ; -nostdlib still needs runtime-launch-info from the stdlib directory.
+   -I
+   %{ocaml_where}
+   %{deps}
+   -o
+   %{targets})))
+
+(rule
+ (targets fib.trace)
+ (deps fib.byte)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   t=2,v=0
+   (with-stdout-to
+    %{targets}
+    (run %{bin:ocamlrund} ./%{deps})))))
+
+(rule
+ (targets funs.byte)
+ (deps funs.ml)
+ (action
+  (run
+   %{bin:ocamlc}
+   -nopervasives
+   -nostdlib
+   ; -nostdlib still needs runtime-launch-info from the stdlib directory.
+   -I
+   %{ocaml_where}
+   %{deps}
+   -o
+   %{targets})))
+
+(rule
+ (targets funs.trace)
+ (deps funs.byte)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   t=2,v=0
+   (with-stdout-to
+    %{targets}
+    (run %{bin:ocamlrund} ./%{deps})))))
+
+; Two compilation units: ModB uses ModA's values.
+
+(rule
+ (targets modules.byte)
+ (deps modA.ml modB.ml)
+ (action
+  (run
+   %{bin:ocamlc}
+   -nopervasives
+   -nostdlib
+   -I
+   %{ocaml_where}
+   modA.ml
+   modB.ml
+   -o
+   %{targets})))
+
+(rule
+ (targets modules.trace)
+ (deps modules.byte)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   t=2,v=0
+   (with-stdout-to
+    %{targets}
+    (run %{bin:ocamlrund} ./%{deps})))))

@@ -63,13 +63,19 @@ let run ?(max_cycles = 1_000_000) ~byte ~trace () =
   let describe v : Trace.Value.t =
     if Layout.is_int v
     then Long (Layout.int_of_value v)
+    else if Layout.is_code_pointer v
+    then Code (Layout.pc_of_code_pointer v)
     else (
       let word = Layout.word_of_pointer v in
       if word < 1 || word >= Layout.data_words
       then Other (Printf.sprintf "pointer 0x%x outside data memory" v)
       else (
         let h = read_word (word - 1) in
-        Block { tag = Layout.header_tag h; size = Layout.header_size h }))
+        let tag = Layout.header_tag h
+        and size = Layout.header_size h in
+        if tag = Layout.closure_tag
+        then Closure { size; code = Layout.pc_of_code_pointer (read_word word) }
+        else Block { tag; size }))
   in
   let check step (r : Trace.step) =
     let instruction = r.instruction in
@@ -116,6 +122,12 @@ let run ?(max_cycles = 1_000_000) ~byte ~trace () =
     then (
       let opcode =
         Option.value_map (Opcode.of_int (get o.opcode)) ~default:"?" ~f:Opcode.to_string
+      in
+      (* For a C call, name the primitive rather than the instruction. *)
+      let opcode =
+        match List.Assoc.find image.primitive_at (get o.pc) ~equal:Int.equal with
+        | Some name -> opcode ^ " " ^ name
+        | None -> opcode
       in
       cycles, Unimplemented { step = steps; opcode })
     else if get o.halted = 1

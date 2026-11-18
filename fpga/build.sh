@@ -21,16 +21,17 @@ pi_scp="scp -P 50022"
 
 : "${VIVADO_SETTINGS:=$HOME/Xilinx/2026.1/Vivado/settings64.sh}"
 
+mkdir -p "$out"
+
 echo "== Generating Verilog"
 (cd "$root" && day10 exec . -- dune exec --no-print-directory -- bin/generate.exe "$design") \
-  > "$here/top.v"
+  > "$out/top.v"
 
 echo "== Vivado"
 # shellcheck disable=SC1090
 . "$VIVADO_SETTINGS"
-mkdir -p "$out"
 (cd "$out" && vivado -mode batch -nojournal -log vivado.log \
-  -source "$here/build.tcl" -tclargs "$here/top.v" "$here/$design.xdc" "$out")
+  -source "$here/build.tcl" -tclargs "$out/top.v" "$here/$design.xdc" "$out")
 
 if [ "${1:-}" = "--no-load" ]; then
   exit 0

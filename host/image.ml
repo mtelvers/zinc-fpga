@@ -8,7 +8,8 @@ open Zinc_fpga
 module Obj = Stdlib.Obj
 
 type t =
-  { code : int array
+  { code : int array (* with C_CALL operands renumbered, see [Primitive] *)
+  ; primitive_at : (int * string) list (* pc of each C_CALL -> primitive name *)
   ; data : (int * int) list (* (word address, 32-bit word) *)
   ; heap : int (* first free heap word *)
   ; globals : int (* value: pointer to the global data block *)
@@ -29,6 +30,45 @@ let string_body s =
   Bytes.From_string.blit ~src:s ~src_pos:0 ~dst:bytes ~dst_pos:0 ~len;
   Bytes.set bytes ((wosize * 4) - 1) (Char.of_int_exn ((wosize * 4) - 1 - len));
   words_of_bytes (Bytes.to_string bytes)
+;;
+
+(* Walk the code instruction by instruction, renumbering C_CALL operands from
+   the executable's PRIM table to [Primitive.id]. *)
+let renumber_primitives code primitives =
+  let code = Array.copy code in
+  let found = ref [] in
+  let remap ~pc ~at =
+    let name = primitives.(code.(at)) in
+    found := (pc, name) :: !found;
+    code.(at)
+    <- Option.value_map (Primitive.of_name name) ~default:Primitive.unsupported ~f:Primitive.id
+  in
+  let rec walk pc =
+    if pc < Array.length code
+    then (
+      let op =
+        match Opcode.of_int code.(pc) with
+        | Some op -> op
+        | None -> failwith (Printf.sprintf "image: bad opcode %d at %d" code.(pc) pc)
+      in
+      let length =
+        match Opcode.shape op with
+        | Primitive ->
+          remap ~pc ~at:(pc + 1);
+          2
+        | Uint_Primitive ->
+          remap ~pc ~at:(pc + 2);
+          3
+        | Switch ->
+          let n = code.(pc + 1) in
+          2 + (n land 0xFFFF) + (n lsr 16)
+        | Closurerec -> 3 + code.(pc + 1)
+        | _ -> 1 + Option.value_exn (Opcode.operand_words op)
+      in
+      walk (pc + length))
+  in
+  walk 0;
+  code, List.rev !found
 ;;
 
 let create (exe : Bytecode_exe.t) =
@@ -90,7 +130,13 @@ let create (exe : Bytecode_exe.t) =
     v
   in
   let globals = copy (Bytecode_exe.data exe) in
-  { code = Bytecode_exe.code exe
+  let code, primitive_at =
+    renumber_primitives
+      (Bytecode_exe.code exe)
+      (Array.of_list (Bytecode_exe.primitives exe))
+  in
+  { code
+  ; primitive_at
   ; data = List.rev !data
   ; heap = !heap
   ; globals

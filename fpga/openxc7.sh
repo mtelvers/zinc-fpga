@@ -36,12 +36,12 @@ mkdir -p "$out"
 
 echo "== Generating Verilog"
 (cd "$root" && day10 exec . -- dune exec --no-print-directory -- bin/generate.exe "$design") \
-  > "$here/top.v"
+  > "$out/top.v"
 
 echo "== Yosys"
 yosys -q -l "$out/yosys.log" \
   -p "synth_xilinx -flatten -abc9 -arch xc7 -top top; stat; write_json $out/top.json" \
-  "$here/top.v"
+  "$out/top.v"
 
 echo "== nextpnr"
 # nextpnr's XDC parser is stricter than Vivado's about two things in Digilent's

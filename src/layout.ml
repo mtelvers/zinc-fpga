@@ -47,3 +47,16 @@ let int_of_value v =
 
 let is_int v = v land 1 = 1
 let word_of_pointer v = (v land mask32) lsr 2
+
+(* Code pointers (return addresses, closure code fields) are values too. They
+   live in their own part of the address space, so that they can never be
+   mistaken for heap pointers: 0x80000000 + 4 * code word address. *)
+let code_pointer_base = 0x8000_0000
+let code_pointer pc = code_pointer_base lor (pc lsl 2)
+let is_code_pointer v = v land code_pointer_base <> 0
+let pc_of_code_pointer v = ((v land mask32) lsr 2) land (code_words - 1)
+let closure_tag = 247
+let infix_tag = 249
+
+(* Make_closinfo(arity, delta) for 32-bit, from runtime/caml/mlvalues.h. *)
+let closinfo ~arity ~delta = ((arity lsl 24) + (delta lsl 1) + 1) land mask32

@@ -10,6 +10,7 @@ type value =
       { tag : int
       ; fields : value list
       }
+  | Code of int (* a code pointer: the code address it points at *)
   | Pointer of int (* not followed further *)
 [@@deriving sexp_of]
 
@@ -17,6 +18,8 @@ type value =
 let rec read ~read_word ?(depth = 3) v =
   if Layout.is_int v
   then Int (Layout.int_of_value v)
+  else if Layout.is_code_pointer v
+  then Code (Layout.pc_of_code_pointer v)
   else if depth = 0
   then Pointer v
   else (

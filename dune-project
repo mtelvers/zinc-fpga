@@ -8,6 +8,7 @@
 
 (package
  (name zinc_fpga)
+ (allow_empty)
  (synopsis "An OCaml bytecode (ZINC) CPU in Hardcaml for the Nexys A7-100T")
  (depends
   (ocaml

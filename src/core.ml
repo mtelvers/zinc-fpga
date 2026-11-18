@@ -7,13 +7,23 @@
    - [Fetch]: read code[pc].
    - [Decode]: the opcode is available. Read the first operand, code[pc+1], and
      the stack slot the instruction needs, if any.
-   - [Execute]: the operand and stack slot are available. Most instructions
-     finish here; others continue in [Load] (a value read from memory into the
-     accumulator) or [Block_fields] (filling in a newly allocated block).
+   - [Execute]: the operand and stack slot are available. Simple instructions
+     finish here. Instructions with more operands continue in [Execute2] and
+     [Execute3], each of which has the next operand available.
+
+   Instructions that move several words (function application, closures,
+   returns) set up a small micro-sequence and let it run:
+
+   - [Copy]: copy [copy_left] words between memory locations (stack to stack,
+     or stack to heap), upwards or downwards;
+   - [Write]: write up to four (address, value) pairs;
+   - then [Fetch] the next instruction, [Jump] through a closure (pc and env
+     from the closure in [jump_closure]), or [Return] by popping a return frame.
 
    Registers follow ocamlrun's interpreter (runtime/interp.c): [pc], [accu],
-   [sp], [env] and the allocation pointer [heap]. [pc] holds the code address of
-   the current opcode, [sp] the word address of the top of the stack.
+   [sp], [env], [extra_args] and the allocation pointer [heap]. [pc] holds the
+   code address of the current opcode, [sp] the word address of the top of the
+   stack. Code pointers are encoded as in [Layout.code_pointer].
 
    An opcode that isn't implemented stops the core with [unimplemented] set and
    [opcode] showing which one it was. *)
@@ -67,17 +77,36 @@ module State = struct
     | Decode
     | Execute
     | Execute2
+    | Execute3
     | Memory
     | Load
     | Multiply1
     | Multiply2
     | Multiply3
     | Block_fields
+    | Copy
+    | Write
+    | Jump
+    | Jump_target
+    | Return0
+    | Return1
+    | Return2
+    | Return3
+    | Restart_header
+    | Restart_env
     | Halted
   [@@deriving compare, enumerate, sexp_of]
 end
 
+(* Where a micro-sequence goes when it has finished. *)
+module After = struct
+  let fetch = 0
+  let jump = 1
+  let return = 2
+end
+
 let op o = of_int ~width:8 (Opcode.to_int o)
+let nth base n = op (Option.value_exn (Opcode.of_int (Opcode.to_int base + n)))
 let val_int n = of_int ~width:w (Layout.val_int n)
 let val_unit = val_int 0
 let val_bool b = mux2 b (val_int 1) (val_int 0)
@@ -86,39 +115,67 @@ let val_bool b = mux2 b (val_int 1) (val_int 0)
 let long_val v = sra v 1
 let val_long n = sll n 1 |: one w
 
+(* Pointers are byte addresses; memory is word-addressed. *)
+let word_of v = srl v 2
+let pointer word = sll word 2
+let code_pointer pc = of_int ~width:w Layout.code_pointer_base |: sll pc 2
+let pc_of_code_pointer v = uresize (sel_bottom (srl v 2) Layout.code_bits) w
+let header ~size ~tag = sll size 10 |: tag
+let closure_tag = of_int ~width:w Layout.closure_tag
+let closinfo ~delta = of_int ~width:w (Layout.closinfo ~arity:0 ~delta)
+
 let create (i : _ I.t) : _ O.t =
   let open Always in
   let spec = Reg_spec.create ~clock:i.clock ~clear:i.clear () in
   let sm = State_machine.create (module State) spec in
   let reg () = Variable.reg spec ~width:w in
+  let flag () = Variable.reg spec ~width:1 in
   let pc = reg () in
   let accu = reg () in
   let sp = reg () in
   let env = reg () in
+  let extra_args = reg () in
   let heap = reg () in
   let globals = reg () in
   let opcode = Variable.reg spec ~width:8 in
-  let arg1 = reg () in (* first operand, kept for [Execute2] *)
+  let unimplemented = flag () in
+  (* Operands kept for [Execute2] and [Execute3]. *)
+  let arg1 = reg () in
+  let arg2 = reg () in
+  (* A memory access whose address depends on the instruction's operand is
+     done a cycle later, from registers: the operand comes straight out of the
+     code RAM, and adding it to sp or globals in the same cycle as addressing
+     the data RAM was the critical path (11 ns). [load_field] chains a second
+     load, for GETGLOBALFIELD. *)
+  let mem_addr = reg () in
+  let mem_wdata = reg () in
+  let mem_store = flag () in
+  let load_field = flag () in
+  let field_offset = reg () in
   (* MULINT is pipelined: operands, product and a second product register, so
      that synthesis can put all three inside the DSP blocks. Without this, the
      path from the stack RAM through two cascaded DSPs to [accu] took 15.6 ns
      on Vivado, against a 10 ns clock. *)
-  (* A memory access whose address depends on the instruction's operand is
-     done a cycle later, from registers: the operand comes straight out of the
-     code RAM, and adding it to sp or globals in the same cycle as addressing
-     the data RAM was the critical path (11 ns). *)
-  let mem_addr = reg () in
-  let mem_wdata = reg () in
-  let mem_store = Variable.reg spec ~width:1 in
   let mul_a = reg () in
   let mul_b = reg () in
   let mul_p1 = reg () in
   let mul_p2 = reg () in
-  let unimplemented = Variable.reg spec ~width:1 in
-  (* Block allocation in progress: header word address, size, next field. *)
+  (* MAKEBLOCK in progress: header word address, size, next field. *)
   let blk = reg () in
   let blk_size = reg () in
   let blk_field = reg () in
+  (* The micro-sequence: copy, then writes, then [after]. *)
+  let copy_rd = reg () in
+  let copy_wr = reg () in
+  let copy_left = reg () in
+  let copy_down = flag () in
+  let copy_pending = flag () in
+  let wr_addr = Array.init 4 ~f:(fun _ -> reg ()) in
+  let wr_val = Array.init 4 ~f:(fun _ -> reg ()) in
+  let wr_count = Variable.reg spec ~width:3 in
+  let wr_index = Variable.reg spec ~width:3 in
+  let after = Variable.reg spec ~width:2 in
+  let jump_closure = reg () in
   (* Memory ports, driven from the state machine below. *)
   let wire width = Variable.wire ~default:(zero width) in
   let code_raddr = wire w in
@@ -175,7 +232,6 @@ let create (i : _ I.t) : _ O.t =
   (* Operand and stack top, valid in [Execute]. *)
   let arg = code_q in
   let stk = data_q in
-  let word_of v = srl v 2 in
   let write addr data = [ data_we <-- vdd; data_waddr <-- addr; data_wdata <-- data ] in
   let push = write (sp.value -:. 1) accu.value @ [ sp <-- sp.value -:. 1 ] in
   let next n = [ pc <-- pc.value +:. n; sm.set_next Fetch ] in
@@ -187,13 +243,46 @@ let create (i : _ I.t) : _ O.t =
   let store_late addr data =
     [ mem_addr <-- addr; mem_wdata <-- data; mem_store <--. 1; sm.set_next Memory ]
   in
-  (* Decode: the stack slot each instruction reads, relative to sp. *)
+  (* Start a micro-sequence: copy [count] words from [src] to [dst] (if
+     [copy] is given), then perform [writes], then go to [after_]. *)
+  let sequence ?copy ?(writes = []) after_ =
+    let copy =
+      match copy with
+      | None -> [ copy_left <--. 0 ]
+      | Some (`Up, src, dst, count) ->
+        [ copy_rd <-- src; copy_wr <-- dst; copy_left <-- count; copy_down <--. 0 ]
+      | Some (`Down, src, dst, count) ->
+        (* Highest word first, for overlapping copies to higher addresses. *)
+        [ copy_rd <-- src +: count -:. 1
+        ; copy_wr <-- dst +: count -:. 1
+        ; copy_left <-- count
+        ; copy_down <--. 1
+        ]
+    in
+    assert (List.length writes <= 4);
+    copy
+    @ List.concat_mapi writes ~f:(fun n (addr, value) ->
+      [ wr_addr.(n) <-- addr; wr_val.(n) <-- value ])
+    @ [ wr_count <--. List.length writes
+      ; wr_index <--. 0
+      ; copy_pending <--. 0
+      ; after <--. after_
+      ; sm.set_next Copy
+      ]
+  in
+  let finish_sequence =
+    switch
+      after.value
+      [ of_int ~width:2 After.fetch, [ sm.set_next Fetch ]
+      ; of_int ~width:2 After.jump, [ sm.set_next Jump ]
+      ; of_int ~width:2 After.return, [ sm.set_next Return0 ]
+      ]
+  in
   (* Decode: the stack slot each instruction reads, relative to sp. The
      opcode arrives late in the cycle (straight from the code RAM), so rather
      than adding the offset to sp after decoding, compute sp+0 .. sp+7 in
      parallel and let the opcode only select one. *)
   let stack_read_address opc =
-    let nth base n = op (Option.value_exn (Opcode.of_int (Opcode.to_int base + n))) in
     let offset =
       List.init 8 ~f:(fun n -> nth ACC0 n, n) @ List.init 7 ~f:(fun n -> nth PUSHACC1 n, n)
       |> List.fold ~init:(zero 3) ~f:(fun acc (o, n) ->
@@ -206,16 +295,14 @@ let create (i : _ I.t) : _ O.t =
       (List.init 8 ~f:(fun n ->
          add_attribute (wireof (sp.value +:. n)) (Rtl_attribute.Vivado.keep true)))
   in
-  let consts base f =
-    List.init 4 ~f:(fun n -> op (Option.value_exn (Opcode.of_int (Opcode.to_int base + n))), f n)
-  in
+  let consts base f = List.init 4 ~f:(fun n -> nth base n, f n) in
   (* Binary integer operations: accu <- accu op *sp++. *)
   let binop f = [ accu <-- f accu.value stk; sp <-- sp.value +:. 1 ] @ next 1 in
   (* Start a block of [size] fields with tag [tag]: write its header now and
      the fields in [Block_fields]. Field 0 is the accumulator, the rest are
      popped from the stack. *)
   let make_block ~size ~tag ~length =
-    write heap.value (sll size 10 |: uresize tag w)
+    write heap.value (header ~size ~tag:(uresize tag w))
     @ [ blk <-- heap.value
       ; blk_size <-- size
       ; blk_field <--. 0
@@ -224,8 +311,73 @@ let create (i : _ I.t) : _ O.t =
       ; sm.set_next Block_fields
       ]
   in
+  (* APPLY1-3: slide the [n] arguments down three slots and put a return frame
+     (return address, env, extra_args) above them. *)
+  let apply n =
+    let base = sp.value -:. 3 in
+    sequence
+      ~copy:(`Up, sp.value, base, of_int ~width:w n)
+      ~writes:
+        [ base +:. n, code_pointer (pc.value +:. 1)
+        ; base +:. (n + 1), env.value
+        ; base +:. (n + 2), val_long extra_args.value
+        ]
+      After.jump
+    @ [ sp <-- base; extra_args <--. n - 1; jump_closure <-- accu.value ]
+  in
+  (* APPTERM: slide [nargs] arguments to the top of the current frame of
+     [slotsize] words, discarding the rest, and jump. *)
+  let appterm ~nargs ~slotsize =
+    let new_sp = sp.value +: slotsize -: nargs in
+    sequence ~copy:(`Down, sp.value, new_sp, nargs) After.jump
+    @ [ sp <-- new_sp
+      ; extra_args <-- extra_args.value +: nargs -:. 1
+      ; jump_closure <-- accu.value
+      ]
+  in
+  (* CLOSURE and CLOSUREREC with one function: a closure block of the code
+     pointer, the closure info, and [nvars] free variables taken from the
+     accumulator and the stack. [pushed] says whether to push the closure. *)
+  let closure ~nvars ~target ~pushed ~length =
+    let has_vars = nvars <>:. 0 in
+    let vars_sp = mux2 has_vars (sp.value -:. 1) sp.value in
+    let sp_after = vars_sp +: nvars in
+    let block = heap.value in
+    let value = pointer (block +:. 1) in
+    let final_sp = if pushed then sp_after -:. 1 else sp_after in
+    [ when_ has_vars (write (sp.value -:. 1) accu.value) ]
+    @ sequence
+        ~copy:(`Up, vars_sp, block +:. 3, nvars)
+        ~writes:
+          ([ block, header ~size:(nvars +:. 2) ~tag:closure_tag
+           ; block +:. 1, code_pointer target
+           ; block +:. 2, closinfo ~delta:2
+           ]
+           @ if pushed then [ final_sp, value ] else [])
+        After.fetch
+    @ [ accu <-- value
+      ; heap <-- block +:. 3 +: nvars
+      ; sp <-- final_sp
+      ; pc <-- pc.value +:. length
+      ]
+  in
+  let atom n = pointer (n +:. (Layout.atom_base + 1)) in
   let two_operand =
-    Opcode.[ BEQ; BNEQ; BLTINT; BLEINT; BGTINT; BGEINT; BULTINT; BUGEINT; MAKEBLOCK ]
+    Opcode.
+      [ BEQ
+      ; BNEQ
+      ; BLTINT
+      ; BLEINT
+      ; BGTINT
+      ; BGEINT
+      ; BULTINT
+      ; BUGEINT
+      ; MAKEBLOCK
+      ; APPTERM
+      ; CLOSURE
+      ; CLOSUREREC
+      ; GETGLOBALFIELD
+      ]
   in
   let execute =
     [ (* Constants *)
@@ -236,18 +388,87 @@ let create (i : _ I.t) : _ O.t =
       ; op PUSHCONSTINT, push @ [ accu <-- val_long arg ] @ next 2
       ]
       (* Stack *)
-    ; List.init 8 ~f:(fun n ->
-        op (Option.value_exn (Opcode.of_int (Opcode.to_int ACC0 + n))), [ accu <-- stk ] @ next 1)
+    ; List.init 8 ~f:(fun n -> nth ACC0 n, [ accu <-- stk ] @ next 1)
     ; [ op PUSH, push @ next 1; op PUSHACC0, push @ next 1 ]
-    ; List.init 7 ~f:(fun n ->
-        ( op (Option.value_exn (Opcode.of_int (Opcode.to_int PUSHACC1 + n)))
-        , push @ [ accu <-- stk ] @ next 1 ))
+    ; List.init 7 ~f:(fun n -> nth PUSHACC1 n, push @ [ accu <-- stk ] @ next 1)
     ; [ op ACC, load_late (sp.value +: arg) @ [ pc <-- pc.value +:. 2 ]
       ; op PUSHACC, push @ load_late (sp.value +: arg -:. 1) @ [ pc <-- pc.value +:. 2 ]
       ; op POP, [ sp <-- sp.value +: arg ] @ next 2
       ; ( op ASSIGN
         , store_late (sp.value +: arg) accu.value
           @ [ accu <-- val_unit; pc <-- pc.value +:. 2 ] )
+      ]
+      (* Environment and closures *)
+    ; List.init 4 ~f:(fun n ->
+        nth ENVACC1 n, load (word_of env.value +:. (n + 1)) @ [ pc <-- pc.value +:. 1 ])
+    ; List.init 4 ~f:(fun n ->
+        ( nth PUSHENVACC1 n
+        , push @ load (word_of env.value +:. (n + 1)) @ [ pc <-- pc.value +:. 1 ] ))
+    ; [ op ENVACC, load_late (word_of env.value +: arg) @ [ pc <-- pc.value +:. 2 ]
+      ; ( op PUSHENVACC
+        , push @ load_late (word_of env.value +: arg) @ [ pc <-- pc.value +:. 2 ] )
+      ; op OFFSETCLOSUREM3, [ accu <-- env.value -:. 12 ] @ next 1
+      ; op OFFSETCLOSURE0, [ accu <-- env.value ] @ next 1
+      ; op OFFSETCLOSURE3, [ accu <-- env.value +:. 12 ] @ next 1
+      ; op OFFSETCLOSURE, [ accu <-- env.value +: sll arg 2 ] @ next 2
+      ; op PUSHOFFSETCLOSUREM3, push @ [ accu <-- env.value -:. 12 ] @ next 1
+      ; op PUSHOFFSETCLOSURE0, push @ [ accu <-- env.value ] @ next 1
+      ; op PUSHOFFSETCLOSURE3, push @ [ accu <-- env.value +:. 12 ] @ next 1
+      ; op PUSHOFFSETCLOSURE, push @ [ accu <-- env.value +: sll arg 2 ] @ next 2
+      ]
+      (* Function application and return *)
+    ; [ ( op PUSH_RETADDR
+        , let base = sp.value -:. 3 in
+          sequence
+            ~writes:
+              [ base, code_pointer (pc.value +:. 1 +: arg)
+              ; base +:. 1, env.value
+              ; base +:. 2, val_long extra_args.value
+              ]
+            After.fetch
+          @ [ sp <-- base; pc <-- pc.value +:. 2 ] )
+      ; ( op APPLY
+        , [ extra_args <-- arg -:. 1; jump_closure <-- accu.value; sm.set_next Jump ] )
+      ; op APPLY1, apply 1
+      ; op APPLY2, apply 2
+      ; op APPLY3, apply 3
+      ; op APPTERM1, appterm ~nargs:(of_int ~width:w 1) ~slotsize:arg
+      ; op APPTERM2, appterm ~nargs:(of_int ~width:w 2) ~slotsize:arg
+      ; op APPTERM3, appterm ~nargs:(of_int ~width:w 3) ~slotsize:arg
+      ; ( op RETURN
+        , [ sp <-- sp.value +: arg
+          ; if_
+              (extra_args.value <>:. 0)
+              [ extra_args <-- extra_args.value -:. 1
+              ; jump_closure <-- accu.value
+              ; sm.set_next Jump
+              ]
+              [ sm.set_next Return0 ]
+          ] )
+      ; ( op GRAB
+        , [ if_
+              (extra_args.value >=: arg)
+              ([ extra_args <-- extra_args.value -: arg ] @ next 2)
+              (* Too few arguments: package them into a closure that will
+                 RESTART at the preceding instruction, and return it. *)
+              (let num_args = extra_args.value +:. 1 in
+               let block = heap.value in
+               sequence
+                 ~copy:(`Up, sp.value, block +:. 4, num_args)
+                 ~writes:
+                   [ block, header ~size:(num_args +:. 3) ~tag:closure_tag
+                   ; block +:. 1, code_pointer (pc.value -:. 1)
+                   ; block +:. 2, closinfo ~delta:2
+                   ; block +:. 3, env.value
+                   ]
+                 After.return
+               @ [ accu <-- pointer (block +:. 1)
+                 ; heap <-- block +:. 4 +: num_args
+                 ; sp <-- sp.value +: num_args
+                 ])
+          ] )
+      ; (* RESTART: read env's header to find how many arguments it holds. *)
+        op RESTART, [ data_raddr <-- word_of env.value -:. 1; sm.set_next Restart_header ]
       ]
       (* Integer arithmetic and comparison *)
     ; [ op NEGINT, [ accu <-- of_int ~width:w 2 -: accu.value ] @ next 1
@@ -302,8 +523,10 @@ let create (i : _ I.t) : _ O.t =
       ; op GETGLOBAL, load_late (word_of globals.value +: arg) @ [ pc <-- pc.value +:. 2 ]
       ; ( op PUSHGETGLOBAL
         , push @ load_late (word_of globals.value +: arg) @ [ pc <-- pc.value +:. 2 ] )
-      ; op ATOM0, [ accu <-- of_int ~width:w (Layout.atom 0) ] @ next 1
-      ; op PUSHATOM0, push @ [ accu <-- of_int ~width:w (Layout.atom 0) ] @ next 1
+      ; op ATOM0, [ accu <-- atom (zero w) ] @ next 1
+      ; op PUSHATOM0, push @ [ accu <-- atom (zero w) ] @ next 1
+      ; op ATOM, [ accu <-- atom arg ] @ next 2
+      ; op PUSHATOM, push @ [ accu <-- atom arg ] @ next 2
       ; op MAKEBLOCK1, make_block ~size:(of_int ~width:w 1) ~tag:arg ~length:2
       ; op MAKEBLOCK2, make_block ~size:(of_int ~width:w 2) ~tag:arg ~length:2
       ; op MAKEBLOCK3, make_block ~size:(of_int ~width:w 3) ~tag:arg ~length:2
@@ -312,14 +535,24 @@ let create (i : _ I.t) : _ O.t =
       ; op GETFIELD2, load (word_of accu.value +:. 2) @ [ pc <-- pc.value +:. 1 ]
       ; op GETFIELD3, load (word_of accu.value +:. 3) @ [ pc <-- pc.value +:. 1 ]
       ; op GETFIELD, load_late (word_of accu.value +: arg) @ [ pc <-- pc.value +:. 2 ]
+      ; (* C primitives, renumbered by the host (see [Primitive]). *)
+        ( op C_CALL1
+        , [ if_
+              (arg ==:. Primitive.id Ensure_stack_capacity)
+              ([ accu <-- val_unit ] @ next 2)
+              [ unimplemented <--. 1; sm.set_next Halted ]
+          ] )
       ; op STOP, [ sm.set_next Halted ]
         (* No signals or other domains to service. *)
       ; op CHECK_SIGNALS, next 1
       ]
       (* Two-operand instructions: keep the first operand and read the second
-         in [Execute2]. *)
+         in [Execute2]. PUSHGETGLOBALFIELD pushes first. *)
     ; List.map two_operand ~f:(fun o ->
         op o, [ arg1 <-- arg; code_raddr <-- pc.value +:. 2; sm.set_next Execute2 ])
+    ; [ ( op PUSHGETGLOBALFIELD
+        , push @ [ arg1 <-- arg; code_raddr <-- pc.value +:. 2; sm.set_next Execute2 ] )
+      ]
     ]
     |> List.concat
   in
@@ -334,6 +567,15 @@ let create (i : _ I.t) : _ O.t =
       ; sm.set_next Fetch
       ]
     in
+    let get_global_field =
+      [ mem_addr <-- word_of globals.value +: arg1.value
+      ; mem_store <--. 0
+      ; load_field <--. 1
+      ; field_offset <-- arg
+      ; pc <-- pc.value +:. 3
+      ; sm.set_next Memory
+      ]
+    in
     [ op BEQ, compare_branch ( ==: )
     ; op BNEQ, compare_branch ( <>: )
     ; op BLTINT, compare_branch ( <+ )
@@ -343,6 +585,26 @@ let create (i : _ I.t) : _ O.t =
     ; op BULTINT, compare_branch ( <: )
     ; op BUGEINT, compare_branch ( >=: )
     ; op MAKEBLOCK, make_block ~size:arg1.value ~tag:arg ~length:3
+    ; op APPTERM, appterm ~nargs:arg1.value ~slotsize:arg
+    ; ( op CLOSURE
+        (* The code offset is relative to its own address, pc + 2. *)
+      , closure ~nvars:arg1.value ~target:(pc.value +:. 2 +: arg) ~pushed:false ~length:3 )
+    ; ( op CLOSUREREC
+      , [ if_
+            (arg1.value ==:. 1)
+            [ arg2 <-- arg; code_raddr <-- pc.value +:. 3; sm.set_next Execute3 ]
+            (* Mutually recursive functions (infix closures): not yet. *)
+            [ unimplemented <--. 1; sm.set_next Halted ]
+        ] )
+    ; op GETGLOBALFIELD, get_global_field
+    ; op PUSHGETGLOBALFIELD, get_global_field
+    ]
+  in
+  (* [Execute3]: CLOSUREREC with one function. [arg2] is nvars and [arg] the
+     code offset, relative to its own address, pc + 3. *)
+  let execute3 =
+    [ ( op CLOSUREREC
+      , closure ~nvars:arg2.value ~target:(pc.value +:. 3 +: arg) ~pushed:true ~length:4 )
     ]
   in
   (* Start (or restart) execution at pc 0 with the given initial state. *)
@@ -352,6 +614,7 @@ let create (i : _ I.t) : _ O.t =
     ; sp <-- i.init_sp
     ; heap <-- i.init_heap
     ; env <-- i.init_env
+    ; extra_args <--. 0
     ; globals <-- i.init_globals
     ; unimplemented <--. 0
     ; sm.set_next Fetch
@@ -375,13 +638,23 @@ let create (i : _ I.t) : _ O.t =
                 [ unimplemented <--. 1; sm.set_next Halted ]
             ] )
         ; Execute2, [ switch opcode.value execute2 ]
+        ; Execute3, [ switch opcode.value execute3 ]
         ; ( Memory
           , [ if_
                 mem_store.value
                 (write mem_addr.value mem_wdata.value @ [ sm.set_next Fetch ])
                 [ data_raddr <-- mem_addr.value; sm.set_next Load ]
             ] )
-        ; Load, [ accu <-- data_q; sm.set_next Fetch ]
+        ; ( Load
+          , [ if_
+                load_field.value
+                [ (* GETGLOBALFIELD: now load the field of what we read. *)
+                  mem_addr <-- word_of data_q +: field_offset.value
+                ; load_field <--. 0
+                ; sm.set_next Memory
+                ]
+                [ accu <-- data_q; sm.set_next Fetch ]
+            ] )
         ; ( Multiply1
           , [ mul_p1 <-- sel_bottom (mul_a.value *+ mul_b.value) w; sm.set_next Multiply2 ] )
         ; Multiply2, [ mul_p2 <-- mul_p1.value; sm.set_next Multiply3 ]
@@ -398,11 +671,73 @@ let create (i : _ I.t) : _ O.t =
             ; blk_field <-- field +:. 1
             ; when_
                 (field ==: blk_size.value -:. 1)
-                [ accu <-- sll (blk.value +:. 1) 2
+                [ accu <-- pointer (blk.value +:. 1)
                 ; sp <-- sp.value +: blk_size.value -:. 1
                 ; sm.set_next Fetch
                 ]
             ] )
+        ; ( Copy
+          , let step v = mux2 copy_down.value (v -:. 1) (v +:. 1) in
+            [ (* Write the word read in the previous cycle, if any. *)
+              when_
+                copy_pending.value
+                (write copy_wr.value data_q @ [ copy_wr <-- step copy_wr.value ])
+            ; if_
+                (copy_left.value ==:. 0)
+                [ copy_pending <--. 0; sm.set_next Write ]
+                [ data_raddr <-- copy_rd.value
+                ; copy_rd <-- step copy_rd.value
+                ; copy_left <-- copy_left.value -:. 1
+                ; copy_pending <--. 1
+                ]
+            ] )
+        ; ( Write
+          , let index = wr_index.value in
+            [ if_
+                (index ==: wr_count.value)
+                [ finish_sequence ]
+                (write
+                   (mux index (Array.to_list (Array.map wr_addr ~f:(fun v -> v.value))))
+                   (mux index (Array.to_list (Array.map wr_val ~f:(fun v -> v.value))))
+                 @ [ wr_index <-- index +:. 1
+                   ; when_ (index +:. 1 ==: wr_count.value) [ finish_sequence ]
+                   ])
+            ] )
+        ; (* pc <- Code_val(closure); env <- closure. *)
+          Jump, [ data_raddr <-- word_of jump_closure.value; sm.set_next Jump_target ]
+        ; ( Jump_target
+          , [ pc <-- pc_of_code_pointer data_q
+            ; env <-- jump_closure.value
+            ; sm.set_next Fetch
+            ] )
+        ; (* Pop a return frame: pc, env, extra_args. *)
+          Return0, [ data_raddr <-- sp.value; sm.set_next Return1 ]
+        ; ( Return1
+          , [ data_raddr <-- sp.value +:. 1
+            ; pc <-- pc_of_code_pointer data_q
+            ; sm.set_next Return2
+            ] )
+        ; Return2, [ data_raddr <-- sp.value +:. 2; env <-- data_q; sm.set_next Return3 ]
+        ; ( Return3
+          , [ extra_args <-- long_val data_q; sp <-- sp.value +:. 3; sm.set_next Fetch ] )
+        ; (* RESTART: env is a partial application holding its closure in
+             field 2 and the arguments so far from field 3. Push those
+             arguments back and continue with the original closure. *)
+          ( Restart_header
+          , [ arg1 <-- uresize (srl data_q 10) w -:. 3 (* number of arguments *)
+            ; data_raddr <-- word_of env.value +:. 2
+            ; sm.set_next Restart_env
+            ] )
+        ; ( Restart_env
+          , let num_args = arg1.value in
+            sequence
+              ~copy:(`Up, word_of env.value +:. 3, sp.value -: num_args, num_args)
+              After.fetch
+            @ [ sp <-- sp.value -: num_args
+              ; env <-- data_q
+              ; extra_args <-- extra_args.value +: num_args
+              ; pc <-- pc.value +:. 1
+              ] )
         ; Halted, [ when_ i.start start ]
         ]
     ];

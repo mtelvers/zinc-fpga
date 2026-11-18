@@ -26,16 +26,25 @@ module Value = struct
         { tag : int
         ; size : int
         }
+    | Closure of
+        { size : int
+        ; code : int
+        }
+    | Code of int (* a code pointer: "code@30" *)
     | Other of string
   [@@deriving equal, sexp_of]
 
   (* Parse the description after "0x...=". *)
   let of_description d =
-    match String.chop_prefix d ~prefix:"long" with
-    | Some n -> (try Long (Int.of_string n) with _ -> Other d)
-    | None ->
-      (try Stdlib.Scanf.sscanf d "block<T%d/s%d>" (fun tag size -> Block { tag; size }) with
-       | _ -> Other d)
+    let scan format f = try Some (Stdlib.Scanf.sscanf d format f) with _ -> None in
+    List.find_map
+      ~f:Fn.id
+      [ scan "long%d%!" (fun n -> Long n)
+      ; scan "block<T%d/s%d>" (fun tag size -> Block { tag; size })
+      ; scan "closure[s%d,cod%d]" (fun size code -> Closure { size; code })
+      ; scan "code@%d" (fun pc -> Code pc)
+      ]
+    |> Option.value ~default:(Other d)
   ;;
 
   (* "accu=0x5=long2" -> Long 2; "[1] 0x7=long3" -> Long 3. The description
