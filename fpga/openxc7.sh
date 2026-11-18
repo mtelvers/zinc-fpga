@@ -1,8 +1,10 @@
 #!/bin/bash
 # Hardcaml -> Verilog -> openXC7 (Yosys + nextpnr + fpga-as) -> board via the Pi.
 #
-#   fpga/openxc7.sh            generate, build and program
-#   fpga/openxc7.sh --no-load  generate and build only
+#   fpga/openxc7.sh DESIGN            generate, build and program
+#   fpga/openxc7.sh DESIGN --no-load  generate and build only
+#
+# DESIGN is blinky or board; constraints come from fpga/DESIGN.xdc.
 #
 # Same Verilog and constraints as build.sh (Vivado), so results can be compared.
 # Commands follow openXC7/demo-projects' openXC7.mk.
@@ -10,8 +12,10 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
+design=${1:?usage: $0 DESIGN [--no-load]}
+shift
 root=$(dirname "$here")
-out=$here/build-openxc7
+out=$here/build-openxc7/$design
 part=xc7a100tcsg324-1
 
 : "${OPENXC7:=$HOME/opt/openxc7}"
@@ -31,7 +35,7 @@ fi
 mkdir -p "$out"
 
 echo "== Generating Verilog"
-(cd "$root" && day10 exec . -- dune exec --no-print-directory -- bin/generate.exe) \
+(cd "$root" && day10 exec . -- dune exec --no-print-directory -- bin/generate.exe "$design") \
   > "$here/top.v"
 
 echo "== Yosys"
@@ -47,8 +51,8 @@ echo "== nextpnr"
 #  - it strips "# comment" but not the ";" before it, which then sticks to
 #    "[get_ports ...]" and fails as "failed to parse target".
 sed -E -e 's/\{ *([^ {}]+) *\}/{\1}/g' -e 's/; *(#.*)?$//' \
-  "$here/blinky.xdc" > "$out/blinky.xdc"
-nextpnr-xilinx --chipdb "$chipdb" --xdc "$out/blinky.xdc" \
+  "$here/$design.xdc" > "$out/$design.xdc"
+nextpnr-xilinx --chipdb "$chipdb" --xdc "$out/$design.xdc" \
   --json "$out/top.json" --fasm "$out/top.fasm" \
   --log "$out/nextpnr.log"
 

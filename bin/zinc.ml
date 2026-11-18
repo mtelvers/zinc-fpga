@@ -1,0 +1,142 @@
+(* zinc: run OCaml bytecode on the ZINC core on the Nexys A7.
+
+     zinc run prog.byte [--global N]...
+     zinc ping
+
+   The board's UART is reached by running a command that copies stdin to the
+   serial port and the serial port to stdout. By default that is socat on the
+   Raspberry Pi the board is plugged into; set ZINC_SERIAL to override it, e.g.
+   ZINC_SERIAL='socat - /dev/ttyUSB1,b115200,raw,echo=0' for a local board. *)
+
+open! Base
+open Zinc_fpga
+open Zinc_host
+
+let default_serial =
+  "ssh -p 50022 mtelvers@localhost socat - \
+   /dev/serial/by-id/usb-Digilent_Digilent_USB_Device_210292BD7B95-if01-port0,b115200,raw,echo=0"
+;;
+
+(* A [Protocol.link] over a child process's stdin and stdout, with a timeout
+   on every read so a silent board is an error rather than a hang. *)
+let serial_link ?(timeout = 5.0) command =
+  let to_child_r, to_child_w = Unix.pipe ~cloexec:true () in
+  let from_child_r, from_child_w = Unix.pipe ~cloexec:true () in
+  let pid =
+    Unix.create_process "/bin/sh" [| "/bin/sh"; "-c"; command |] to_child_r from_child_w Unix.stderr
+  in
+  Unix.close to_child_r;
+  Unix.close from_child_w;
+  let send s =
+    let b = Bytes.of_string s in
+    let rec loop pos =
+      if pos < Bytes.length b
+      then loop (pos + Unix.write to_child_w b pos (Bytes.length b - pos))
+    in
+    loop 0
+  in
+  let receive n =
+    let b = Bytes.create n in
+    let rec loop pos =
+      if pos < n
+      then (
+        match Unix.select [ from_child_r ] [] [] timeout with
+        | [], _, _ -> failwith (Printf.sprintf "no reply from the board after %.0fs" timeout)
+        | _ ->
+          let got = Unix.read from_child_r b pos (n - pos) in
+          if got = 0 then failwith "serial link closed";
+          loop (pos + got))
+    in
+    loop 0;
+    Bytes.to_string b
+  in
+  let close () =
+    Unix.close to_child_w;
+    Unix.close from_child_r;
+    ignore (Unix.waitpid [] pid : int * Unix.process_status)
+  in
+  { Protocol.send; receive }, close
+;;
+
+let with_board f =
+  let command = Option.value (Sys.getenv "ZINC_SERIAL") ~default:default_serial in
+  let link, close = serial_link command in
+  Exn.protect ~f:(fun () -> f link) ~finally:close
+;;
+
+(* The first ping can be lost if the board was mid-packet; the board drops
+   partial packets after a pause, so wait and try again. *)
+let connect link =
+  let rec attempt n =
+    if Protocol.ping link
+    then ()
+    else if n = 0
+    then failwith "board didn't answer ping (is the board bitstream loaded?)"
+    else (
+      Unix.sleepf 0.2;
+      attempt (n - 1))
+  in
+  attempt 3
+;;
+
+let run byte globals =
+  let image = Image.create (Bytecode_exe.read byte) in
+  with_board (fun link ->
+    connect link;
+    let t0 = Unix.gettimeofday () in
+    Protocol.load link image;
+    let words = Array.length image.code + List.length image.data in
+    let s = Protocol.run link in
+    let t1 = Unix.gettimeofday () in
+    Stdio.printf
+      "loaded %d words and ran in %.2fs\n"
+      words
+      (t1 -. t0);
+    if s.unimplemented
+    then
+      Stdio.printf
+        "stopped at pc %d: opcode %s isn't implemented\n"
+        s.pc
+        (Option.value_map (Opcode.of_int s.opcode) ~default:"?" ~f:Opcode.to_string)
+    else
+      Stdio.printf
+        "halted after %d instructions in %d cycles\n"
+        s.steps
+        s.cycles;
+    let read_word = Protocol.peek link in
+    List.iter globals ~f:(fun n ->
+      let v = Heap.global ~read_word ~globals:image.globals n in
+      Stdio.print_s [%sexp (("global " ^ Int.to_string n) : string), (v : Heap.value)];
+      (* Show a top-level integer result on the 7-segment display. *)
+      match v with
+      | Block { fields = Int r :: _; _ } -> link.send (Protocol.set Display r)
+      | _ -> ()))
+;;
+
+let ping () =
+  with_board (fun link ->
+    connect link;
+    Stdio.print_endline "ZINC")
+;;
+
+let usage () =
+  Stdio.eprintf
+    "usage:\n\
+    \  zinc run PROG.byte [-g N]...   load, run, and print global slot N (default 12)\n\
+    \  zinc ping                      check that the board answers\n";
+  Stdlib.exit 2
+;;
+
+let () =
+  match List.tl_exn (Array.to_list (Sys.get_argv ())) with
+  | [ "ping" ] -> ping ()
+  | "run" :: byte :: rest ->
+    let rec globals = function
+      | [] -> []
+      | ("-g" | "--global") :: n :: rest -> Int.of_string n :: globals rest
+      | _ -> usage ()
+    in
+    let globals = globals rest in
+    run byte (if List.is_empty globals then [ 12 ] else globals)
+  | _ -> usage ()
+;;

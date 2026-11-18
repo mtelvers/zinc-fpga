@@ -29,16 +29,6 @@ type outcome =
   | Out_of_cycles of { steps : int }
 [@@deriving sexp_of]
 
-(* A value read back from the core's memory, for printing results. *)
-type value =
-  | Int of int
-  | Block of
-      { tag : int
-      ; fields : value list
-      }
-  | Pointer of int (* not followed further *)
-[@@deriving sexp_of]
-
 type t =
   { outcome : outcome
   ; cycles : int
@@ -161,24 +151,5 @@ let run ?(max_cycles = 1_000_000) ~byte ~trace () =
   { outcome; cycles; read_word; globals = image.globals }
 ;;
 
-(* Read a value from the core's memory, following pointers [depth] levels. *)
-let rec read t ?(depth = 3) v =
-  if Layout.is_int v
-  then Int (Layout.int_of_value v)
-  else if depth = 0
-  then Pointer v
-  else (
-    let word = Layout.word_of_pointer v in
-    let h = t.read_word (word - 1) in
-    Block
-      { tag = Layout.header_tag h
-      ; fields =
-          List.init (Layout.header_size h) ~f:(fun n ->
-            read t ~depth:(depth - 1) (t.read_word (word + n)))
-      })
-;;
-
 (* Global slot [n], as the program left it. *)
-let global t ?depth n =
-  read t ?depth (t.read_word (Layout.word_of_pointer t.globals + n))
-;;
+let global t ?depth n = Heap.global ~read_word:t.read_word ~globals:t.globals ?depth n

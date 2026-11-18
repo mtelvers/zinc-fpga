@@ -39,6 +39,7 @@ module I = struct
     ; load_data_we : 'a
     ; load_data_addr : 'a [@bits Layout.data_bits]
     ; load_data_data : 'a [@bits 32]
+    ; peek_addr : 'a [@bits Layout.data_bits] (* read data memory while stopped *)
     }
   [@@deriving hardcaml]
 end
@@ -54,6 +55,7 @@ module O = struct
     ; sp : 'a [@bits 32]
     ; env : 'a [@bits 32]
     ; opcode : 'a [@bits 8]
+    ; peek_data : 'a [@bits 32] (* data[peek_addr], one cycle later *)
     }
   [@@deriving hardcaml]
 end
@@ -65,7 +67,11 @@ module State = struct
     | Decode
     | Execute
     | Execute2
+    | Memory
     | Load
+    | Multiply1
+    | Multiply2
+    | Multiply3
     | Block_fields
     | Halted
   [@@deriving compare, enumerate, sexp_of]
@@ -93,6 +99,21 @@ let create (i : _ I.t) : _ O.t =
   let globals = reg () in
   let opcode = Variable.reg spec ~width:8 in
   let arg1 = reg () in (* first operand, kept for [Execute2] *)
+  (* MULINT is pipelined: operands, product and a second product register, so
+     that synthesis can put all three inside the DSP blocks. Without this, the
+     path from the stack RAM through two cascaded DSPs to [accu] took 15.6 ns
+     on Vivado, against a 10 ns clock. *)
+  (* A memory access whose address depends on the instruction's operand is
+     done a cycle later, from registers: the operand comes straight out of the
+     code RAM, and adding it to sp or globals in the same cycle as addressing
+     the data RAM was the critical path (11 ns). *)
+  let mem_addr = reg () in
+  let mem_wdata = reg () in
+  let mem_store = Variable.reg spec ~width:1 in
+  let mul_a = reg () in
+  let mul_b = reg () in
+  let mul_p1 = reg () in
+  let mul_p2 = reg () in
   let unimplemented = Variable.reg spec ~width:1 in
   (* Block allocation in progress: header word address, size, next field. *)
   let blk = reg () in
@@ -144,7 +165,8 @@ let create (i : _ I.t) : _ O.t =
          |]
        ~read_ports:
          [| { read_clock = i.clock
-            ; read_address = sel_bottom data_raddr.value Layout.data_bits
+            ; read_address =
+                mux2 running (sel_bottom data_raddr.value Layout.data_bits) i.peek_addr
             ; read_enable = vdd
             }
          |]
@@ -159,11 +181,30 @@ let create (i : _ I.t) : _ O.t =
   let next n = [ pc <-- pc.value +:. n; sm.set_next Fetch ] in
   (* Read [addr] and move it into the accumulator in [Load]. *)
   let load addr = [ data_raddr <-- addr; sm.set_next Load ] in
+  (* The same, and a store, via the [Memory] state, for operand-derived
+     addresses. *)
+  let load_late addr = [ mem_addr <-- addr; mem_store <--. 0; sm.set_next Memory ] in
+  let store_late addr data =
+    [ mem_addr <-- addr; mem_wdata <-- data; mem_store <--. 1; sm.set_next Memory ]
+  in
   (* Decode: the stack slot each instruction reads, relative to sp. *)
-  let stack_offset opc =
+  (* Decode: the stack slot each instruction reads, relative to sp. The
+     opcode arrives late in the cycle (straight from the code RAM), so rather
+     than adding the offset to sp after decoding, compute sp+0 .. sp+7 in
+     parallel and let the opcode only select one. *)
+  let stack_read_address opc =
     let nth base n = op (Option.value_exn (Opcode.of_int (Opcode.to_int base + n))) in
-    List.init 8 ~f:(fun n -> nth ACC0 n, n) @ List.init 7 ~f:(fun n -> nth PUSHACC1 n, n)
-    |> List.fold ~init:(zero w) ~f:(fun acc (o, n) -> mux2 (opc ==: o) (of_int ~width:w n) acc)
+    let offset =
+      List.init 8 ~f:(fun n -> nth ACC0 n, n) @ List.init 7 ~f:(fun n -> nth PUSHACC1 n, n)
+      |> List.fold ~init:(zero 3) ~f:(fun acc (o, n) ->
+        mux2 (opc ==: o) (of_int ~width:3 n) acc)
+    in
+    (* [keep] stops Vivado sharing the eight adders as sp + mux(offset), which
+       put a carry chain back after the opcode. *)
+    mux
+      offset
+      (List.init 8 ~f:(fun n ->
+         add_attribute (wireof (sp.value +:. n)) (Rtl_attribute.Vivado.keep true)))
   in
   let consts base f =
     List.init 4 ~f:(fun n -> op (Option.value_exn (Opcode.of_int (Opcode.to_int base + n))), f n)
@@ -201,16 +242,24 @@ let create (i : _ I.t) : _ O.t =
     ; List.init 7 ~f:(fun n ->
         ( op (Option.value_exn (Opcode.of_int (Opcode.to_int PUSHACC1 + n)))
         , push @ [ accu <-- stk ] @ next 1 ))
-    ; [ op ACC, load (sp.value +: arg) @ [ pc <-- pc.value +:. 2 ]
-      ; op PUSHACC, push @ load (sp.value +: arg -:. 1) @ [ pc <-- pc.value +:. 2 ]
+    ; [ op ACC, load_late (sp.value +: arg) @ [ pc <-- pc.value +:. 2 ]
+      ; op PUSHACC, push @ load_late (sp.value +: arg -:. 1) @ [ pc <-- pc.value +:. 2 ]
       ; op POP, [ sp <-- sp.value +: arg ] @ next 2
-      ; op ASSIGN, write (sp.value +: arg) accu.value @ [ accu <-- val_unit ] @ next 2
+      ; ( op ASSIGN
+        , store_late (sp.value +: arg) accu.value
+          @ [ accu <-- val_unit; pc <-- pc.value +:. 2 ] )
       ]
       (* Integer arithmetic and comparison *)
     ; [ op NEGINT, [ accu <-- of_int ~width:w 2 -: accu.value ] @ next 1
       ; op ADDINT, binop (fun a b -> a +: b -:. 1)
       ; op SUBINT, binop (fun a b -> a -: b +:. 1)
-      ; op MULINT, binop (fun a b -> val_long (sel_bottom (long_val a *+ long_val b) w))
+      ; ( op MULINT
+        , [ mul_a <-- long_val accu.value
+          ; mul_b <-- long_val stk
+          ; sp <-- sp.value +:. 1
+          ; pc <-- pc.value +:. 1
+          ; sm.set_next Multiply1
+          ] )
       ; op ANDINT, binop ( &: )
       ; op ORINT, binop ( |: )
       ; op XORINT, binop (fun a b -> a ^: b |: one w)
@@ -248,10 +297,11 @@ let create (i : _ I.t) : _ O.t =
       ]
       (* Globals and blocks *)
     ; [ ( op SETGLOBAL
-        , write (word_of globals.value +: arg) accu.value @ [ accu <-- val_unit ] @ next 2 )
-      ; op GETGLOBAL, load (word_of globals.value +: arg) @ [ pc <-- pc.value +:. 2 ]
+        , store_late (word_of globals.value +: arg) accu.value
+          @ [ accu <-- val_unit; pc <-- pc.value +:. 2 ] )
+      ; op GETGLOBAL, load_late (word_of globals.value +: arg) @ [ pc <-- pc.value +:. 2 ]
       ; ( op PUSHGETGLOBAL
-        , push @ load (word_of globals.value +: arg) @ [ pc <-- pc.value +:. 2 ] )
+        , push @ load_late (word_of globals.value +: arg) @ [ pc <-- pc.value +:. 2 ] )
       ; op ATOM0, [ accu <-- of_int ~width:w (Layout.atom 0) ] @ next 1
       ; op PUSHATOM0, push @ [ accu <-- of_int ~width:w (Layout.atom 0) ] @ next 1
       ; op MAKEBLOCK1, make_block ~size:(of_int ~width:w 1) ~tag:arg ~length:2
@@ -261,7 +311,7 @@ let create (i : _ I.t) : _ O.t =
       ; op GETFIELD1, load (word_of accu.value +:. 1) @ [ pc <-- pc.value +:. 1 ]
       ; op GETFIELD2, load (word_of accu.value +:. 2) @ [ pc <-- pc.value +:. 1 ]
       ; op GETFIELD3, load (word_of accu.value +:. 3) @ [ pc <-- pc.value +:. 1 ]
-      ; op GETFIELD, load (word_of accu.value +: arg) @ [ pc <-- pc.value +:. 2 ]
+      ; op GETFIELD, load_late (word_of accu.value +: arg) @ [ pc <-- pc.value +:. 2 ]
       ; op STOP, [ sm.set_next Halted ]
         (* No signals or other domains to service. *)
       ; op CHECK_SIGNALS, next 1
@@ -295,26 +345,26 @@ let create (i : _ I.t) : _ O.t =
     ; op MAKEBLOCK, make_block ~size:arg1.value ~tag:arg ~length:3
     ]
   in
+  (* Start (or restart) execution at pc 0 with the given initial state. *)
+  let start =
+    [ pc <--. 0
+    ; accu <-- val_int 0
+    ; sp <-- i.init_sp
+    ; heap <-- i.init_heap
+    ; env <-- i.init_env
+    ; globals <-- i.init_globals
+    ; unimplemented <--. 0
+    ; sm.set_next Fetch
+    ]
+  in
   compile
     [ sm.switch
-        [ ( Idle
-          , [ when_
-                i.start
-                [ pc <--. 0
-                ; accu <-- val_int 0
-                ; sp <-- i.init_sp
-                ; heap <-- i.init_heap
-                ; env <-- i.init_env
-                ; globals <-- i.init_globals
-                ; unimplemented <--. 0
-                ; sm.set_next Fetch
-                ]
-            ] )
+        [ Idle, [ when_ i.start start ]
         ; Fetch, [ code_raddr <-- pc.value; sm.set_next Decode ]
         ; ( Decode
           , [ opcode <-- sel_bottom code_q 8
             ; code_raddr <-- pc.value +:. 1
-            ; data_raddr <-- sp.value +: stack_offset (sel_bottom code_q 8)
+            ; data_raddr <-- stack_read_address (sel_bottom code_q 8)
             ; sm.set_next Execute
             ] )
         ; ( Execute
@@ -325,7 +375,17 @@ let create (i : _ I.t) : _ O.t =
                 [ unimplemented <--. 1; sm.set_next Halted ]
             ] )
         ; Execute2, [ switch opcode.value execute2 ]
+        ; ( Memory
+          , [ if_
+                mem_store.value
+                (write mem_addr.value mem_wdata.value @ [ sm.set_next Fetch ])
+                [ data_raddr <-- mem_addr.value; sm.set_next Load ]
+            ] )
         ; Load, [ accu <-- data_q; sm.set_next Fetch ]
+        ; ( Multiply1
+          , [ mul_p1 <-- sel_bottom (mul_a.value *+ mul_b.value) w; sm.set_next Multiply2 ] )
+        ; Multiply2, [ mul_p2 <-- mul_p1.value; sm.set_next Multiply3 ]
+        ; Multiply3, [ accu <-- val_long mul_p2.value; sm.set_next Fetch ]
         ; ( Block_fields
           , let field = blk_field.value in
             [ (* Field j comes from the accumulator (j = 0) or the stack
@@ -343,7 +403,7 @@ let create (i : _ I.t) : _ O.t =
                 ; sm.set_next Fetch
                 ]
             ] )
-        ; Halted, []
+        ; Halted, [ when_ i.start start ]
         ]
     ];
   { O.running
@@ -355,5 +415,6 @@ let create (i : _ I.t) : _ O.t =
   ; sp = sp.value
   ; env = env.value
   ; opcode = opcode.value
+  ; peek_data = data_q
   }
 ;;

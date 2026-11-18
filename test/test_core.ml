@@ -14,18 +14,18 @@ let run name =
 
 let%expect_test "arith: let x = 1 + 2 * 3" =
   let t = run "arith" in
-  Stdio.print_s [%sexp (Lockstep.global t 12 : Lockstep.value)];
+  Stdio.print_s [%sexp (Lockstep.global t 12 : Heap.value)];
   [%expect {|
-    ((Matched (steps 10)) (t.cycles 31))
+    ((Matched (steps 10)) (t.cycles 35))
     (Block (tag 0) (fields ((Int 7))))
     |}]
 ;;
 
 let%expect_test "intops: arithmetic, logic, shifts and an if" =
   let t = run "intops" in
-  Stdio.print_s [%sexp (Lockstep.global t 12 : Lockstep.value)];
+  Stdio.print_s [%sexp (Lockstep.global t 12 : Heap.value)];
   [%expect {|
-    ((Matched (steps 36)) (t.cycles 118))
+    ((Matched (steps 36)) (t.cycles 121))
     (Block (tag 0)
      (fields ((Int 42) (Int 168) (Int 173) (Int -86) (Int 0) (Int -22))))
     |}]
@@ -33,9 +33,9 @@ let%expect_test "intops: arithmetic, logic, shifts and an if" =
 
 let%expect_test "loop: while loop over refs" =
   let t = run "loop" in
-  Stdio.print_s [%sexp (Lockstep.global t 12 : Lockstep.value)];
+  Stdio.print_s [%sexp (Lockstep.global t 12 : Heap.value)];
   [%expect {|
-    ((Matched (steps 113)) (t.cycles 351))
+    ((Matched (steps 113)) (t.cycles 372))
     (Block (tag 0) (fields ((Int 55))))
     |}]
 ;;

@@ -1,3 +1,11 @@
 (executable
  (name generate)
+ (modules generate)
  (libraries zinc_fpga hardcaml stdio))
+
+(executable
+ (name zinc)
+ (modules zinc)
+ (libraries zinc_fpga zinc_host unix base stdio)
+ (preprocess
+  (pps ppx_jane)))

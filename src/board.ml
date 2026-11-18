@@ -1,0 +1,240 @@
+(* Top level for the Nexys A7: the ZINC core plus a UART loader.
+
+   [create] is the logic, clocked by [clock]; [create_top] adds the clock
+   generation used on the FPGA. The host talks to the board over the USB-UART with fixed 9-byte packets:
+
+     command (1 byte) | address (4 bytes, big-endian) | data (4 bytes, big-endian)
+
+   'C'  write code word [data] at [address]
+   'D'  write data word [data] at [address]
+   'R'  set register [address] to [data]: 0 sp, 1 heap, 2 env, 3 globals
+        (the core's initial state), 4 the 7-segment display
+   'G'  start the core
+   'M'  read data word [address]                  -> 4 bytes
+   'S'  status                                      -> 18 bytes:
+        flags (bit 0 running, 1 halted, 2 unimplemented), opcode, pc, accu,
+        instructions executed, cycles
+   'P'  ping                                        -> "ZINC"
+
+   Replies are big-endian too. Memory can only be written or read while the
+   core is stopped. If a packet stops part-way (no byte for [timeout] cycles),
+   the partial packet is discarded, so the host can always resynchronise.
+
+   The 7-segment display shows the number of instructions executed, in hex,
+   until the host sets it with 'R' 4. LED 0 is running, LED 1 halted, LED 2
+   unimplemented opcode, and LEDs 15-8 the current opcode. *)
+
+open! Base
+open Hardcaml
+open Signal
+
+module I = struct
+  type 'a t =
+    { clock : 'a [@rtlname "CLK100MHZ"]
+    ; cpu_resetn : 'a [@rtlname "CPU_RESETN"]
+    ; uart_rx : 'a [@rtlname "UART_TXD_IN"] (* named from the host's side *)
+    }
+  [@@deriving hardcaml]
+end
+
+module O = struct
+  type 'a t =
+    { led : 'a [@bits 16] [@rtlname "LED"]
+    ; uart_tx : 'a [@rtlname "UART_RXD_OUT"]
+    ; an : 'a [@bits 8] [@rtlname "AN"]
+    ; ca : 'a [@rtlname "CA"]
+    ; cb : 'a [@rtlname "CB"]
+    ; cc : 'a [@rtlname "CC"]
+    ; cd : 'a [@rtlname "CD"]
+    ; ce : 'a [@rtlname "CE"]
+    ; cf : 'a [@rtlname "CF"]
+    ; cg : 'a [@rtlname "CG"]
+    ; dp : 'a [@rtlname "DP"]
+    }
+  [@@deriving hardcaml]
+end
+
+module State = struct
+  type t =
+    | Receive
+    | Command
+    | Peek_address
+    | Peek_data
+    | Respond
+    | Respond_wait
+  [@@deriving compare, enumerate, sexp_of]
+end
+
+let response_bytes = 18
+
+let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
+  let open Always in
+  let spec = Reg_spec.create ~clock:i.clock ~clear:~:(i.cpu_resetn) () in
+  let rx = Uart.Rx.create ~clocks_per_bit spec i.uart_rx in
+  let sm = State_machine.create (module State) spec in
+  let reg width = Variable.reg spec ~width in
+  let packet = reg 72 in
+  let received = reg 4 in
+  let idle = reg (Int.ceil_log2 (timeout + 1)) in
+  let init_sp = reg 32 in
+  let init_heap = reg 32 in
+  let init_env = reg 32 in
+  let init_globals = reg 32 in
+  let display = reg 32 in
+  let display_set = reg 1 in
+  let peek_addr = reg Layout.data_bits in
+  let response = reg (8 * response_bytes) in
+  let to_send = reg 5 in
+  let start = Variable.wire ~default:gnd in
+  let code_we = Variable.wire ~default:gnd in
+  let data_we = Variable.wire ~default:gnd in
+  let send = Variable.wire ~default:gnd in
+  let command = sel_top packet.value 8 in
+  let address = packet.value.:[63, 32] in
+  let data = packet.value.:[31, 0] in
+  let core =
+    Core.create
+      { Core.I.clock = i.clock
+      ; clear = ~:(i.cpu_resetn)
+      ; start = start.value
+      ; init_sp = init_sp.value
+      ; init_heap = init_heap.value
+      ; init_env = init_env.value
+      ; init_globals = init_globals.value
+      ; load_code_we = code_we.value
+      ; load_code_addr = sel_bottom address Layout.code_bits
+      ; load_code_data = data
+      ; load_data_we = data_we.value
+      ; load_data_addr = sel_bottom address Layout.data_bits
+      ; load_data_data = data
+      ; peek_addr = peek_addr.value
+      }
+  in
+  let tx = Uart.Tx.create ~clocks_per_bit spec ~send:send.value ~data:(sel_top response.value 8) in
+  let steps = reg 32 in
+  let cycles = reg 32 in
+  let char c = of_int ~width:8 (Char.to_int c) in
+  let reply ~bytes value =
+    (* Left-align the reply in [response]; bytes go out from the top. *)
+    let aligned = sll (uresize value (8 * response_bytes)) (8 * (response_bytes - bytes)) in
+    [ response <-- aligned
+    ; to_send <--. bytes
+    ; sm.set_next Respond
+    ]
+  in
+  let done_ = [ received <--. 0; sm.set_next Receive ] in
+  compile
+    [ (* Performance counters, cleared on start. *)
+      if_
+        start.value
+        [ steps <--. 0; cycles <--. 0 ]
+        [ when_ core.running [ cycles <-- cycles.value +:. 1 ]
+        ; when_ core.at_instruction [ steps <-- steps.value +:. 1 ]
+        ]
+    ; sm.switch
+        [ ( Receive
+          , [ idle <-- idle.value +:. 1
+            ; when_ (idle.value ==:. timeout) [ received <--. 0; idle <--. 0 ]
+            ; when_
+                rx.valid
+                [ packet <-- sel_bottom packet.value 64 @: rx.data
+                ; received <-- received.value +:. 1
+                ; idle <--. 0
+                ; when_ (received.value ==:. 8) [ sm.set_next Command ]
+                ]
+            ] )
+        ; ( Command
+          , [ switch
+                command
+                [ char 'C', [ code_we <-- vdd ] @ done_
+                ; char 'D', [ data_we <-- vdd ] @ done_
+                ; ( char 'R'
+                  , [ switch
+                        (sel_bottom address 3)
+                        [ of_int ~width:3 0, [ init_sp <-- data ]
+                        ; of_int ~width:3 1, [ init_heap <-- data ]
+                        ; of_int ~width:3 2, [ init_env <-- data ]
+                        ; of_int ~width:3 3, [ init_globals <-- data ]
+                        ; of_int ~width:3 4, [ display <-- data; display_set <--. 1 ]
+                        ]
+                    ]
+                    @ done_ )
+                ; char 'G', [ start <-- vdd; display_set <--. 0 ] @ done_
+                ; ( char 'M'
+                  , [ peek_addr <-- sel_bottom address Layout.data_bits
+                    ; received <--. 0
+                    ; sm.set_next Peek_address
+                    ] )
+                ; ( char 'S'
+                  , [ received <--. 0 ]
+                    @ reply
+                        ~bytes:18
+                        (concat_msb
+                           [ zero 5
+                           ; core.unimplemented
+                           ; core.halted
+                           ; core.running
+                           ; core.opcode
+                           ; core.pc
+                           ; core.accu
+                           ; steps.value
+                           ; cycles.value
+                           ]) )
+                ; ( char 'P'
+                  , [ received <--. 0 ]
+                    @ reply ~bytes:4 (concat_msb (List.map [ 'Z'; 'I'; 'N'; 'C' ] ~f:char)) )
+                ]
+            ; (* Unknown command: drop it. *)
+              when_
+                (List.fold
+                   [ 'C'; 'D'; 'R'; 'G'; 'M'; 'S'; 'P' ]
+                   ~init:vdd
+                   ~f:(fun acc c -> acc &: (command <>: char c)))
+                done_
+            ] )
+        ; (* The peek address goes to the RAM this cycle; data is ready next. *)
+          Peek_address, [ sm.set_next Peek_data ]
+        ; Peek_data, reply ~bytes:4 core.peek_data
+        ; ( Respond
+          , [ if_
+                (to_send.value ==:. 0)
+                [ sm.set_next Receive ]
+                [ when_ ~:(tx.busy) [ send <-- vdd; sm.set_next Respond_wait ] ]
+            ] )
+        ; ( Respond_wait
+          , [ (* [tx.busy] rises the cycle after [send]. *)
+              response <-- sll response.value 8
+            ; to_send <-- to_send.value -:. 1
+            ; sm.set_next Respond
+            ] )
+        ]
+    ];
+  let shown = mux2 display_set.value display.value steps.value in
+  let seven = Seven_seg.create spec shown in
+  let segment n = seven.seg.:(n) in
+  { O.led =
+      concat_msb
+        [ core.opcode; zero 5; core.unimplemented; core.halted; core.running ]
+  ; uart_tx = tx.tx
+  ; an = seven.an
+  ; ca = segment 0
+  ; cb = segment 1
+  ; cc = segment 2
+  ; cd = segment 3
+  ; ce = segment 4
+  ; cf = segment 5
+  ; cg = segment 6
+  ; dp = vdd
+  }
+;;
+
+(* The design as it goes on the FPGA: the logic above, clocked at 50 MHz from
+   the MMCM and held in reset until the MMCM has locked. At 50 MHz, 115200 baud
+   is 434 clocks per bit. *)
+let create_top (i : _ I.t) : _ O.t =
+  let clocking = Clocking.mhz_50 i.clock in
+  create
+    ~clocks_per_bit:434
+    ~timeout:5_000_000
+    { i with clock = clocking.clock; cpu_resetn = i.cpu_resetn &: clocking.locked }
+;;
