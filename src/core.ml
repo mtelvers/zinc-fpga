@@ -59,6 +59,7 @@ module O = struct
     { running : 'a
     ; halted : 'a
     ; unimplemented : 'a
+    ; uncaught : 'a (* stopped on an exception with no handler *)
     ; at_instruction : 'a (* high for one cycle as each instruction starts *)
     ; pc : 'a [@bits 32]
     ; accu : 'a [@bits 32]
@@ -94,6 +95,25 @@ module State = struct
     | Return3
     | Restart_header
     | Restart_env
+    | Rec_next
+    | Rec_entry
+    | Raise
+    | Raise0
+    | Raise1
+    | Raise2
+    | Raise3
+    | Raise4
+    | Divide
+    | Divide_done
+    | Switch_tag
+    | Switch_read
+    | Switch_entry
+    | Offsetref
+    | Vectlength
+    | Setvectitem
+    | Setbyte_value
+    | Setbyte_write
+    | Copy_string
     | Halted
   [@@deriving compare, enumerate, sexp_of]
 end
@@ -103,6 +123,7 @@ module After = struct
   let fetch = 0
   let jump = 1
   let return = 2
+  let closurerec = 3 (* more functions of a CLOSUREREC to fill in *)
 end
 
 let op o = of_int ~width:8 (Opcode.to_int o)
@@ -124,6 +145,11 @@ let header ~size ~tag = sll size 10 |: tag
 let closure_tag = of_int ~width:w Layout.closure_tag
 let closinfo ~delta = of_int ~width:w (Layout.closinfo ~arity:0 ~delta)
 
+(* Make_closinfo(0, delta) for a [delta] known only at run time. *)
+let closinfo_of delta = sll delta 1 |: one w
+let infix_tag = of_int ~width:w Layout.infix_tag
+let stack_top = of_int ~width:w Layout.stack_top
+
 let create (i : _ I.t) : _ O.t =
   let open Always in
   let spec = Reg_spec.create ~clock:i.clock ~clear:i.clear () in
@@ -139,6 +165,36 @@ let create (i : _ I.t) : _ O.t =
   let globals = reg () in
   let opcode = Variable.reg spec ~width:8 in
   let unimplemented = flag () in
+  let uncaught = flag () in
+  (* The current exception handler as an offset (in words, <= 0) from the top
+     of the stack, or 1 when there is none: domain_state->trap_sp_off. *)
+  let trap_off = reg () in
+  let oo_id = reg () in
+  (* CLOSUREREC with several functions: the block, the function being filled
+     in and its field offset (3i), the table of code offsets, and envofs. *)
+  let rec_blk = reg () in
+  let rec_i = reg () in
+  let rec_n = reg () in
+  let rec_k = reg () in
+  let rec_table = reg () in
+  let rec_envofs = reg () in
+  (* DIVINT and MODINT: a shift-and-subtract divider on magnitudes. *)
+  let div_n = reg () in
+  let div_d = reg () in
+  let div_q = reg () in
+  let div_r = reg () in
+  let div_count = Variable.reg spec ~width:6 in
+  let div_negative_q = flag () in
+  let div_negative_r = flag () in
+  let div_mod = flag () in
+  (* SWITCH: number of integer cases, and the table index. *)
+  let switch_nint = reg () in
+  let switch_index = reg () in
+  (* Byte access: which byte of the word (little-endian), and the value. *)
+  let byte_lane = Variable.reg spec ~width:2 in
+  let byte_value = Variable.reg spec ~width:8 in
+  let load_byte = flag () in
+  let raise_after_load = flag () in
   (* Operands kept for [Execute2] and [Execute3]. *)
   let arg1 = reg () in
   let arg2 = reg () in
@@ -276,6 +332,7 @@ let create (i : _ I.t) : _ O.t =
       [ of_int ~width:2 After.fetch, [ sm.set_next Fetch ]
       ; of_int ~width:2 After.jump, [ sm.set_next Jump ]
       ; of_int ~width:2 After.return, [ sm.set_next Return0 ]
+      ; of_int ~width:2 After.closurerec, [ sm.set_next Rec_next ]
       ]
   in
   (* Decode: the stack slot each instruction reads, relative to sp. The
@@ -284,7 +341,9 @@ let create (i : _ I.t) : _ O.t =
      parallel and let the opcode only select one. *)
   let stack_read_address opc =
     let offset =
-      List.init 8 ~f:(fun n -> nth ACC0 n, n) @ List.init 7 ~f:(fun n -> nth PUSHACC1 n, n)
+      List.init 8 ~f:(fun n -> nth ACC0 n, n)
+      @ List.init 7 ~f:(fun n -> nth PUSHACC1 n, n)
+      @ [ op POPTRAP, 1 ]
       |> List.fold ~init:(zero 3) ~f:(fun acc (o, n) ->
         mux2 (opc ==: o) (of_int ~width:3 n) acc)
     in
@@ -335,10 +394,12 @@ let create (i : _ I.t) : _ O.t =
       ; jump_closure <-- accu.value
       ]
   in
-  (* CLOSURE and CLOSUREREC with one function: a closure block of the code
-     pointer, the closure info, and [nvars] free variables taken from the
-     accumulator and the stack. [pushed] says whether to push the closure. *)
-  let closure ~nvars ~target ~pushed ~length =
+  (* CLOSURE and CLOSUREREC: a closure block whose first function's code
+     pointer and closure info come first, then (for CLOSUREREC) the other
+     functions' infix closures, and from field [envofs] the [nvars] free
+     variables taken from the accumulator and the stack. CLOSUREREC pushes the
+     closure; its other functions are filled in afterwards ([Rec_next]). *)
+  let closure ~nvars ~envofs ~target ~pushed ~after:after_ =
     let has_vars = nvars <>:. 0 in
     let vars_sp = mux2 has_vars (sp.value -:. 1) sp.value in
     let sp_after = vars_sp +: nvars in
@@ -347,20 +408,19 @@ let create (i : _ I.t) : _ O.t =
     let final_sp = if pushed then sp_after -:. 1 else sp_after in
     [ when_ has_vars (write (sp.value -:. 1) accu.value) ]
     @ sequence
-        ~copy:(`Up, vars_sp, block +:. 3, nvars)
+        ~copy:(`Up, vars_sp, block +:. 1 +: envofs, nvars)
         ~writes:
-          ([ block, header ~size:(nvars +:. 2) ~tag:closure_tag
+          ([ block, header ~size:(envofs +: nvars) ~tag:closure_tag
            ; block +:. 1, code_pointer target
-           ; block +:. 2, closinfo ~delta:2
+           ; block +:. 2, closinfo_of envofs
            ]
            @ if pushed then [ final_sp, value ] else [])
-        After.fetch
-    @ [ accu <-- value
-      ; heap <-- block +:. 3 +: nvars
-      ; sp <-- final_sp
-      ; pc <-- pc.value +:. length
-      ]
+        after_
+    @ [ accu <-- value; heap <-- block +:. 1 +: envofs +: nvars; sp <-- final_sp ]
   in
+  (* Raise the exception in the accumulator: unwind to the current trap
+     frame, or stop if there is none. *)
+  let raise_ = [ sm.set_next Raise ] in
   let atom n = pointer (n +:. (Layout.atom_base + 1)) in
   let two_operand =
     Opcode.
@@ -540,8 +600,121 @@ let create (i : _ I.t) : _ O.t =
         , [ if_
               (arg ==:. Primitive.id Ensure_stack_capacity)
               ([ accu <-- val_unit ] @ next 2)
-              [ unimplemented <--. 1; sm.set_next Halted ]
+            @@ elif
+                 (arg ==:. Primitive.id Fresh_oo_id)
+                 ([ accu <-- val_long oo_id.value; oo_id <-- oo_id.value +:. 1 ] @ next 2)
+            @@ elif
+                 (arg ==:. Primitive.id Bytes_of_string)
+                 [ data_raddr <-- word_of accu.value -:. 1
+                 ; pc <-- pc.value +:. 2
+                 ; sm.set_next Copy_string
+                 ]
+                 [ unimplemented <--. 1; sm.set_next Halted ]
           ] )
+      ]
+      (* Mutable fields, arrays and bytes *)
+    ; List.init 4 ~f:(fun n ->
+        ( nth SETFIELD0 n
+        , write (word_of accu.value +:. n) stk
+          @ [ sp <-- sp.value +:. 1; accu <-- val_unit ]
+          @ next 1 ))
+    ; [ ( op SETFIELD
+        , store_late (word_of accu.value +: arg) stk
+          @ [ sp <-- sp.value +:. 1; accu <-- val_unit; pc <-- pc.value +:. 2 ] )
+      ; ( op VECTLENGTH
+        , [ data_raddr <-- word_of accu.value -:. 1
+          ; pc <-- pc.value +:. 1
+          ; sm.set_next Vectlength
+          ] )
+      ; ( op GETVECTITEM
+        , load_late (word_of accu.value +: long_val stk)
+          @ [ sp <-- sp.value +:. 1; pc <-- pc.value +:. 1 ] )
+      ; ( op SETVECTITEM
+        , [ mem_addr <-- word_of accu.value +: long_val stk
+          ; data_raddr <-- sp.value +:. 1
+          ; sp <-- sp.value +:. 2
+          ; accu <-- val_unit
+          ; pc <-- pc.value +:. 1
+          ; sm.set_next Setvectitem
+          ] )
+      ]
+    ; List.map Opcode.[ GETSTRINGCHAR; GETBYTESCHAR ] ~f:(fun o ->
+        let address = accu.value +: long_val stk in
+        ( op o
+        , load_late (word_of address)
+          @ [ byte_lane <-- sel_bottom address 2
+            ; load_byte <--. 1
+            ; sp <-- sp.value +:. 1
+            ; pc <-- pc.value +:. 1
+            ] ))
+    ; [ ( op SETBYTESCHAR
+        , let address = accu.value +: long_val stk in
+          [ mem_addr <-- word_of address
+          ; byte_lane <-- sel_bottom address 2
+          ; data_raddr <-- sp.value +:. 1
+          ; sp <-- sp.value +:. 2
+          ; accu <-- val_unit
+          ; pc <-- pc.value +:. 1
+          ; sm.set_next Setbyte_value
+          ] )
+      ]
+      (* Exceptions *)
+    ; [ ( op PUSHTRAP
+        , let base = sp.value -:. 4 in
+          sequence
+            ~writes:
+              [ base, code_pointer (pc.value +:. 1 +: arg)
+              ; base +:. 1, val_long trap_off.value
+              ; base +:. 2, env.value
+              ; base +:. 3, val_long extra_args.value
+              ]
+            After.fetch
+          @ [ sp <-- base; trap_off <-- base -: stack_top; pc <-- pc.value +:. 2 ] )
+      ; ( op POPTRAP
+        , [ trap_off <-- long_val stk; sp <-- sp.value +:. 4 ] @ next 1 )
+      ; op RAISE, raise_
+      ; op RERAISE, raise_
+      ; op RAISE_NOTRACE, raise_
+      ]
+      (* Division *)
+    ; List.map Opcode.[ DIVINT, false; MODINT, true ] ~f:(fun (o, is_mod) ->
+        let a = long_val accu.value in
+        let b = long_val stk in
+        let abs v = mux2 (msb v) (zero w -: v) v in
+        ( op o
+        , [ sp <-- sp.value +:. 1
+          ; pc <-- pc.value +:. 1
+          ; if_
+              (b ==:. 0)
+              (* caml_raise_zero_divide: raise the predefined
+                 Division_by_zero, global slot 5. *)
+              (load_late (word_of globals.value +:. 5) @ [ raise_after_load <--. 1 ])
+              [ div_n <-- abs a
+              ; div_d <-- abs b
+              ; div_q <--. 0
+              ; div_r <--. 0
+              ; div_count <--. 32
+              ; div_negative_q <-- (msb a ^: msb b)
+              ; div_negative_r <-- msb a
+              ; div_mod <--. Bool.to_int is_mod
+              ; sm.set_next Divide
+              ]
+          ] ))
+      (* Pattern matching: integers index the table directly, blocks by tag
+         after the integer cases. *)
+    ; [ ( op SWITCH
+        , [ switch_nint <-- uresize (sel_bottom arg 16) w
+          ; if_
+              (lsb accu.value)
+              [ switch_index <-- long_val accu.value; sm.set_next Switch_read ]
+              [ data_raddr <-- word_of accu.value -:. 1; sm.set_next Switch_tag ]
+          ] )
+      ; op OFFSETREF
+      , [ data_raddr <-- word_of accu.value
+        ; field_offset <-- sll arg 1
+        ; pc <-- pc.value +:. 2
+        ; sm.set_next Offsetref
+        ]
       ; op STOP, [ sm.set_next Halted ]
         (* No signals or other domains to service. *)
       ; op CHECK_SIGNALS, next 1
@@ -588,23 +761,40 @@ let create (i : _ I.t) : _ O.t =
     ; op APPTERM, appterm ~nargs:arg1.value ~slotsize:arg
     ; ( op CLOSURE
         (* The code offset is relative to its own address, pc + 2. *)
-      , closure ~nvars:arg1.value ~target:(pc.value +:. 2 +: arg) ~pushed:false ~length:3 )
+      , closure
+          ~nvars:arg1.value
+          ~envofs:(of_int ~width:w 2)
+          ~target:(pc.value +:. 2 +: arg)
+          ~pushed:false
+          ~after:After.fetch
+        @ [ pc <-- pc.value +:. 3 ] )
     ; ( op CLOSUREREC
-      , [ if_
-            (arg1.value ==:. 1)
-            [ arg2 <-- arg; code_raddr <-- pc.value +:. 3; sm.set_next Execute3 ]
-            (* Mutually recursive functions (infix closures): not yet. *)
-            [ unimplemented <--. 1; sm.set_next Halted ]
-        ] )
+      , [ arg2 <-- arg; code_raddr <-- pc.value +:. 3; sm.set_next Execute3 ] )
     ; op GETGLOBALFIELD, get_global_field
     ; op PUSHGETGLOBALFIELD, get_global_field
     ]
   in
-  (* [Execute3]: CLOSUREREC with one function. [arg2] is nvars and [arg] the
-     code offset, relative to its own address, pc + 3. *)
+  (* [Execute3]: CLOSUREREC. [arg1] is nfuncs, [arg2] nvars and [arg] the
+     first function's code offset. Code offsets are relative to the start of
+     their table, pc + 3. *)
   let execute3 =
+    let nfuncs = arg1.value in
+    let envofs = sll nfuncs 1 +: nfuncs -:. 1 (* 3 * nfuncs - 1 *) in
     [ ( op CLOSUREREC
-      , closure ~nvars:arg2.value ~target:(pc.value +:. 3 +: arg) ~pushed:true ~length:4 )
+      , closure
+          ~nvars:arg2.value
+          ~envofs
+          ~target:(pc.value +:. 3 +: arg)
+          ~pushed:true
+          ~after:After.closurerec
+        @ [ rec_blk <-- heap.value
+          ; rec_i <--. 1
+          ; rec_n <-- nfuncs
+          ; rec_k <--. 3
+          ; rec_table <-- pc.value +:. 3
+          ; rec_envofs <-- envofs
+          ; pc <-- pc.value +:. 3 +: nfuncs
+          ] )
     ]
   in
   (* Start (or restart) execution at pc 0 with the given initial state. *)
@@ -617,6 +807,9 @@ let create (i : _ I.t) : _ O.t =
     ; extra_args <--. 0
     ; globals <-- i.init_globals
     ; unimplemented <--. 0
+    ; uncaught <--. 0
+    ; trap_off <--. 1
+    ; oo_id <--. 0
     ; sm.set_next Fetch
     ]
   in
@@ -653,7 +846,17 @@ let create (i : _ I.t) : _ O.t =
                 ; load_field <--. 0
                 ; sm.set_next Memory
                 ]
-                [ accu <-- data_q; sm.set_next Fetch ]
+                [ if_
+                    load_byte.value
+                    [ accu <-- val_long (uresize (mux byte_lane.value (split_lsb ~part_width:8 data_q)) w)
+                    ; load_byte <--. 0
+                    ]
+                    [ accu <-- data_q ]
+                ; if_
+                    raise_after_load.value
+                    [ raise_after_load <--. 0; sm.set_next Raise ]
+                    [ sm.set_next Fetch ]
+                ]
             ] )
         ; ( Multiply1
           , [ mul_p1 <-- sel_bottom (mul_a.value *+ mul_b.value) w; sm.set_next Multiply2 ] )
@@ -738,12 +941,116 @@ let create (i : _ I.t) : _ O.t =
               ; extra_args <-- extra_args.value +: num_args
               ; pc <-- pc.value +:. 1
               ] )
+        ; (* CLOSUREREC: fill in function i: an infix header at field 3i - 1,
+             its code pointer and closure info, and push a pointer to it. *)
+          ( Rec_next
+          , [ if_
+                (rec_i.value ==: rec_n.value)
+                [ sm.set_next Fetch ]
+                [ code_raddr <-- rec_table.value +: rec_i.value; sm.set_next Rec_entry ]
+            ] )
+        ; ( Rec_entry
+          , let k = rec_k.value in
+            let envofs = rec_envofs.value -:. 3 in
+            let field = rec_blk.value +: k in
+            sequence
+              ~writes:
+                [ field, header ~size:k ~tag:infix_tag
+                ; field +:. 1, code_pointer (rec_table.value +: code_q)
+                ; field +:. 2, closinfo_of envofs
+                ; sp.value -:. 1, pointer (field +:. 1)
+                ]
+              After.closurerec
+            @ [ sp <-- sp.value -:. 1
+              ; rec_i <-- rec_i.value +:. 1
+              ; rec_k <-- k +:. 3
+              ; rec_envofs <-- envofs
+              ] )
+        ; ( Raise
+          , [ if_
+                (trap_off.value >+ zero w)
+                [ uncaught <--. 1; sm.set_next Halted ]
+                [ sp <-- stack_top +: trap_off.value; sm.set_next Raise0 ]
+            ] )
+        ; (* Pop the trap frame: pc, previous trap, env, extra_args. *)
+          Raise0, [ data_raddr <-- sp.value; sm.set_next Raise1 ]
+        ; ( Raise1
+          , [ data_raddr <-- sp.value +:. 1
+            ; pc <-- pc_of_code_pointer data_q
+            ; sm.set_next Raise2
+            ] )
+        ; ( Raise2
+          , [ data_raddr <-- sp.value +:. 2
+            ; trap_off <-- long_val data_q
+            ; sm.set_next Raise3
+            ] )
+        ; Raise3, [ data_raddr <-- sp.value +:. 3; env <-- data_q; sm.set_next Raise4 ]
+        ; ( Raise4
+          , [ extra_args <-- long_val data_q; sp <-- sp.value +:. 4; sm.set_next Fetch ] )
+        ; ( Divide
+          , let partial = sel_bottom div_r.value (w - 1) @: msb div_n.value in
+            let fits = partial >=: div_d.value in
+            [ div_r <-- mux2 fits (partial -: div_d.value) partial
+            ; div_q <-- sel_bottom div_q.value (w - 1) @: fits
+            ; div_n <-- sll div_n.value 1
+            ; div_count <-- div_count.value -:. 1
+            ; when_ (div_count.value ==:. 1) [ sm.set_next Divide_done ]
+            ] )
+        ; ( Divide_done
+          , let negate_if c v = mux2 c (zero w -: v) v in
+            [ accu
+              <-- val_long
+                    (mux2
+                       div_mod.value
+                       (negate_if div_negative_r.value div_r.value)
+                       (negate_if div_negative_q.value div_q.value))
+            ; sm.set_next Fetch
+            ] )
+        ; ( Switch_tag
+          , [ switch_index <-- switch_nint.value +: uresize (sel_bottom data_q 8) w
+            ; sm.set_next Switch_read
+            ] )
+        ; ( Switch_read
+          , [ code_raddr <-- pc.value +:. 2 +: switch_index.value; sm.set_next Switch_entry ] )
+        ; (* Offsets are relative to the start of the table, pc + 2. *)
+          Switch_entry, [ pc <-- pc.value +:. 2 +: code_q; sm.set_next Fetch ]
+        ; ( Offsetref
+          , write (word_of accu.value) (data_q +: field_offset.value)
+            @ [ accu <-- val_unit; sm.set_next Fetch ] )
+        ; ( Vectlength
+          , let size = uresize (srl data_q 10) w in
+            let double_array = sel_bottom data_q 8 ==:. 254 in
+            (* A float array's size is in words; two per double on 32-bit. *)
+            [ accu <-- val_long (mux2 double_array (srl size 1) size); sm.set_next Fetch ] )
+        ; Setvectitem, write mem_addr.value data_q @ [ sm.set_next Fetch ]
+        ; ( Setbyte_value
+          , [ byte_value <-- sel_bottom (long_val data_q) 8
+            ; data_raddr <-- mem_addr.value
+            ; sm.set_next Setbyte_write
+            ] )
+        ; ( Setbyte_write
+          , let bytes = split_lsb ~part_width:8 data_q in
+            let updated =
+              List.mapi bytes ~f:(fun n b ->
+                mux2 (byte_lane.value ==:. n) byte_value.value b)
+            in
+            write mem_addr.value (concat_lsb updated) @ [ sm.set_next Fetch ] )
+        ; (* caml_bytes_of_string: copy the block whose header we just read. *)
+          ( Copy_string
+          , let size = uresize (srl data_q 10) w in
+            let block = heap.value in
+            sequence
+              ~copy:(`Up, word_of accu.value, block +:. 1, size)
+              ~writes:[ block, data_q ]
+              After.fetch
+            @ [ accu <-- pointer (block +:. 1); heap <-- block +:. 1 +: size ] )
         ; Halted, [ when_ i.start start ]
         ]
     ];
   { O.running
   ; halted = sm.is Halted
   ; unimplemented = unimplemented.value
+  ; uncaught = uncaught.value
   ; at_instruction = sm.is Fetch
   ; pc = pc.value
   ; accu = accu.value

@@ -56,6 +56,9 @@ let code_pointer pc = code_pointer_base lor (pc lsl 2)
 let is_code_pointer v = v land code_pointer_base <> 0
 let pc_of_code_pointer v = ((v land mask32) lsr 2) land (code_words - 1)
 let closure_tag = 247
+let no_scan_tag = 251
+let string_tag = 252
+let double_tag = 253
 let infix_tag = 249
 
 (* Make_closinfo(arity, delta) for 32-bit, from runtime/caml/mlvalues.h. *)

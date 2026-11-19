@@ -25,13 +25,16 @@ type outcome =
       { step : int
       ; opcode : string
       }
+  | Uncaught_exception of { steps : int } (* and matched the trace up to here *)
   | Ran_off_end_of_trace of { steps : int }
   | Out_of_cycles of { steps : int }
 [@@deriving sexp_of]
 
 type t =
   { outcome : outcome
+  ; module_slot : int option (* global slot of the main module *)
   ; cycles : int
+  ; accu : int (* the accumulator when the core stopped *)
   ; read_word : int -> int
   ; globals : int
   }
@@ -75,6 +78,15 @@ let run ?(max_cycles = 1_000_000) ~byte ~trace () =
         and size = Layout.header_size h in
         if tag = Layout.closure_tag
         then Closure { size; code = Layout.pc_of_code_pointer (read_word word) }
+        else if tag = Layout.string_tag
+        then (
+          let s = Heap.string_of_block ~read_word word in
+          String
+            { length = String.length s
+            ; prefix =
+                String.map (String.prefix s 31) ~f:(fun c ->
+                  if Char.is_print c then c else '?')
+            })
         else Block { tag; size }))
   in
   let check step (r : Trace.step) =
@@ -104,16 +116,21 @@ let run ?(max_cycles = 1_000_000) ~byte ~trace () =
           if String.equal name opcode_name
           then None
           else mismatch "opcode" (String.sexp_of_t name) (String.sexp_of_t opcode_name))
-      ; (fun () -> value "accu" r.accu (get o.accu))
-      ; (fun () -> value "env" r.env (get o.env))
-      ; (fun () ->
-          let depth = Layout.stack_top - sp in
-          if depth = r.depth
-          then None
-          else mismatch "stack depth" (Int.sexp_of_t r.depth) (Int.sexp_of_t depth))
       ]
-      @ List.mapi r.stack ~f:(fun n expected () ->
-        value (Printf.sprintf "stack[%d]" (n + 1)) expected (read_word (sp + n)))
+      @
+      match r.values with
+      | None -> []
+      | Some r ->
+        [ (fun () -> value "accu" r.accu (get o.accu))
+        ; (fun () -> value "env" r.env (get o.env))
+        ; (fun () ->
+            let depth = Layout.stack_top - sp in
+            if depth = r.depth
+            then None
+            else mismatch "stack depth" (Int.sexp_of_t r.depth) (Int.sexp_of_t depth))
+        ]
+        @ List.mapi r.stack ~f:(fun n expected () ->
+          value (Printf.sprintf "stack[%d]" (n + 1)) expected (read_word (sp + n)))
     in
     List.find_map checks ~f:(fun f -> f ())
   in
@@ -130,6 +147,19 @@ let run ?(max_cycles = 1_000_000) ~byte ~trace () =
         | None -> opcode
       in
       cycles, Unimplemented { step = steps; opcode })
+    else if get o.uncaught = 1
+    then
+      ( cycles
+      , if steps = Array.length reference
+        then Uncaught_exception { steps }
+        else
+          Mismatch
+            { step = steps
+            ; instruction = "uncaught exception"
+            ; what = "number of instructions"
+            ; expected = Int.sexp_of_t (Array.length reference)
+            ; got = Int.sexp_of_t steps
+            } )
     else if get o.halted = 1
     then
       ( cycles
@@ -160,7 +190,21 @@ let run ?(max_cycles = 1_000_000) ~byte ~trace () =
       loop ~cycles:(cycles + 1) ~steps)
   in
   let cycles, outcome = loop ~cycles:0 ~steps:0 in
-  { outcome; cycles; read_word; globals = image.globals }
+  (* The main module is the last thing a program stores in a global. *)
+  let module_slot =
+    Array.to_list reference
+    |> List.filter_map ~f:(fun (r : Trace.step) ->
+      match String.lsplit2 r.instruction ~on:' ' with
+      | Some ("SETGLOBAL", n) -> Some (Int.of_string n)
+      | _ -> None)
+    |> List.last
+  in
+  { outcome; module_slot; cycles; accu = get o.accu; read_word; globals = image.globals }
+;;
+
+(* The main module's global block, as the program left it. *)
+let main_module t ?depth () =
+  Heap.global ~read_word:t.read_word ~globals:t.globals ?depth (Option.value_exn t.module_slot)
 ;;
 
 (* Global slot [n], as the program left it. *)

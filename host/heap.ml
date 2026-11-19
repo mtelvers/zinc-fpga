@@ -11,8 +11,22 @@ type value =
       ; fields : value list
       }
   | Code of int (* a code pointer: the code address it points at *)
+  | String of string
+  | Opaque of { tag : int } (* other blocks that hold no values *)
   | Pointer of int (* not followed further *)
 [@@deriving sexp_of]
+
+(* The bytes of a string block whose first field is at [word]: 32-bit
+   little-endian words, with the last byte giving the padding. *)
+let string_of_block ~read_word word =
+  let size = Layout.header_size (read_word (word - 1)) in
+  let bytes =
+    String.init (size * 4) ~f:(fun n ->
+      Char.of_int_exn ((read_word (word + (n / 4)) lsr (8 * (n % 4))) land 0xFF))
+  in
+  let padding = Char.to_int bytes.[(size * 4) - 1] in
+  String.prefix bytes ((size * 4) - 1 - padding)
+;;
 
 (* Read [v], following pointers [depth] levels. *)
 let rec read ~read_word ?(depth = 3) v =
@@ -25,6 +39,12 @@ let rec read ~read_word ?(depth = 3) v =
   else (
     let word = Layout.word_of_pointer v in
     let h = read_word (word - 1) in
+    let tag = Layout.header_tag h in
+    if tag = Layout.string_tag
+    then String (string_of_block ~read_word word)
+    else if tag >= Layout.no_scan_tag
+    then Opaque { tag }
+    else
     Block
       { tag = Layout.header_tag h
       ; fields =

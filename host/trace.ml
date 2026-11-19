@@ -31,6 +31,10 @@ module Value = struct
         ; code : int
         }
     | Code of int (* a code pointer: "code@30" *)
+    | String of
+        { length : int
+        ; prefix : string (* the first 31 bytes, unprintable ones as '?' *)
+        }
     | Other of string
   [@@deriving equal, sexp_of]
 
@@ -43,6 +47,10 @@ module Value = struct
       ; scan "block<T%d/s%d>" (fun tag size -> Block { tag; size })
       ; scan "closure[s%d,cod%d]" (fun size code -> Closure { size; code })
       ; scan "code@%d" (fun pc -> Code pc)
+      ; (* string[s2L12]'Hello, ZINC!'=(...): the size in words depends on
+           the word size, so only the length and bytes are kept. *)
+        scan "string[s%dL%d]'%n" (fun _ length start ->
+          String { length; prefix = String.sub d ~pos:start ~len:(Int.min length 31) })
       ]
     |> Option.value ~default:(Other d)
   ;;
@@ -60,13 +68,18 @@ module Value = struct
   ;;
 end
 
+type values =
+  { env : Value.t
+  ; accu : Value.t
+  ; depth : int
+  ; stack : Value.t list (* top first, at most 16 entries at t=2 *)
+  }
+[@@deriving sexp_of]
+
 type step =
   { pc : int
   ; instruction : string (* opcode name and operands, e.g. "MAKEBLOCK1 0" *)
-  ; env : Value.t
-  ; accu : Value.t
-  ; depth : int
-  ; stack : Value.t list (* top first, as far as ocamlrund prints it *)
+  ; values : values option (* [None] for a t=1 trace: instructions only *)
   }
 [@@deriving sexp_of]
 
@@ -108,17 +121,28 @@ let parse_step lines =
   in
   { pc
   ; instruction
-  ; env = Value.of_field (get "env=")
-  ; accu = Value.of_field (get "accu=")
-  ; depth
-  ; stack
+  ; values =
+      Some { env = Value.of_field (get "env="); accu = Value.of_field (get "accu="); depth; stack }
   }
 ;;
 
+let parse_instruction line =
+  let rest = String.lstrip (String.drop_prefix line 4) in
+  match String.lsplit2 rest ~on:' ' with
+  | Some (pc, instr) -> { pc = Int.of_string pc; instruction = String.strip instr; values = None }
+  | None -> failwith ("trace: can't parse " ^ line)
+;;
+
 (* Split the output on "##N" lines and parse each step. Anything the program
-   itself printed is ignored. *)
+   itself printed is ignored. A t=1 trace has no "##N" lines and no values,
+   just one "[00] pc INSTRUCTION" line per step. *)
 let of_string s =
   let lines = String.split_lines s in
+  if not (List.exists lines ~f:(String.is_prefix ~prefix:"##"))
+  then
+    List.filter_map lines ~f:(fun l ->
+      if String.is_prefix l ~prefix:"[00]" then Some (parse_instruction l) else None)
+  else
   let rec group acc current = function
     | [] -> List.rev (if List.is_empty current then acc else List.rev current :: acc)
     | l :: rest when String.is_prefix l ~prefix:"##" ->

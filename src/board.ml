@@ -12,7 +12,8 @@
    'G'  start the core
    'M'  read data word [address]                  -> 4 bytes
    'S'  status                                      -> 18 bytes:
-        flags (bit 0 running, 1 halted, 2 unimplemented), opcode, pc, accu,
+        flags (bit 0 running, 1 halted, 2 unimplemented, 3 uncaught exception),
+        opcode, pc, accu,
         instructions executed, cycles
    'P'  ping                                        -> "ZINC"
 
@@ -22,7 +23,8 @@
 
    The 7-segment display shows the number of instructions executed, in hex,
    until the host sets it with 'R' 4. LED 0 is running, LED 1 halted, LED 2
-   unimplemented opcode, and LEDs 15-8 the current opcode. *)
+   unimplemented opcode, LED 3 uncaught exception, and LEDs 15-8 the current
+   opcode. *)
 
 open! Base
 open Hardcaml
@@ -170,7 +172,8 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
                     @ reply
                         ~bytes:18
                         (concat_msb
-                           [ zero 5
+                           [ zero 4
+                           ; core.uncaught
                            ; core.unimplemented
                            ; core.halted
                            ; core.running
@@ -214,7 +217,7 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
   let segment n = seven.seg.:(n) in
   { O.led =
       concat_msb
-        [ core.opcode; zero 5; core.unimplemented; core.halted; core.running ]
+        [ core.opcode; zero 4; core.uncaught; core.unimplemented; core.halted; core.running ]
   ; uart_tx = tx.tx
   ; an = seven.an
   ; ca = segment 0

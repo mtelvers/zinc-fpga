@@ -14,7 +14,7 @@ let run name =
 
 let%expect_test "arith: let x = 1 + 2 * 3" =
   let t = run "arith" in
-  Stdio.print_s [%sexp (Lockstep.global t 12 : Heap.value)];
+  Stdio.print_s [%sexp (Lockstep.main_module t () : Heap.value)];
   [%expect {|
     ((Matched (steps 10)) (t.cycles 35))
     (Block (tag 0) (fields ((Int 7))))
@@ -23,7 +23,7 @@ let%expect_test "arith: let x = 1 + 2 * 3" =
 
 let%expect_test "intops: arithmetic, logic, shifts and an if" =
   let t = run "intops" in
-  Stdio.print_s [%sexp (Lockstep.global t 12 : Heap.value)];
+  Stdio.print_s [%sexp (Lockstep.main_module t () : Heap.value)];
   [%expect {|
     ((Matched (steps 36)) (t.cycles 121))
     (Block (tag 0)
@@ -33,7 +33,7 @@ let%expect_test "intops: arithmetic, logic, shifts and an if" =
 
 let%expect_test "loop: while loop over refs" =
   let t = run "loop" in
-  Stdio.print_s [%sexp (Lockstep.global t 12 : Heap.value)];
+  Stdio.print_s [%sexp (Lockstep.main_module t () : Heap.value)];
   [%expect {|
     ((Matched (steps 113)) (t.cycles 372))
     (Block (tag 0) (fields ((Int 55))))
@@ -42,9 +42,9 @@ let%expect_test "loop: while loop over refs" =
 
 let%expect_test "fib: recursive function calls" =
   let t = run "fib" in
-  Stdio.print_s [%sexp (Lockstep.global t 12 : Heap.value)];
+  Stdio.print_s [%sexp (Lockstep.main_module t () : Heap.value)];
   [%expect {|
-    ((Matched (steps 1423)) (t.cycles 6403))
+    ((Matched (steps 1423)) (t.cycles 6404))
     (Block (tag 0)
      (fields ((Block (tag 247) (fields ((Code 2) (Int 2)))) (Int 55))))
     |}]
@@ -52,9 +52,9 @@ let%expect_test "fib: recursive function calls" =
 
 let%expect_test "funs: multi-argument, partial and higher-order application" =
   let t = run "funs" in
-  Stdio.print_s [%sexp (Lockstep.global t ~depth:1 12 : Heap.value)];
+  Stdio.print_s [%sexp (Lockstep.main_module t ~depth:1 () : Heap.value)];
   [%expect {|
-    ((Matched (steps 1150)) (t.cycles 4428))
+    ((Matched (steps 1150)) (t.cycles 4429))
     (Block (tag 0)
      (fields
       ((Pointer 1472) (Int 6) (Pointer 1484) (Int 10) (Pointer 1496) (Int 42)
@@ -65,9 +65,67 @@ let%expect_test "funs: multi-argument, partial and higher-order application" =
 
 let%expect_test "modules: one compilation unit using another's values" =
   let t = run "modules" in
-  Stdio.print_s [%sexp (Lockstep.global t ~depth:1 13 : Heap.value)];
+  Stdio.print_s [%sexp (Lockstep.main_module t ~depth:1 () : Heap.value)];
   [%expect {|
     ((Matched (steps 23)) (t.cycles 102))
     (Block (tag 0) (fields ((Int 85))))
+    |}]
+;;
+
+let%expect_test "mutual: mutually recursive functions (instructions-only trace)" =
+  let t = run "mutual" in
+  Stdio.print_s [%sexp (Lockstep.main_module t ~depth:1 () : Heap.value)];
+  [%expect {|
+    ((Matched (steps 176)) (t.cycles 732))
+    (Block (tag 0)
+     (fields ((Pointer 1472) (Pointer 1484) (Int 1) (Int 1) (Int 0))))
+    |}]
+;;
+
+let%expect_test "exn: raise, handlers, unwinding, Division_by_zero; div and mod" =
+  let t = run "exn" in
+  Stdio.print_s [%sexp (Lockstep.main_module t ~depth:1 () : Heap.value)];
+  [%expect {|
+    ((Matched (steps 246)) (t.cycles 1225))
+    (Block (tag 0)
+     (fields
+      ((Pointer 1504) (Pointer 1516) (Pointer 1528) (Int 11) (Int 1)
+       (Pointer 1556) (Int 100) (Int 7) (Int 99) (Int 14) (Int -14) (Int 2)
+       (Int -2) (Int 2))))
+    |}]
+;;
+
+let%expect_test "switch: pattern matching on constructors and integers" =
+  let t = run "switch" in
+  Stdio.print_s [%sexp (Lockstep.main_module t ~depth:1 () : Heap.value)];
+  [%expect {|
+    ((Matched (steps 102)) (t.cycles 466))
+    (Block (tag 0) (fields ((Pointer 1512) (Int 50) (Pointer 1524) (Int 135))))
+    |}]
+;;
+
+let%expect_test "mutable: records, arrays, strings and bytes" =
+  let t = run "mutable" in
+  Stdio.print_s [%sexp (Lockstep.main_module t ~depth:2 () : Heap.value)];
+  [%expect {|
+    ((Matched (steps 303)) (t.cycles 1023))
+    (Block (tag 0)
+     (fields
+      ((Block (tag 0) (fields ((Int 10) (Int 55))))
+       (Block (tag 0) (fields ((Int 5) (Int 7) (Int 9) (Int 11)))) (Int 4)
+       (String "Hello, ZINC!") (Int 72) (Int 90) (String AbcdeX) (Int 65)
+       (Int 88) (Int 98))))
+    |}]
+;;
+
+let%expect_test "uncaught: an exception with no handler stops the core" =
+  let t = run "uncaught" in
+  (* The exception: Boom 42, i.e. a block of the constructor and 42. *)
+  Stdio.print_s [%sexp (Heap.read ~read_word:t.read_word t.accu : Heap.value)];
+  [%expect {|
+    ((Uncaught_exception (steps 9)) (t.cycles 34))
+    (Block (tag 0)
+     (fields
+      ((Block (tag 248) (fields ((String Uncaught.Boom) (Int 0)))) (Int 42))))
     |}]
 ;;

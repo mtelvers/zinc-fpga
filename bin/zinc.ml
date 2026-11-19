@@ -92,7 +92,9 @@ let run byte globals =
       "loaded %d words and ran in %.2fs\n"
       words
       (t1 -. t0);
-    if s.unimplemented
+    if s.uncaught
+    then Stdio.printf "stopped at pc %d: uncaught exception\n" s.pc
+    else if s.unimplemented
     then
       Stdio.printf
         "stopped at pc %d: opcode %s isn't implemented\n"

@@ -60,6 +60,7 @@ type status =
   { running : bool
   ; halted : bool
   ; unimplemented : bool
+  ; uncaught : bool
   ; opcode : int
   ; pc : int
   ; accu : int
@@ -75,6 +76,7 @@ let status link =
   { running = flags land 1 <> 0
   ; halted = flags land 2 <> 0
   ; unimplemented = flags land 4 <> 0
+  ; uncaught = flags land 8 <> 0
   ; opcode = Char.to_int r.[1]
   ; pc = get_be32 r 2
   ; accu = get_be32 r 6

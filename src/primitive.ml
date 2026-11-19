@@ -9,10 +9,14 @@ open! Base
 
 type t =
   | Ensure_stack_capacity (* the stack is fixed-size: nothing to do *)
+  | Fresh_oo_id (* 0, 1, 2, ...: ids for exception constructors and objects *)
+  | Bytes_of_string (* a fresh copy of a string *)
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
   | Ensure_stack_capacity -> "caml_ensure_stack_capacity"
+  | Fresh_oo_id -> "caml_fresh_oo_id"
+  | Bytes_of_string -> "caml_bytes_of_string"
 ;;
 
 let id t = Option.value_exn (List.findi all ~f:(fun _ p -> equal p t)) |> fst

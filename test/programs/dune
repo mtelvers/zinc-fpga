@@ -159,3 +159,131 @@
    (with-stdout-to
     %{targets}
     (run %{bin:ocamlrund} ./%{deps})))))
+
+(rule
+ (targets mutual.byte)
+ (deps mutual.ml)
+ (action
+  (run
+   %{bin:ocamlc}
+   -nopervasives
+   -nostdlib
+   ; -nostdlib still needs runtime-launch-info from the stdlib directory.
+   -I
+   %{ocaml_where}
+   %{deps}
+   -o
+   %{targets})))
+
+; ocamlrund segfaults printing values (t=2) after CLOSUREREC with several
+; functions, so this trace has instructions only (t=1).
+
+(rule
+ (targets mutual.trace)
+ (deps mutual.byte)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   t=1,v=0
+   (with-stdout-to
+    %{targets}
+    (run %{bin:ocamlrund} ./%{deps})))))
+
+(rule
+ (targets exn.byte)
+ (deps exn.ml)
+ (action
+  (run
+   %{bin:ocamlc}
+   -nopervasives
+   -nostdlib
+   ; -nostdlib still needs runtime-launch-info from the stdlib directory.
+   -I
+   %{ocaml_where}
+   %{deps}
+   -o
+   %{targets})))
+
+(rule
+ (targets exn.trace)
+ (deps exn.byte)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   t=2,v=0
+   (with-stdout-to
+    %{targets}
+    (run %{bin:ocamlrund} ./%{deps})))))
+
+(rule
+ (targets switch.byte)
+ (deps switch.ml)
+ (action
+  (run
+   %{bin:ocamlc}
+   -nopervasives
+   -nostdlib
+   ; -nostdlib still needs runtime-launch-info from the stdlib directory.
+   -I
+   %{ocaml_where}
+   %{deps}
+   -o
+   %{targets})))
+
+(rule
+ (targets switch.trace)
+ (deps switch.byte)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   t=2,v=0
+   (with-stdout-to
+    %{targets}
+    (run %{bin:ocamlrund} ./%{deps})))))
+
+(rule
+ (targets mutable.byte)
+ (deps mutable.ml)
+ (action
+  (run
+   %{bin:ocamlc}
+   -nopervasives
+   -nostdlib
+   ; -nostdlib still needs runtime-launch-info from the stdlib directory.
+   -I
+   %{ocaml_where}
+   %{deps}
+   -o
+   %{targets})))
+
+(rule
+ (targets mutable.trace)
+ (deps mutable.byte)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   t=2,v=0
+   (with-stdout-to
+    %{targets}
+    (run %{bin:ocamlrund} ./%{deps})))))
+
+; ocamlrund exits with status 2 on an uncaught exception.
+
+(rule
+ (targets uncaught.byte)
+ (deps uncaught.ml)
+ (action
+  (run %{bin:ocamlc} -nopervasives -nostdlib -I %{ocaml_where} %{deps} -o %{targets})))
+
+(rule
+ (targets uncaught.trace)
+ (deps uncaught.byte)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   t=2,v=0
+   (with-stdout-to
+    %{targets}
+    (with-accepted-exit-codes
+     2
+     (run %{bin:ocamlrund} ./%{deps}))))))
