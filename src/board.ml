@@ -72,7 +72,15 @@ let response_bytes = 26
 
 let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
   let open Always in
-  let spec = Reg_spec.create ~clock:i.clock ~clear:~:(i.cpu_resetn) () in
+  (* The reset button (and, on the FPGA, the MMCM's LOCKED) is asynchronous
+     to the clock. Synchronise it through two registers before it becomes
+     the synchronous clear of every register in the design. Driving the clear
+     straight from LOCKED was nextpnr's critical path: 30 ns of routing. *)
+  let reset =
+    let free = Reg_spec.create ~clock:i.clock () in
+    reg free (reg free ~:(i.cpu_resetn))
+  in
+  let spec = Reg_spec.create ~clock:i.clock ~clear:reset () in
   let rx = Uart.Rx.create ~clocks_per_bit spec i.uart_rx in
   let sm = State_machine.create (module State) spec in
   let reg width = Variable.reg spec ~width in
@@ -98,7 +106,7 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
   let core =
     Core.create
       { Core.I.clock = i.clock
-      ; clear = ~:(i.cpu_resetn)
+      ; clear = reset
       ; start = start.value
       ; init_sp = init_sp.value
       ; init_heap = init_heap.value
