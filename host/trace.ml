@@ -31,6 +31,7 @@ module Value = struct
         ; code : int
         }
     | Code of int (* a code pointer: "code@30" *)
+    | Custom (* custom[s2]: the size differs between 64- and 32-bit *)
     | String of
         { length : int
         ; prefix : string (* the first 31 bytes, unprintable ones as '?' *)
@@ -47,6 +48,7 @@ module Value = struct
       ; scan "block<T%d/s%d>" (fun tag size -> Block { tag; size })
       ; scan "closure[s%d,cod%d]" (fun size code -> Closure { size; code })
       ; scan "code@%d" (fun pc -> Code pc)
+      ; scan "custom[s%d]" (fun _ -> Custom)
       ; (* string[s2L12]'Hello, ZINC!'=(...): the size in words depends on
            the word size, so only the length and bytes are kept. *)
         scan "string[s%dL%d]'%n" (fun _ length start ->

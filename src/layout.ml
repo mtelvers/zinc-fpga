@@ -66,6 +66,14 @@ let closure_tag = 247
 let no_scan_tag = 251
 let string_tag = 252
 let double_tag = 253
+let custom_tag = 255
+
+(* A custom block's field 0 points at its C operations; here it holds one of
+   these identifiers instead (named after the runtime's "_j", "_i", "_n").
+   The data follows, as on 32-bit: an int64 is two words, low word first. *)
+let custom_int64 = val_int (Char.to_int 'j')
+let custom_int32 = val_int (Char.to_int 'i')
+let custom_nativeint = val_int (Char.to_int 'n')
 let infix_tag = 249
 
 (* Make_closinfo(arity, delta) for 32-bit, from runtime/caml/mlvalues.h. *)

@@ -114,6 +114,27 @@ let create (exe : Bytecode_exe.t) =
           store w (Int64.to_int_trunc bits);
           store (w + 1) (Int64.to_int_trunc (Int64.shift_right_logical bits 32));
           remember o w)
+        else if tag = Obj.custom_tag
+        then (
+          (* Recognise the boxed integers by their custom operations. *)
+          let same_ops (example : Obj.t) = phys_equal (Obj.field o 0) (Obj.field example 0) in
+          let words =
+            if same_ops (Obj.repr 0L)
+            then (
+              let n : int64 = Obj.obj o in
+              [ Layout.custom_int64
+              ; Int64.to_int_trunc n
+              ; Int64.to_int_trunc (Int64.shift_right_logical n 32)
+              ])
+            else if same_ops (Obj.repr 0l)
+            then [ Layout.custom_int32; Int32.to_int_trunc (Obj.obj o : int32) ]
+            else if same_ops (Obj.repr 0n)
+            then [ Layout.custom_nativeint; Nativeint.to_int_trunc (Obj.obj o : nativeint) ]
+            else failwith "image: unsupported custom block in global data"
+          in
+          let w = alloc ~tag ~size:(List.length words) in
+          List.iteri words ~f:(fun i x -> store (w + i) x);
+          remember o w)
         else if tag < Obj.no_scan_tag
         then (
           let size = Obj.size o in

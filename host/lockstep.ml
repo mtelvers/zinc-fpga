@@ -80,6 +80,8 @@ let run ?(max_cycles = 1_000_000) ?semispace_words ~byte ~trace () =
         and size = Layout.header_size h in
         if tag = Layout.closure_tag
         then Closure { size; code = Layout.pc_of_code_pointer (read_word word) }
+        else if tag = Layout.custom_tag
+        then Custom
         else if tag = Layout.string_tag
         then (
           let s = Heap.string_of_block ~read_word word in
