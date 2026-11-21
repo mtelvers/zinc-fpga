@@ -313,3 +313,12 @@
    (with-stdout-to
     %{targets}
     (run %{bin:ocamlrund} ./%{deps})))))
+
+; gcstress is for the board only: no trace (it runs millions of
+; instructions).
+
+(rule
+ (targets gcstress.byte)
+ (deps gcstress.ml)
+ (action
+  (run %{bin:ocamlc} -nopervasives -nostdlib -I %{ocaml_where} %{deps} -o %{targets})))
