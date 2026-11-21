@@ -80,10 +80,11 @@ let%expect_test "load, run and read back arith over the UART" =
   let status = Protocol.run link in
   Stdio.print_s [%sexp (status : Protocol.status)];
   let read_word = Protocol.peek link in
-  Stdio.print_s [%sexp (Heap.global ~read_word ~globals:image.globals 12 : Heap.value)];
+  Stdio.print_s [%sexp (Heap.global ~read_word ~globals:status.globals 12 : Heap.value)];
   [%expect {|
     ((running false) (halted true) (unimplemented false) (uncaught false)
-     (opcode 143) (pc 12) (accu 1) (steps 10) (cycles 35))
+     (out_of_memory false) (opcode 143) (pc 12) (accu 1) (steps 10) (cycles 35)
+     (collections 0) (globals 1032))
     (Block (tag 0) (fields ((Int 7))))
     |}]
 ;;

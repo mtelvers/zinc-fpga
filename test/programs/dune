@@ -287,3 +287,29 @@
     (with-accepted-exit-codes
      2
      (run %{bin:ocamlrund} ./%{deps}))))))
+
+(rule
+ (targets gc.byte)
+ (deps gc.ml)
+ (action
+  (run
+   %{bin:ocamlc}
+   -nopervasives
+   -nostdlib
+   ; -nostdlib still needs runtime-launch-info from the stdlib directory.
+   -I
+   %{ocaml_where}
+   %{deps}
+   -o
+   %{targets})))
+
+(rule
+ (targets gc.trace)
+ (deps gc.byte)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   t=2,v=0
+   (with-stdout-to
+    %{targets}
+    (run %{bin:ocamlrund} ./%{deps})))))

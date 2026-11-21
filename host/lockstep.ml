@@ -26,6 +26,7 @@ type outcome =
       ; opcode : string
       }
   | Uncaught_exception of { steps : int } (* and matched the trace up to here *)
+  | Out_of_memory of { steps : int }
   | Ran_off_end_of_trace of { steps : int }
   | Out_of_cycles of { steps : int }
 [@@deriving sexp_of]
@@ -34,15 +35,16 @@ type t =
   { outcome : outcome
   ; module_slot : int option (* global slot of the main module *)
   ; cycles : int
+  ; collections : int
   ; accu : int (* the accumulator when the core stopped *)
   ; read_word : int -> int
   ; globals : int
   }
 
-let run ?(max_cycles = 1_000_000) ~byte ~trace () =
+let run ?(max_cycles = 1_000_000) ?semispace_words ~byte ~trace () =
   let image = Image.create (Bytecode_exe.read byte) in
   let reference = Array.of_list (Trace.read trace) in
-  let sim = Sim.create ~config:Cyclesim.Config.trace_all Core.create in
+  let sim = Sim.create ~config:Cyclesim.Config.trace_all (Core.create ?semispace_words) in
   let memory name = Option.value_exn (Cyclesim.lookup_mem_by_name sim name) in
   let code_mem = memory "code" in
   let data_mem = memory "data" in
@@ -147,6 +149,8 @@ let run ?(max_cycles = 1_000_000) ~byte ~trace () =
         | None -> opcode
       in
       cycles, Unimplemented { step = steps; opcode })
+    else if get o.out_of_memory = 1
+    then cycles, Out_of_memory { steps }
     else if get o.uncaught = 1
     then
       ( cycles
@@ -199,7 +203,14 @@ let run ?(max_cycles = 1_000_000) ~byte ~trace () =
       | _ -> None)
     |> List.last
   in
-  { outcome; module_slot; cycles; accu = get o.accu; read_word; globals = image.globals }
+  { outcome
+  ; module_slot
+  ; cycles
+  ; collections = get o.collections
+  ; accu = get o.accu
+  ; read_word
+  ; globals = get o.globals
+  }
 ;;
 
 (* The main module's global block, as the program left it. *)

@@ -92,7 +92,9 @@ let run byte globals =
       "loaded %d words and ran in %.2fs\n"
       words
       (t1 -. t0);
-    if s.uncaught
+    if s.out_of_memory
+    then Stdio.printf "stopped at pc %d: out of memory\n" s.pc
+    else if s.uncaught
     then Stdio.printf "stopped at pc %d: uncaught exception\n" s.pc
     else if s.unimplemented
     then
@@ -102,12 +104,13 @@ let run byte globals =
         (Option.value_map (Opcode.of_int s.opcode) ~default:"?" ~f:Opcode.to_string)
     else
       Stdio.printf
-        "halted after %d instructions in %d cycles\n"
+        "halted after %d instructions in %d cycles, %d garbage collections\n"
         s.steps
-        s.cycles;
+        s.cycles
+        s.collections;
     let read_word = Protocol.peek link in
     List.iter globals ~f:(fun n ->
-      let v = Heap.global ~read_word ~globals:image.globals n in
+      let v = Heap.global ~read_word ~globals:s.globals n in
       Stdio.print_s [%sexp (("global " ^ Int.to_string n) : string), (v : Heap.value)];
       (* Show a top-level integer result on the 7-segment display. *)
       match v with

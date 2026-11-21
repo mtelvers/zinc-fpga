@@ -80,8 +80,8 @@ let create (exe : Bytecode_exe.t) =
     let h = !heap in
     store h (Layout.header ~size ~tag);
     heap := h + 1 + size;
-    if !heap > Layout.stack_top - 1024
-    then failwith "image: global data doesn't fit in data memory";
+    if !heap > Layout.heap_start + Layout.semispace_words
+    then failwith "image: global data doesn't fit in a semispace";
     h + 1
   in
   for i = 0 to 255 do

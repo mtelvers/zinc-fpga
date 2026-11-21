@@ -11,10 +11,11 @@
         (the core's initial state), 4 the 7-segment display
    'G'  start the core
    'M'  read data word [address]                  -> 4 bytes
-   'S'  status                                      -> 18 bytes:
-        flags (bit 0 running, 1 halted, 2 unimplemented, 3 uncaught exception),
-        opcode, pc, accu,
-        instructions executed, cycles
+   'S'  status                                      -> 26 bytes:
+        flags (bit 0 running, 1 halted, 2 unimplemented, 3 uncaught exception,
+        4 out of memory), opcode, pc, accu, instructions executed, cycles,
+        garbage collections, and the globals pointer (which the collector
+        moves)
    'P'  ping                                        -> "ZINC"
 
    Replies are big-endian too. Memory can only be written or read while the
@@ -67,7 +68,7 @@ module State = struct
   [@@deriving compare, enumerate, sexp_of]
 end
 
-let response_bytes = 18
+let response_bytes = 26
 
 let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
   let open Always in
@@ -170,9 +171,10 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
                 ; ( char 'S'
                   , [ received <--. 0 ]
                     @ reply
-                        ~bytes:18
+                        ~bytes:26
                         (concat_msb
-                           [ zero 4
+                           [ zero 3
+                           ; core.out_of_memory
                            ; core.uncaught
                            ; core.unimplemented
                            ; core.halted
@@ -182,6 +184,8 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
                            ; core.accu
                            ; steps.value
                            ; cycles.value
+                           ; core.collections
+                           ; core.globals
                            ]) )
                 ; ( char 'P'
                   , [ received <--. 0 ]

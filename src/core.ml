@@ -25,6 +25,13 @@
    code address of the current opcode, [sp] the word address of the top of the
    stack. Code pointers are encoded as in [Layout.code_pointer].
 
+   Allocation checks that the block fits in the current semispace. If it
+   doesn't, the core runs a copying (Cheney) garbage collector and then
+   re-executes the instruction from [Fetch_after_gc]. Since nothing has changed
+   at that point, the only roots are accu, env, the globals pointer and the
+   stack. If the block still doesn't fit, the core stops with
+   [out_of_memory].
+
    An opcode that isn't implemented stops the core with [unimplemented] set and
    [opcode] showing which one it was. *)
 
@@ -60,6 +67,9 @@ module O = struct
     ; halted : 'a
     ; unimplemented : 'a
     ; uncaught : 'a (* stopped on an exception with no handler *)
+    ; out_of_memory : 'a (* the heap is full even after a collection *)
+    ; collections : 'a [@bits 32] (* garbage collections so far *)
+    ; globals : 'a [@bits 32] (* the global data block: it moves when collected *)
     ; at_instruction : 'a (* high for one cycle as each instruction starts *)
     ; pc : 'a [@bits 32]
     ; accu : 'a [@bits 32]
@@ -114,11 +124,38 @@ module State = struct
     | Setbyte_value
     | Setbyte_write
     | Copy_string
+    | Gc_start
+    | Fwd_check
+    | Fwd_header
+    | Fwd_reread
+    | Fwd_forwarded
+    | Fwd_copy
+    | Fwd_mark_header
+    | Fwd_mark_field
+    | Fwd_return
+    | Gc_stack_read
+    | Gc_stack_value
+    | Scan_header
+    | Scan_block
+    | Scan_field_read
+    | Scan_field_value
+    | Scan_next_field
+    | Gc_done
+    | Fetch_after_gc
     | Halted
   [@@deriving compare, enumerate, sexp_of]
 end
 
 (* Where a micro-sequence goes when it has finished. *)
+(* Where the collector's forwarding subroutine returns to. *)
+module Gc_return = struct
+  let accu = 0
+  let env = 1
+  let globals = 2
+  let stack = 3
+  let field = 4
+end
+
 module After = struct
   let fetch = 0
   let jump = 1
@@ -150,7 +187,8 @@ let closinfo_of delta = sll delta 1 |: one w
 let infix_tag = of_int ~width:w Layout.infix_tag
 let stack_top = of_int ~width:w Layout.stack_top
 
-let create (i : _ I.t) : _ O.t =
+let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
+  assert ((2 * semispace_words) + Layout.heap_start <= Layout.stack_top - Layout.stack_words);
   let open Always in
   let spec = Reg_spec.create ~clock:i.clock ~clear:i.clear () in
   let sm = State_machine.create (module State) spec in
@@ -195,6 +233,31 @@ let create (i : _ I.t) : _ O.t =
   let byte_value = Variable.reg spec ~width:8 in
   let load_byte = flag () in
   let raise_after_load = flag () in
+  (* Garbage collector. The current semispace is [from_lo, from_hi); the other
+     is [to_lo, to_hi), and they swap after each collection. [fv] is the value
+     being forwarded, [fwd_offset] the offset of an infix pointer within its
+     closure. *)
+  let from_lo = reg () in
+  let from_hi = reg () in
+  let to_lo = reg () in
+  let to_hi = reg () in
+  let to_free = reg () in
+  let fv = reg () in
+  let fwd_offset = reg () in
+  let fwd_header = reg () in
+  let fwd_new = reg () in
+  let gc_ret = Variable.reg spec ~width:3 in
+  let gc_index = reg () in
+  let scan = reg () in
+  let scan_field = reg () in
+  let scan_end = reg () in
+  let gc_rd = reg () in
+  let gc_wr = reg () in
+  let gc_left = reg () in
+  let gc_pending = flag () in
+  let retrying = flag () in
+  let out_of_memory = flag () in
+  let collections = reg () in
   (* Operands kept for [Execute2] and [Execute3]. *)
   let arg1 = reg () in
   let arg2 = reg () in
@@ -357,6 +420,15 @@ let create (i : _ I.t) : _ O.t =
   let consts base f = List.init 4 ~f:(fun n -> nth base n, f n) in
   (* Binary integer operations: accu <- accu op *sp++. *)
   let binop f = [ accu <-- f accu.value stk; sp <-- sp.value +:. 1 ] @ next 1 in
+  (* Allocation of [words] words (header included): collect first if they
+     don't fit, and give up if they still don't after a collection. *)
+  let allocate ~words body =
+    [ if_
+        (heap.value +: words >: from_hi.value)
+        [ if_ retrying.value [ out_of_memory <--. 1; sm.set_next Halted ] [ sm.set_next Gc_start ] ]
+        body
+    ]
+  in
   (* Start a block of [size] fields with tag [tag]: write its header now and
      the fields in [Block_fields]. Field 0 is the accumulator, the rest are
      popped from the stack. *)
@@ -513,7 +585,8 @@ let create (i : _ I.t) : _ O.t =
                  RESTART at the preceding instruction, and return it. *)
               (let num_args = extra_args.value +:. 1 in
                let block = heap.value in
-               sequence
+               allocate ~words:(num_args +:. 4)
+               @@ sequence
                  ~copy:(`Up, sp.value, block +:. 4, num_args)
                  ~writes:
                    [ block, header ~size:(num_args +:. 3) ~tag:closure_tag
@@ -587,9 +660,15 @@ let create (i : _ I.t) : _ O.t =
       ; op PUSHATOM0, push @ [ accu <-- atom (zero w) ] @ next 1
       ; op ATOM, [ accu <-- atom arg ] @ next 2
       ; op PUSHATOM, push @ [ accu <-- atom arg ] @ next 2
-      ; op MAKEBLOCK1, make_block ~size:(of_int ~width:w 1) ~tag:arg ~length:2
-      ; op MAKEBLOCK2, make_block ~size:(of_int ~width:w 2) ~tag:arg ~length:2
-      ; op MAKEBLOCK3, make_block ~size:(of_int ~width:w 3) ~tag:arg ~length:2
+      ; ( op MAKEBLOCK1
+        , allocate ~words:(of_int ~width:w 2)
+            (make_block ~size:(of_int ~width:w 1) ~tag:arg ~length:2) )
+      ; ( op MAKEBLOCK2
+        , allocate ~words:(of_int ~width:w 3)
+            (make_block ~size:(of_int ~width:w 2) ~tag:arg ~length:2) )
+      ; ( op MAKEBLOCK3
+        , allocate ~words:(of_int ~width:w 4)
+            (make_block ~size:(of_int ~width:w 3) ~tag:arg ~length:2) )
       ; op GETFIELD0, load (word_of accu.value) @ [ pc <-- pc.value +:. 1 ]
       ; op GETFIELD1, load (word_of accu.value +:. 1) @ [ pc <-- pc.value +:. 1 ]
       ; op GETFIELD2, load (word_of accu.value +:. 2) @ [ pc <-- pc.value +:. 1 ]
@@ -605,10 +684,7 @@ let create (i : _ I.t) : _ O.t =
                  ([ accu <-- val_long oo_id.value; oo_id <-- oo_id.value +:. 1 ] @ next 2)
             @@ elif
                  (arg ==:. Primitive.id Bytes_of_string)
-                 [ data_raddr <-- word_of accu.value -:. 1
-                 ; pc <-- pc.value +:. 2
-                 ; sm.set_next Copy_string
-                 ]
+                 [ data_raddr <-- word_of accu.value -:. 1; sm.set_next Copy_string ]
                  [ unimplemented <--. 1; sm.set_next Halted ]
           ] )
       ]
@@ -757,17 +833,20 @@ let create (i : _ I.t) : _ O.t =
     ; op BGEINT, compare_branch ( >=+ )
     ; op BULTINT, compare_branch ( <: )
     ; op BUGEINT, compare_branch ( >=: )
-    ; op MAKEBLOCK, make_block ~size:arg1.value ~tag:arg ~length:3
+    ; ( op MAKEBLOCK
+      , allocate ~words:(arg1.value +:. 1) (make_block ~size:arg1.value ~tag:arg ~length:3) )
     ; op APPTERM, appterm ~nargs:arg1.value ~slotsize:arg
     ; ( op CLOSURE
         (* The code offset is relative to its own address, pc + 2. *)
-      , closure
-          ~nvars:arg1.value
-          ~envofs:(of_int ~width:w 2)
-          ~target:(pc.value +:. 2 +: arg)
-          ~pushed:false
-          ~after:After.fetch
-        @ [ pc <-- pc.value +:. 3 ] )
+      , allocate
+          ~words:(arg1.value +:. 3)
+          (closure
+             ~nvars:arg1.value
+             ~envofs:(of_int ~width:w 2)
+             ~target:(pc.value +:. 2 +: arg)
+             ~pushed:false
+             ~after:After.fetch
+           @ [ pc <-- pc.value +:. 3 ]) )
     ; ( op CLOSUREREC
       , [ arg2 <-- arg; code_raddr <-- pc.value +:. 3; sm.set_next Execute3 ] )
     ; op GETGLOBALFIELD, get_global_field
@@ -781,7 +860,8 @@ let create (i : _ I.t) : _ O.t =
     let nfuncs = arg1.value in
     let envofs = sll nfuncs 1 +: nfuncs -:. 1 (* 3 * nfuncs - 1 *) in
     [ ( op CLOSUREREC
-      , closure
+      , allocate ~words:(envofs +: arg2.value +:. 1)
+        @@ closure
           ~nvars:arg2.value
           ~envofs
           ~target:(pc.value +:. 3 +: arg)
@@ -810,13 +890,24 @@ let create (i : _ I.t) : _ O.t =
     ; uncaught <--. 0
     ; trap_off <--. 1
     ; oo_id <--. 0
+    ; from_lo <--. Layout.heap_start
+    ; from_hi <--. Layout.heap_start + semispace_words
+    ; to_lo <--. Layout.heap_start + semispace_words
+    ; to_hi <--. Layout.heap_start + (2 * semispace_words)
+    ; retrying <--. 0
+    ; out_of_memory <--. 0
+    ; collections <--. 0
     ; sm.set_next Fetch
     ]
   in
   compile
     [ sm.switch
         [ Idle, [ when_ i.start start ]
-        ; Fetch, [ code_raddr <-- pc.value; sm.set_next Decode ]
+        ; Fetch, [ code_raddr <-- pc.value; retrying <--. 0; sm.set_next Decode ]
+          (* After a collection: run the same instruction again, without
+             counting it as a new one ([at_instruction]) and remembering that
+             we have just collected. *)
+        ; Fetch_after_gc, [ code_raddr <-- pc.value; sm.set_next Decode ]
         ; ( Decode
           , [ opcode <-- sel_bottom code_q 8
             ; code_raddr <-- pc.value +:. 1
@@ -1039,11 +1130,168 @@ let create (i : _ I.t) : _ O.t =
           ( Copy_string
           , let size = uresize (srl data_q 10) w in
             let block = heap.value in
-            sequence
-              ~copy:(`Up, word_of accu.value, block +:. 1, size)
-              ~writes:[ block, data_q ]
-              After.fetch
-            @ [ accu <-- pointer (block +:. 1); heap <-- block +:. 1 +: size ] )
+            allocate ~words:(size +:. 1)
+            @@ sequence
+                 ~copy:(`Up, word_of accu.value, block +:. 1, size)
+                 ~writes:[ block, data_q ]
+                 After.fetch
+            @ [ accu <-- pointer (block +:. 1)
+              ; heap <-- block +:. 1 +: size
+              ; pc <-- pc.value +:. 2
+              ] )
+        ; ( Gc_start
+          , [ to_free <-- to_lo.value
+            ; fwd_offset <--. 0
+            ; fv <-- accu.value
+            ; gc_ret <--. Gc_return.accu
+            ; sm.set_next Fwd_check
+            ] )
+        ; (* Forward [fv]: if it points into from-space, make sure its block
+             has been copied to to-space, and replace [fv] by the new address. *)
+          ( Fwd_check
+          , let is_from_pointer =
+              (sel_bottom fv.value 2 ==:. 0)
+              &: ~:(msb fv.value)
+              &: (word_of fv.value >=: from_lo.value)
+              &: (word_of fv.value <: from_hi.value)
+            in
+            [ if_
+                is_from_pointer
+                [ data_raddr <-- word_of fv.value -:. 1; sm.set_next Fwd_header ]
+                [ sm.set_next Fwd_return ]
+            ] )
+        ; ( Fwd_header
+          , let h = data_q in
+            let size = uresize (srl h 10) w in
+            let tag = sel_bottom h 8 in
+            let colour = h.:[9, 8] in
+            [ if_
+                (tag ==:. Layout.infix_tag)
+                [ (* An infix pointer: go back [size] words to the start of
+                     the closure, and remember the offset. *)
+                  fwd_offset <-- fwd_offset.value +: sll size 2
+                ; fv <-- fv.value -: sll size 2
+                ; sm.set_next Fwd_reread
+                ]
+              @@ elif
+                   (colour ==:. Layout.forwarded_colour)
+                   [ data_raddr <-- word_of fv.value; sm.set_next Fwd_forwarded ]
+              @@ elif
+                   (to_free.value +: size +:. 1 >: to_hi.value)
+                   (* More live data than a semispace holds. *)
+                   [ out_of_memory <--. 1; sm.set_next Halted ]
+                   [ (* Copy the block: header now, fields in [Fwd_copy]. *)
+                     data_we <-- vdd
+                   ; data_waddr <-- to_free.value
+                   ; data_wdata <-- h
+                   ; fwd_header <-- h
+                   ; fwd_new <-- to_free.value
+                   ; to_free <-- to_free.value +: size +:. 1
+                   ; gc_rd <-- word_of fv.value
+                   ; gc_wr <-- to_free.value +:. 1
+                   ; gc_left <-- size
+                   ; gc_pending <--. 0
+                   ; sm.set_next Fwd_copy
+                   ]
+            ] )
+        ; Fwd_reread, [ data_raddr <-- word_of fv.value -:. 1; sm.set_next Fwd_header ]
+        ; ( Fwd_forwarded
+          , [ fv <-- data_q +: fwd_offset.value; sm.set_next Fwd_return ] )
+        ; ( Fwd_copy
+          , [ when_
+                gc_pending.value
+                (write gc_wr.value data_q @ [ gc_wr <-- gc_wr.value +:. 1 ])
+            ; if_
+                (gc_left.value ==:. 0)
+                [ gc_pending <--. 0; sm.set_next Fwd_mark_header ]
+                [ data_raddr <-- gc_rd.value
+                ; gc_rd <-- gc_rd.value +:. 1
+                ; gc_left <-- gc_left.value -:. 1
+                ; gc_pending <--. 1
+                ]
+            ] )
+        ; (* Leave a forwarding address in the old block. *)
+          ( Fwd_mark_header
+          , write
+              (word_of fv.value -:. 1)
+              (fwd_header.value |: of_int ~width:w (Layout.forwarded_colour lsl 8))
+            @ [ sm.set_next Fwd_mark_field ] )
+        ; ( Fwd_mark_field
+          , let new_value = pointer (fwd_new.value +:. 1) in
+            write (word_of fv.value) new_value
+            @ [ fv <-- new_value +: fwd_offset.value; sm.set_next Fwd_return ] )
+        ; ( Fwd_return
+          , [ fwd_offset <--. 0
+            ; switch
+                gc_ret.value
+                [ ( of_int ~width:3 Gc_return.accu
+                  , [ accu <-- fv.value
+                    ; fv <-- env.value
+                    ; gc_ret <--. Gc_return.env
+                    ; sm.set_next Fwd_check
+                    ] )
+                ; ( of_int ~width:3 Gc_return.env
+                  , [ env <-- fv.value
+                    ; fv <-- globals.value
+                    ; gc_ret <--. Gc_return.globals
+                    ; sm.set_next Fwd_check
+                    ] )
+                ; ( of_int ~width:3 Gc_return.globals
+                  , [ globals <-- fv.value; gc_index <-- sp.value; sm.set_next Gc_stack_read ] )
+                ; ( of_int ~width:3 Gc_return.stack
+                  , write gc_index.value fv.value
+                    @ [ gc_index <-- gc_index.value +:. 1; sm.set_next Gc_stack_read ] )
+                ; ( of_int ~width:3 Gc_return.field
+                  , write scan_field.value fv.value @ [ sm.set_next Scan_next_field ] )
+                ]
+            ] )
+        ; (* Roots: every stack slot. *)
+          ( Gc_stack_read
+          , [ if_
+                (gc_index.value ==: stack_top)
+                [ scan <-- to_lo.value; sm.set_next Scan_header ]
+                [ data_raddr <-- gc_index.value; sm.set_next Gc_stack_value ]
+            ] )
+        ; ( Gc_stack_value
+          , [ fv <-- data_q; gc_ret <--. Gc_return.stack; sm.set_next Fwd_check ] )
+        ; (* Cheney scan: forward the fields of every block copied so far,
+             which copies more blocks, until the scan catches up. *)
+          ( Scan_header
+          , [ if_
+                (scan.value ==: to_free.value)
+                [ sm.set_next Gc_done ]
+                [ data_raddr <-- scan.value; sm.set_next Scan_block ]
+            ] )
+        ; ( Scan_block
+          , let size = uresize (srl data_q 10) w in
+            let tag = sel_bottom data_q 8 in
+            [ if_
+                ((tag >=:. Layout.no_scan_tag) |: (size ==:. 0))
+                [ scan <-- scan.value +: size +:. 1; sm.set_next Scan_header ]
+                [ scan_field <-- scan.value +:. 1
+                ; scan_end <-- scan.value +: size
+                ; sm.set_next Scan_field_read
+                ]
+            ] )
+        ; Scan_field_read, [ data_raddr <-- scan_field.value; sm.set_next Scan_field_value ]
+        ; ( Scan_field_value
+          , [ fv <-- data_q; gc_ret <--. Gc_return.field; sm.set_next Fwd_check ] )
+        ; ( Scan_next_field
+          , [ if_
+                (scan_field.value ==: scan_end.value)
+                [ scan <-- scan_end.value +:. 1; sm.set_next Scan_header ]
+                [ scan_field <-- scan_field.value +:. 1; sm.set_next Scan_field_read ]
+            ] )
+        ; ( Gc_done
+          , [ heap <-- to_free.value
+            ; from_lo <-- to_lo.value
+            ; from_hi <-- to_hi.value
+            ; to_lo <-- from_lo.value
+            ; to_hi <-- from_hi.value
+            ; collections <-- collections.value +:. 1
+            ; retrying <--. 1
+            ; sm.set_next Fetch_after_gc
+            ] )
         ; Halted, [ when_ i.start start ]
         ]
     ];
@@ -1051,6 +1299,9 @@ let create (i : _ I.t) : _ O.t =
   ; halted = sm.is Halted
   ; unimplemented = unimplemented.value
   ; uncaught = uncaught.value
+  ; out_of_memory = out_of_memory.value
+  ; collections = collections.value
+  ; globals = globals.value
   ; at_instruction = sm.is Fetch
   ; pc = pc.value
   ; accu = accu.value

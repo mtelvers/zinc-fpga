@@ -12,9 +12,10 @@
    - word 0 is unused, so a zero pointer never points at a valid block;
    - words [atom_base, atom_base + 256) are the headers of the 256 zero-sized
      "atoms", like the runtime's caml_atom_table;
-   - the heap starts at [heap_start] and grows upwards;
-   - the stack starts at [stack_top] and grows downwards (the first push writes
-     word stack_top - 1). *)
+   - from [heap_start], two semispaces of [semispace_words] each for the
+     copying garbage collector; the heap allocates upwards in one of them;
+   - the top [stack_words] are the stack, which starts at [stack_top] and grows
+     downwards (the first push writes word stack_top - 1). *)
 
 open! Base
 
@@ -26,6 +27,12 @@ let data_words = 1 lsl data_bits
 let atom_base = 1
 let heap_start = atom_base + 256
 let stack_top = data_words
+let stack_words = 8192 (* 32 KB *)
+let semispace_words = (stack_top - stack_words - heap_start) / 2
+
+(* Colour bits 3 in a header mark a block the collector has already moved;
+   field 0 then holds its new address. Our headers otherwise have colour 0. *)
+let forwarded_colour = 3
 let mask32 = 0xFFFF_FFFF
 let header ~size ~tag = ((size lsl 10) lor tag) land mask32
 let header_size h = (h land mask32) lsr 10

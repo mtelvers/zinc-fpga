@@ -61,27 +61,33 @@ type status =
   ; halted : bool
   ; unimplemented : bool
   ; uncaught : bool
+  ; out_of_memory : bool
   ; opcode : int
   ; pc : int
   ; accu : int
   ; steps : int
   ; cycles : int
+  ; collections : int
+  ; globals : int (* the global data block, wherever the collector put it *)
   }
 [@@deriving sexp_of]
 
 let status link =
   link.send (packet 'S' ~address:0 ~data:0);
-  let r = link.receive 18 in
+  let r = link.receive 26 in
   let flags = Char.to_int r.[0] in
   { running = flags land 1 <> 0
   ; halted = flags land 2 <> 0
   ; unimplemented = flags land 4 <> 0
   ; uncaught = flags land 8 <> 0
+  ; out_of_memory = flags land 16 <> 0
   ; opcode = Char.to_int r.[1]
   ; pc = get_be32 r 2
   ; accu = get_be32 r 6
   ; steps = get_be32 r 10
   ; cycles = get_be32 r 14
+  ; collections = get_be32 r 18
+  ; globals = get_be32 r 22
   }
 ;;
 

@@ -129,3 +129,44 @@ let%expect_test "uncaught: an exception with no handler stops the core" =
       ((Block (tag 248) (fields ((String Uncaught.Boom) (Int 0)))) (Int 42))))
     |}]
 ;;
+
+let%expect_test "gc: allocate far more than a 1024-word semispace holds" =
+  let t =
+    Lockstep.run
+      ~semispace_words:1024
+      ~max_cycles:5_000_000
+      ~byte:"programs/gc.byte"
+      ~trace:"programs/gc.trace"
+      ()
+  in
+  Stdio.print_s [%sexp (t.outcome : Lockstep.outcome), ~~(t.collections : int)];
+  (match Lockstep.main_module t ~depth:1 () with
+   | Block { fields; _ } ->
+     (* The checks are the last six fields. *)
+     Stdio.print_s
+       [%sexp (List.drop fields (List.length fields - 6) : Heap.value list)]
+   | v -> Stdio.print_s [%sexp (v : Heap.value)]);
+  [%expect {|
+    ((Matched (steps 28181)) (t.collections 5))
+    ((Int 465) (Int 1) (Int 1) (Int 820) (Int 8) (Int 303))
+    |}]
+;;
+
+let%expect_test "gc: out of memory when live data doesn't fit a semispace" =
+  (* With 300 words, the global data and live lists fill a semispace. *)
+  List.iter [ 300; 400 ] ~f:(fun semispace_words ->
+    let t =
+      Lockstep.run
+        ~semispace_words
+        ~max_cycles:5_000_000
+        ~byte:"programs/gc.byte"
+        ~trace:"programs/gc.trace"
+        ()
+    in
+    Stdio.print_s
+      [%sexp ~~(semispace_words : int), (t.outcome : Lockstep.outcome), ~~(t.collections : int)]);
+  [%expect {|
+    ((semispace_words 300) (Out_of_memory (steps 527)) (t.collections 1))
+    ((semispace_words 400) (Out_of_memory (steps 1352)) (t.collections 1))
+    |}]
+;;
