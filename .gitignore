@@ -6,3 +6,4 @@ fpga/*.err
 fpga/*.out
 scratch/
 .Xil/
+tools/i686/

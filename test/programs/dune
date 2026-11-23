@@ -1,3 +1,5 @@
+; Traces come from the 32-bit reference runtime, tools/i686/ocamlrund (built by
+; tools/build-ocamlrund-i686.sh), because the core is a 32-bit OCaml machine.
 ; Each test program is compiled without the standard library, then run under
 ; the debug runtime with instruction tracing. The trace is the reference that
 ; the core is checked against.
@@ -26,7 +28,7 @@
    t=2,v=0
    (with-stdout-to
     %{targets}
-    (run %{bin:ocamlrund} ./%{deps})))))
+    (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))
 
 (rule
  (targets intops.byte)
@@ -52,7 +54,7 @@
    t=2,v=0
    (with-stdout-to
     %{targets}
-    (run %{bin:ocamlrund} ./%{deps})))))
+    (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))
 
 (rule
  (targets loop.byte)
@@ -78,7 +80,7 @@
    t=2,v=0
    (with-stdout-to
     %{targets}
-    (run %{bin:ocamlrund} ./%{deps})))))
+    (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))
 
 (rule
  (targets fib.byte)
@@ -104,7 +106,7 @@
    t=2,v=0
    (with-stdout-to
     %{targets}
-    (run %{bin:ocamlrund} ./%{deps})))))
+    (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))
 
 (rule
  (targets funs.byte)
@@ -130,7 +132,7 @@
    t=2,v=0
    (with-stdout-to
     %{targets}
-    (run %{bin:ocamlrund} ./%{deps})))))
+    (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))
 
 ; Two compilation units: ModB uses ModA's values.
 
@@ -158,7 +160,7 @@
    t=2,v=0
    (with-stdout-to
     %{targets}
-    (run %{bin:ocamlrund} ./%{deps})))))
+    (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))
 
 (rule
  (targets mutual.byte)
@@ -187,7 +189,7 @@
    t=1,v=0
    (with-stdout-to
     %{targets}
-    (run %{bin:ocamlrund} ./%{deps})))))
+    (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))
 
 (rule
  (targets exn.byte)
@@ -213,7 +215,7 @@
    t=2,v=0
    (with-stdout-to
     %{targets}
-    (run %{bin:ocamlrund} ./%{deps})))))
+    (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))
 
 (rule
  (targets switch.byte)
@@ -239,7 +241,7 @@
    t=2,v=0
    (with-stdout-to
     %{targets}
-    (run %{bin:ocamlrund} ./%{deps})))))
+    (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))
 
 (rule
  (targets mutable.byte)
@@ -265,7 +267,7 @@
    t=2,v=0
    (with-stdout-to
     %{targets}
-    (run %{bin:ocamlrund} ./%{deps})))))
+    (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))
 
 ; ocamlrund exits with status 2 on an uncaught exception.
 
@@ -286,7 +288,7 @@
     %{targets}
     (with-accepted-exit-codes
      2
-     (run %{bin:ocamlrund} ./%{deps}))))))
+     (run %{dep:../../tools/i686/ocamlrund} ./%{deps}))))))
 
 (rule
  (targets gc.byte)
@@ -312,7 +314,7 @@
    t=2,v=0
    (with-stdout-to
     %{targets}
-    (run %{bin:ocamlrund} ./%{deps})))))
+    (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))
 
 ; gcstress is for the board only: no trace (it runs millions of
 ; instructions).
