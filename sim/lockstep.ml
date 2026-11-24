@@ -9,7 +9,9 @@
 
 open! Base
 open Hardcaml
+open Zinc_isa
 open Zinc_fpga
+open Zinc_host
 module Sim = Cyclesim.With_interface (Core.I) (Core.O)
 
 type outcome =

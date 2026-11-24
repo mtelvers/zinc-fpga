@@ -2,7 +2,7 @@
    read a word: directly from the simulator, or over the UART from the board. *)
 
 open! Base
-open Zinc_fpga
+open Zinc_isa
 
 type value =
   | Int of int

@@ -4,7 +4,7 @@
    simulated board in the tests and the real board over the serial port. *)
 
 open! Base
-open Zinc_fpga
+open Zinc_isa
 
 type link =
   { send : string -> unit

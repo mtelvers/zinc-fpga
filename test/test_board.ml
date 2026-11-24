@@ -94,7 +94,7 @@ let%expect_test "block read returns the same words as single peeks" =
   let link = simulated_link () in
   let image = Image.create (Bytecode_exe.read "programs/arith.byte") in
   Protocol.load link image;
-  let base = Zinc_fpga.Layout.word_of_pointer image.globals - 1 in
+  let base = Zinc_isa.Layout.word_of_pointer image.globals - 1 in
   let block = Protocol.peek_block link base ~count:6 in
   let single = Array.init 6 ~f:(fun n -> Protocol.peek link (base + n)) in
   Stdio.print_s [%sexp (Array.equal Int.equal block single : bool), (block : int array)];

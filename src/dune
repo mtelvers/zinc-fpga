@@ -1,5 +1,7 @@
 (library
  (name zinc_fpga)
- (libraries hardcaml)
+ (libraries hardcaml zinc_isa)
+ (flags
+  (:standard -open Zinc_isa))
  (preprocess
   (pps ppx_hardcaml ppx_jane)))

@@ -4,7 +4,7 @@
    startup, in particular unmarshalling the DATA section into the heap. *)
 
 open! Base
-open Zinc_fpga
+open Zinc_isa
 module Obj = Stdlib.Obj
 
 type t =

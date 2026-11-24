@@ -1,0 +1,9 @@
+; What the hardware and the host tools share: memory layout and value
+; representation, the instruction set, and the hardware primitive numbering.
+; No Hardcaml here, so the host tools build anywhere.
+
+(library
+ (name zinc_isa)
+ (libraries base)
+ (preprocess
+  (pps ppx_jane)))

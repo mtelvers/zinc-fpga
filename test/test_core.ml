@@ -1,5 +1,6 @@
 open! Base
 open Zinc_host
+open Zinc_sim
 
 (* What the reference ocamlrund saw of its environment: dune runs it as
    ./NAME.byte from test/programs, so its executable name is ././NAME.byte,

@@ -9,7 +9,7 @@
    ZINC_SERIAL='socat - /dev/ttyUSB1,b2000000,raw,echo=0' for a local board. *)
 
 open! Base
-open Zinc_fpga
+open Zinc_isa
 open Zinc_host
 
 let default_serial =

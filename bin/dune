@@ -6,6 +6,6 @@
 (executable
  (name zinc)
  (modules zinc)
- (libraries zinc_fpga zinc_host unix base stdio)
+ (libraries zinc_isa zinc_host unix base stdio)
  (preprocess
   (pps ppx_jane)))

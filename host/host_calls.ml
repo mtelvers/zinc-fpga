@@ -17,7 +17,7 @@
    order, so they must agree bit for bit. *)
 
 open! Base
-open Zinc_fpga
+open Zinc_isa
 
 type memory =
   { read_word : int -> int
