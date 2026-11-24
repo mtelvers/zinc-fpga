@@ -15,6 +15,7 @@
         exception [data] instead; with [address] 2, run the call again with
         [data] heap words reserved
    'M'  read data word [address]                  -> 4 bytes
+   'B'  read [data] data words from [address]     -> 4 bytes each (1..65535)
    'S'  status                                      -> 38 bytes:
         flags (bit 0 running, 1 halted, 2 unimplemented, 3 uncaught exception,
         4 out of memory, 5 waiting for a host call), opcode, pc, accu,
@@ -100,6 +101,7 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
   let display_set = reg 1 in
   let host_heap = reg 32 in
   let peek_addr = reg Layout.data_bits in
+  let peek_left = reg 16 in (* words still to send for 'M' or 'B' *)
   let response = reg (8 * response_bytes) in
   let to_send = reg 6 in
   let start = Variable.wire ~default:gnd in
@@ -197,8 +199,18 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
                     @ done_ )
                 ; ( char 'M'
                   , [ peek_addr <-- sel_bottom address Layout.data_bits
+                    ; peek_left <--. 1
                     ; received <--. 0
                     ; sm.set_next Peek_address
+                    ] )
+                ; ( char 'B'
+                  , [ peek_addr <-- sel_bottom address Layout.data_bits
+                    ; peek_left <-- sel_bottom data 16
+                    ; received <--. 0
+                    ; if_
+                        (sel_bottom data 16 ==:. 0)
+                        [ sm.set_next Receive ]
+                        [ sm.set_next Peek_address ]
                     ] )
                 ; ( char 'S'
                   , [ received <--. 0 ]
@@ -230,7 +242,7 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
             ; (* Unknown command: drop it. *)
               when_
                 (List.fold
-                   [ 'C'; 'D'; 'R'; 'G'; 'K'; 'M'; 'S'; 'P' ]
+                   [ 'C'; 'D'; 'R'; 'G'; 'K'; 'M'; 'B'; 'S'; 'P' ]
                    ~init:vdd
                    ~f:(fun acc c -> acc &: (command <>: char c)))
                 done_
@@ -241,7 +253,15 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
         ; ( Respond
           , [ if_
                 (to_send.value ==:. 0)
-                [ sm.set_next Receive ]
+                [ (* Block reads: on to the next word, if any. *)
+                  if_
+                    (peek_left.value >:. 1)
+                    [ peek_left <-- peek_left.value -:. 1
+                    ; peek_addr <-- peek_addr.value +:. 1
+                    ; sm.set_next Peek_address
+                    ]
+                    [ peek_left <--. 0; sm.set_next Receive ]
+                ]
                 [ when_ ~:(tx.busy) [ send <-- vdd; sm.set_next Respond_wait ] ]
             ] )
         ; ( Respond_wait

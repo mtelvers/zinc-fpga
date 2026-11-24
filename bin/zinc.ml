@@ -42,7 +42,7 @@ let serial_link command =
       if pos < n
       then (
         match Unix.select [ from_child_r ] [] [] !timeout with
-        | [], _, _ -> failwith (Printf.sprintf "no reply from the board after %.0fs" !timeout)
+        | [], _, _ -> raise Protocol.Timeout
         | _ ->
           let got = Unix.read from_child_r b pos (n - pos) in
           if got = 0 then failwith "serial link closed";
@@ -51,12 +51,23 @@ let serial_link command =
     loop 0;
     Bytes.to_string b
   in
+  (* The board drops a partial packet after 0.1 s without a byte. *)
+  let resync () =
+    Unix.sleepf 0.25;
+    let scratch = Bytes.create 4096 in
+    let rec drain () =
+      match Unix.select [ from_child_r ] [] [] 0.05 with
+      | [], _, _ -> ()
+      | _ -> if Unix.read from_child_r scratch 0 4096 > 0 then drain ()
+    in
+    drain ()
+  in
   let close () =
     Unix.close to_child_w;
     Unix.close from_child_r;
     ignore (Unix.waitpid [] pid : int * Unix.process_status)
   in
-  { Protocol.send; receive }, close, timeout
+  { Protocol.send; receive; resync }, close, timeout
 ;;
 
 let with_board f =
@@ -99,11 +110,7 @@ let run byte globals =
       ; flush = (fun ~fd -> Stdio.Out_channel.flush (if fd = 2 then Stdio.stderr else Stdio.stdout))
       }
     in
-    let memory =
-      { Host_calls.read_word = Protocol.peek link
-      ; write_word = (fun address w -> link.send (Protocol.write_data ~address w))
-      }
-    in
+
     let host_calls = ref 0 in
     link.send Protocol.go;
     let rec wait () =
@@ -111,6 +118,9 @@ let run byte globals =
       if s.host_call
       then (
         Int.incr host_calls;
+        (* A fresh cache for each call: the core changes memory in between. *)
+        let read_word, write_word = Protocol.cached_memory link in
+        let memory = { Host_calls.read_word; write_word } in
         let result, heap =
           Host_calls.handle
             ~image

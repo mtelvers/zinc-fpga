@@ -64,7 +64,7 @@ let simulated_link () =
     if Queue.length received < n then failwith "no reply from simulated board";
     String.init n ~f:(fun _ -> Queue.dequeue_exn received)
   in
-  { Protocol.send; receive }
+  { Protocol.send; receive; resync = (fun () -> ()) }
 ;;
 
 let%expect_test "ping" =
@@ -88,4 +88,15 @@ let%expect_test "load, run and read back arith over the UART" =
      (host_reserved 256))
     (Block (tag 0) (fields ((Int 7))))
     |}]
+;;
+
+let%expect_test "block read returns the same words as single peeks" =
+  let link = simulated_link () in
+  let image = Image.create (Bytecode_exe.read "programs/arith.byte") in
+  Protocol.load link image;
+  let base = Zinc_fpga.Layout.word_of_pointer image.globals - 1 in
+  let block = Protocol.peek_block link base ~count:6 in
+  let single = Array.init 6 ~f:(fun n -> Protocol.peek link (base + n)) in
+  Stdio.print_s [%sexp (Array.equal Int.equal block single : bool), (block : int array)];
+  [%expect {| (true (13312 1088 1120 1148 1172 1208)) |}]
 ;;

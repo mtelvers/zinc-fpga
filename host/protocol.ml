@@ -8,8 +8,28 @@ open Zinc_fpga
 
 type link =
   { send : string -> unit
-  ; receive : int -> string (* exactly n bytes, or raise *)
+  ; receive : int -> string (* exactly n bytes, or raise [Timeout] *)
+  ; resync : unit -> unit
+    (* After a timeout: wait until the board has dropped any partial packet,
+       and discard anything still arriving. *)
   }
+
+exception Timeout
+
+(* Send a query whose reply is [bytes] long. Queries (ping, status, reads)
+   change nothing on the board, so after a timeout (a byte lost on the line)
+   it is safe to resynchronise and ask again. *)
+let query ?(attempts = 3) link packet ~bytes =
+  let rec go n =
+    link.send packet;
+    match link.receive bytes with
+    | reply -> reply
+    | exception Timeout when n > 1 ->
+      link.resync ();
+      go (n - 1)
+  in
+  go attempts
+;;
 
 type register =
   | Sp
@@ -59,14 +79,34 @@ let host_raise ~exn ~heap = set Host_heap heap ^ packet 'K' ~address:1 ~data:exn
 (* Run the host call again with [words] of heap reserved. *)
 let host_retry ~words = packet 'K' ~address:2 ~data:words
 
-let ping link =
-  link.send (packet 'P' ~address:0 ~data:0);
-  String.equal (link.receive 4) "ZINC"
+let ping link = String.equal (query link (packet 'P' ~address:0 ~data:0) ~bytes:4) "ZINC"
+let peek link address = get_be32 (query link (packet 'M' ~address ~data:0) ~bytes:4) 0
+
+(* [count] consecutive data words from [address], in one round trip. *)
+let peek_block link address ~count =
+  let reply = query link (packet 'B' ~address ~data:count) ~bytes:(4 * count) in
+  Array.init count ~f:(fun n -> get_be32 reply (4 * n))
 ;;
 
-let peek link address =
-  link.send (packet 'M' ~address ~data:0);
-  get_be32 (link.receive 4) 0
+(* Memory for one host call: reads fetch [chunk] words at a time and are
+   cached; writes go straight to the board and update the cache. Valid only
+   while the core is stopped. *)
+let cached_memory ?(chunk = 32) link =
+  let cache = Hashtbl.create (module Int) in
+  let read_word address =
+    match Hashtbl.find cache address with
+    | Some w -> w
+    | None ->
+      let count = Int.min chunk (Layout.data_words - address) in
+      Array.iteri (peek_block link address ~count) ~f:(fun n w ->
+        Hashtbl.set cache ~key:(address + n) ~data:w);
+      Hashtbl.find_exn cache address
+  in
+  let write_word address w =
+    link.send (packet 'D' ~address ~data:w);
+    Hashtbl.set cache ~key:address ~data:(w land Layout.mask32)
+  in
+  read_word, write_word
 ;;
 
 type status =
@@ -90,8 +130,7 @@ type status =
 [@@deriving sexp_of]
 
 let status link =
-  link.send (packet 'S' ~address:0 ~data:0);
-  let r = link.receive 38 in
+  let r = query link (packet 'S' ~address:0 ~data:0) ~bytes:38 in
   let flags = Char.to_int r.[0] in
   { running = flags land 1 <> 0
   ; halted = flags land 2 <> 0
