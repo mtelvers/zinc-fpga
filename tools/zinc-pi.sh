@@ -1,0 +1,54 @@
+#!/bin/bash
+# Run the zinc host tool on the Raspberry Pi the board is plugged into, so
+# that host calls go straight to the serial port instead of over ssh.
+#
+#   tools/zinc-pi.sh build                  copy the host sources to the Pi
+#                                           (~/zinc-host) and build zinc there
+#   tools/zinc-pi.sh run PROG.byte [ARG]...  run a program: copy it over and
+#                                           run zinc there (ARGs as for zinc run)
+#
+# The Pi needs the opam switch "zinc" (dune, base, stdio, ppx_jane) and socat.
+
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(dirname "$here")
+pi="ssh -p 50022 mtelvers@localhost"
+pi_scp="scp -q -P 50022"
+remote=zinc-host
+serial=/dev/serial/by-id/usb-Digilent_Digilent_USB_Device_210292BD7B95-if01-port0
+
+case "${1:-}" in
+  build)
+    # A standalone dune project with just what zinc needs: no Hardcaml.
+    tar -C "$root" -cf - isa host bin/zinc.ml \
+      | $pi "rm -rf $remote && mkdir -p $remote && tar -C $remote -xf -"
+    $pi "cd $remote && cat > dune-project <<'EOF'
+(lang dune 3.11)
+EOF
+cat > bin/dune <<'EOF'
+(executable
+ (name zinc)
+ (libraries zinc_isa zinc_host unix base stdio)
+ (preprocess
+  (pps ppx_jane)))
+EOF
+opam exec --switch=zinc -- dune build --root . bin/zinc.exe 2>&1 && ls -la _build/default/bin/zinc.exe"
+    ;;
+  run)
+    shift
+    byte=${1:?usage: $0 run PROG.byte [ARG]...}
+    shift
+    name=/tmp/zinc-$$-$(basename "$byte")
+    $pi_scp "$byte" "mtelvers@localhost:$name"
+    # The FTDI driver's default 16 ms latency timer delays every small read.
+    $pi "tty=\$(basename \$(readlink -f $serial));
+         echo 1 | sudo -n tee /sys/bus/usb-serial/devices/\$tty/latency_timer >/dev/null;
+         ZINC_SERIAL='socat - $serial,b2000000,raw,echo=0' $remote/_build/default/bin/zinc.exe run $name $*;
+         status=\$?; rm -f $name; exit \$status"
+    ;;
+  *)
+    sed -n '2,12p' "$0"
+    exit 2
+    ;;
+esac
