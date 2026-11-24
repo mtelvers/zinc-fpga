@@ -46,7 +46,7 @@ type t =
   ; globals : int
   }
 
-let run ?(max_cycles = 1_000_000) ?semispace_words ~byte ~trace () =
+let run ?(max_cycles = 1_000_000) ?semispace_words ?environment ~byte ~trace () =
   let image = Image.create (Bytecode_exe.read byte) in
   let reference = Array.of_list (Trace.read trace) in
   let sim = Sim.create ~config:Cyclesim.Config.trace_all (Core.create ?semispace_words) in
@@ -83,19 +83,29 @@ let run ?(max_cycles = 1_000_000) ?semispace_words ~byte ~trace () =
   let host_call () =
     let result, heap =
       Host_calls.handle
+        ?environment
         ~image
         ~memory
         ~output:host_output
+        ~globals:(get o.globals)
         ~pc:(get o.pc)
         ~accu:(get o.accu)
         ~sp:(get o.sp)
         ~heap:(get o.heap)
+        ~reserved:(get o.host_reserved)
+        ()
     in
-    i.host_result := to_bits result;
+    let value, signal =
+      match result with
+      | Return v -> v, i.host_continue
+      | Raise exn -> exn, i.host_raise
+      | Retry words -> words, i.host_retry
+    in
+    i.host_result := to_bits value;
     i.host_heap := to_bits heap;
-    i.host_continue := Bits.vdd;
+    signal := Bits.vdd;
     Cyclesim.cycle sim;
-    i.host_continue := Bits.gnd
+    signal := Bits.gnd
   in
   (* Describe a core value the way ocamlrund does. *)
   let describe v : Trace.Value.t =

@@ -2,13 +2,19 @@
 
    The same code serves the simulated core (Lockstep) and the board (zinc),
    through [memory]. A primitive gets its arguments as 32-bit values and
-   returns a value; it may allocate up to [Core.host_reserve] words at the heap
-   pointer it is given, and returns the new heap pointer.
+   either returns a value, raises an OCaml exception, or asks to be run again
+   with more heap reserved. It may allocate up to the reserved number of words
+   at the heap pointer it is given.
 
-   Representations, chosen to have the same shape as ocamlrun's:
-   - a channel is a custom block [ custom_channel; fd ] (ocamlrun: a custom
-     block pointing at a struct channel);
-   - a float is a double block of two words, low word first. *)
+   Representations, chosen to have the same shape as a 32-bit ocamlrun's:
+   - a channel is a custom block [ custom_channel; fd ];
+   - Int64 is a custom block [ custom_int64; low; high ], Int32 and Nativeint
+     [ custom_int32 | custom_nativeint; n ];
+   - a float is a 2-word double block, low word first; float arrays are flat.
+
+   [caml_hash] and [caml_compare] are ports of runtime/hash.c and
+   runtime/compare.c from OCaml 5.5.2: hash values decide Hashtbl's bucket
+   order, so they must agree bit for bit. *)
 
 open! Base
 open Zinc_fpga
@@ -24,18 +30,36 @@ type output =
   ; flush : fd:int -> unit
   }
 
+(* What the program sees of its environment. The checker passes what the
+   reference ocamlrund saw, so that traces match; on the board it's ours. *)
+type environment =
+  { executable_name : string (* Sys.executable_name before /proc/self/exe *)
+  ; proc_self_exe : string option
+  ; getenv : (string * string) list
+  }
+
+let board_environment = { executable_name = "zinc"; proc_self_exe = None; getenv = [] }
+
 exception Unsupported of string
+
+type result =
+  | Return of int
+  | Raise of int (* an exception value *)
+  | Retry of int (* run again with this many heap words reserved *)
+
+exception Need of int
 
 type call =
   { memory : memory
+  ; start : int (* heap pointer when the call began *)
   ; mutable heap : int
   ; limit : int
+  ; globals : int
   }
 
 let alloc c ~tag fields =
   let size = List.length fields in
-  if c.heap + 1 + size > c.limit
-  then failwith "host call: allocated more than Core.host_reserve words";
+  if c.heap + 1 + size > c.limit then raise (Need (c.heap + 1 + size - c.start));
   let block = c.heap in
   c.memory.write_word block (Layout.header ~size ~tag);
   List.iteri fields ~f:(fun n v -> c.memory.write_word (block + 1 + n) (v land Layout.mask32));
@@ -43,43 +67,515 @@ let alloc c ~tag fields =
   Layout.pointer ~word:(block + 1)
 ;;
 
-let field c v n = c.memory.read_word (Layout.word_of_pointer v + n)
-
-(* The bytes of a string or bytes value. *)
-let string_value c v = Heap.string_of_block ~read_word:c.memory.read_word (Layout.word_of_pointer v)
-
-let channel c ~fd = alloc c ~tag:Layout.custom_tag [ Layout.custom_channel; Layout.val_int fd ]
-let channel_fd c chan = Layout.int_of_value (field c chan 1)
+let word_of = Layout.word_of_pointer
+let field c v n = c.memory.read_word (word_of v + n)
+let set_field c v n x = c.memory.write_word (word_of v + n) (x land Layout.mask32)
+let header c v = c.memory.read_word (word_of v - 1)
+let tag c v = Layout.header_tag (header c v)
+let size c v = Layout.header_size (header c v)
+let is_block v = not (Layout.is_int v || Layout.is_code_pointer v)
+let int v = Layout.int_of_value v
+let val_int = Layout.val_int
 let unit = Layout.val_unit
+let bool b = val_int (Bool.to_int b)
+let double_array_tag = 254
 
-let run ~(output : output) c name (args : int list) =
-  let int n = Layout.int_of_value (List.nth_exn args n) in
+(* Strings *)
+let string_value c v = Heap.string_of_block ~read_word:c.memory.read_word (word_of v)
+let string c s = alloc c ~tag:Layout.string_tag (Array.to_list (Image.string_body s))
+
+let write_string c v s =
+  Array.iteri (Image.string_body s) ~f:(fun n w -> c.memory.write_word (word_of v + n) w)
+;;
+
+(* Options and exceptions *)
+let some c v = alloc c ~tag:0 [ v ]
+let none = val_int 0
+
+(* A predefined exception, from its global slot (ocamlc's predef numbering:
+   6 is Not_found). *)
+let predefined c slot = c.memory.read_word (word_of c.globals + slot)
+let not_found c = predefined c 6
+
+(* Boxed integers: Int64 [ id; low; high ], Int32 and Nativeint [ id; n ]. *)
+let int64_value c v =
+  let lo = Int64.of_int (field c v 1)
+  and hi = Int64.of_int (field c v 2) in
+  Int64.(lo lor shift_left hi 32)
+;;
+
+let int64 c n =
+  alloc
+    c
+    ~tag:Layout.custom_tag
+    [ Layout.custom_int64
+    ; Int64.to_int_trunc n
+    ; Int64.to_int_trunc (Int64.shift_right_logical n 32)
+    ]
+;;
+
+(* A 32-bit boxed integer's word, sign-extended. *)
+let int32_value c v =
+  let n = field c v 1 in
+  if n land 0x8000_0000 <> 0 then n - (1 lsl 32) else n
+;;
+
+let int32 c ~id n = alloc c ~tag:Layout.custom_tag [ id; n land Layout.mask32 ]
+
+(* An intnat (32-bit) as an OCaml int on a 32-bit machine: Val_long keeps the
+   low 31 bits. *)
+let val_intnat n = val_int (Layout.int_of_value ((n lsl 1) lor 1))
+
+(* Floats: double blocks, two words, low first. *)
+let double_bits c ~word =
+  let lo = Int64.of_int (c.memory.read_word word)
+  and hi = Int64.of_int (c.memory.read_word (word + 1)) in
+  Int64.(lo lor shift_left hi 32)
+;;
+
+let float_value c v = Int64.float_of_bits (double_bits c ~word:(word_of v))
+
+(* Channels *)
+let channel c ~fd = alloc c ~tag:Layout.custom_tag [ Layout.custom_channel; val_int fd ]
+let channel_fd c chan = int (field c chan 1)
+
+(* caml_format_int: OCaml's format string (like "%d", "%5x", "%-3u") applied
+   to an intnat, as a 32-bit C runtime would: unsigned conversions see the
+   32-bit two's complement. *)
+let format_int fmt n =
+  let conversion = fmt.[String.length fmt - 1] in
+  let n =
+    match conversion with
+    | 'u' | 'x' | 'X' | 'o' -> n land Layout.mask32
+    | _ -> n
+  in
+  let fmt =
+    (* OCaml's Printf has no %u; for a non-negative value it is %d. *)
+    if Char.equal conversion 'u'
+    then String.prefix fmt (String.length fmt - 1) ^ "d"
+    else fmt
+  in
+  Printf.sprintf (Stdlib.Scanf.format_from_string fmt "%d") n
+;;
+
+(* runtime/hash.c *)
+module Hash = struct
+  let u32 x = x land 0xFFFF_FFFF
+  let rotl x n = u32 ((x lsl n) lor (x lsr (32 - n)))
+
+  (* 32-bit multiplication. Only the low 32 bits matter, and OCaml's ints
+     keep those exactly even when the full product would overflow. *)
+  let mul x y = u32 (((x land 0xFFFF) * y) + (((x lsr 16) * y) lsl 16))
+
+  let mix h d =
+    let d = mul d 0xcc9e2d51 in
+    let d = rotl d 15 in
+    let d = mul d 0x1b873593 in
+    let h = h lxor d in
+    let h = rotl h 13 in
+    u32 (mul h 5 + 0xe6546b64)
+  ;;
+
+  let final h =
+    let h = h lxor (h lsr 16) in
+    let h = mul h 0x85ebca6b in
+    let h = h lxor (h lsr 13) in
+    let h = mul h 0xc2b2ae35 in
+    h lxor (h lsr 16)
+  ;;
+
+  let mix_double h bits =
+    let hi = Int64.to_int_trunc (Int64.shift_right_logical bits 32) land 0xFFFF_FFFF
+    and lo = Int64.to_int_trunc bits land 0xFFFF_FFFF in
+    let hi, lo =
+      if hi land 0x7FF0_0000 = 0x7FF0_0000 && lo lor (hi land 0xFFFFF) <> 0
+      then 0x7FF0_0000, 1 (* all NaNs alike *)
+      else if hi = 0x8000_0000 && lo = 0
+      then 0, lo (* -0 is +0 *)
+      else hi, lo
+    in
+    mix (mix h lo) hi
+  ;;
+
+  let mix_string h s =
+    let len = String.length s in
+    let byte i = Char.to_int s.[i] in
+    let h = ref h in
+    let i = ref 0 in
+    while !i + 4 <= len do
+      h
+      := mix
+           !h
+           (byte !i
+            lor (byte (!i + 1) lsl 8)
+            lor (byte (!i + 2) lsl 16)
+            lor (byte (!i + 3) lsl 24));
+      i := !i + 4
+    done;
+    let rest = len land 3 in
+    if rest > 0
+    then (
+      let w = ref 0 in
+      if rest >= 3 then w := byte (!i + 2) lsl 16;
+      if rest >= 2 then w := !w lor (byte (!i + 1) lsl 8);
+      w := !w lor byte !i;
+      h := mix !h !w);
+    !h lxor u32 len
+  ;;
+
+  (* The header without its colour bits. *)
+  let clean_header h = h land lnot 0x300
+
+  let custom_hash c v =
+    let id = field c v 0 in
+    if id = Layout.custom_int64
+    then (
+      let x = int64_value c v in
+      Some
+        (u32 (Int64.to_int_trunc x) lxor u32 (Int64.to_int_trunc (Int64.shift_right_logical x 32))))
+    else if id = Layout.custom_int32 || id = Layout.custom_nativeint
+    then Some (u32 (field c v 1))
+    else None
+  ;;
+
+  let hash c ~count ~limit ~seed obj =
+    let queue_size = 256 in
+    let sz = if limit < 0 || limit > queue_size then queue_size else limit in
+    let queue = Array.create ~len:queue_size 0 in
+    queue.(0) <- obj;
+    let rd = ref 0
+    and wr = ref 1
+    and num = ref count
+    and h = ref (u32 seed) in
+    (* Copy fields into the queue, not exceeding [sz]. *)
+    let enqueue_fields v ~from =
+      let i = ref from in
+      while !i < size c v && !wr < sz do
+        queue.(!wr) <- field c v !i;
+        Int.incr wr;
+        Int.incr i
+      done
+    in
+    let rec visit v =
+      if not (is_block v)
+      then (
+        h := mix !h (u32 v);
+        Int.decr num)
+      else (
+        let t = tag c v in
+        if t = Layout.string_tag
+        then (
+          h := mix_string !h (string_value c v);
+          Int.decr num)
+        else if t = Layout.double_tag
+        then (
+          h := mix_double !h (double_bits c ~word:(word_of v));
+          Int.decr num)
+        else if t = double_array_tag
+        then (
+          let n = size c v / 2 in
+          let i = ref 0 in
+          while !i < n && !num > 0 do
+            h := mix_double !h (double_bits c ~word:(word_of v + (2 * !i)));
+            Int.decr num;
+            Int.incr i
+          done)
+        else if t = 251 (* Abstract *)
+        then ()
+        else if t = Layout.infix_tag
+        then (
+          let offset = size c v * 4 in
+          h := mix !h offset;
+          visit (v - offset))
+        else if t = 250 (* Forward *)
+        then visit (field c v 0)
+        else if t = 248 (* Object *)
+        then (
+          h := mix !h (u32 (field c v 1));
+          Int.decr num)
+        else if t = Layout.custom_tag
+        then (
+          match custom_hash c v with
+          | Some n ->
+            h := mix !h n;
+            Int.decr num
+          | None -> ())
+        else if t = Layout.closure_tag
+        then (
+          let startenv = (field c v 1 land 0x00FF_FFFF) lsr 1 in
+          h := mix !h (clean_header (header c v));
+          for i = 0 to startenv - 1 do
+            h := mix !h (u32 (field c v i));
+            Int.decr num
+          done;
+          enqueue_fields v ~from:startenv)
+        else (
+          h := mix !h (clean_header (header c v));
+          enqueue_fields v ~from:0))
+    in
+    while !rd < !wr && !num > 0 do
+      let v = queue.(!rd) in
+      Int.incr rd;
+      visit v
+    done;
+    val_int (final !h land 0x3FFF_FFFF)
+  ;;
+end
+
+(* runtime/compare.c. Returns <0, 0, >0, or [unordered] (NaN, when not
+   [total]). *)
+module Compare = struct
+  let unordered = Int.min_value
+
+  exception Result of int
+
+  let compare c ~total v1 v2 =
+    let stack = Stack.create () in
+    let rec go v1 v2 =
+      if v1 = v2 && total
+      then next ()
+      else if not (is_block v1)
+      then
+        if v1 = v2
+        then next ()
+        else if not (is_block v2)
+        then raise (Result (int v1 - int v2))
+        else raise (Result (-1))
+      else if not (is_block v2)
+      then raise (Result 1)
+      else (
+        let t1 = tag c v1
+        and t2 = tag c v2 in
+        let norm t = if t = Layout.infix_tag then Layout.closure_tag else t in
+        if norm t1 <> norm t2
+        then raise (Result (norm t1 - norm t2))
+        else if t1 = Layout.string_tag
+        then (
+          let s1 = string_value c v1
+          and s2 = string_value c v2 in
+          let n = Int.min (String.length s1) (String.length s2) in
+          let r = String.compare (String.prefix s1 n) (String.prefix s2 n) in
+          if r <> 0
+          then raise (Result (if r < 0 then -1 else 1))
+          else if String.length s1 <> String.length s2
+          then raise (Result (String.length s1 - String.length s2))
+          else next ())
+        else if t1 = Layout.double_tag
+        then (
+          compare_floats (float_value c v1) (float_value c v2);
+          next ())
+        else if t1 = double_array_tag
+        then (
+          let n1 = size c v1 / 2
+          and n2 = size c v2 / 2 in
+          if n1 <> n2 then raise (Result (n1 - n2));
+          for i = 0 to n1 - 1 do
+            let f v = Int64.float_of_bits (double_bits c ~word:(word_of v + (2 * i))) in
+            compare_floats (f v1) (f v2)
+          done;
+          next ())
+        else if t1 = Layout.closure_tag || t1 = Layout.infix_tag
+        then raise (Unsupported "caml_compare: functional value")
+        else if t1 = Layout.custom_tag
+        then (
+          let id1 = field c v1 0
+          and id2 = field c v2 0 in
+          if id1 <> id2 then raise (Result (if id1 < id2 then -1 else 1));
+          let r =
+            if id1 = Layout.custom_int64
+            then Int64.compare (int64_value c v1) (int64_value c v2)
+            else if id1 = Layout.custom_int32 || id1 = Layout.custom_nativeint
+            then Int.compare (int32_value c v1) (int32_value c v2)
+            else raise (Unsupported "caml_compare: custom block")
+          in
+          if r <> 0 then raise (Result r) else next ())
+        else (
+          let s1 = size c v1
+          and s2 = size c v2 in
+          if s1 <> s2
+          then raise (Result (s1 - s2))
+          else if s1 = 0
+          then next ()
+          else (
+            (* Remember fields 1 .. s1-1, carry on with field 0. *)
+            if s1 > 1 then Stack.push stack (v1, v2, 1, s1);
+            go (field c v1 0) (field c v2 0))))
+    and compare_floats d1 d2 =
+      if Float.( < ) d1 d2
+      then raise (Result (-1))
+      else if Float.( > ) d1 d2
+      then raise (Result 1)
+      else if Float.( <> ) d1 d2
+      then
+        if not total
+        then raise (Result unordered)
+        else if Float.( = ) d1 d1
+        then raise (Result 1)
+        else if Float.( = ) d2 d2
+        then raise (Result (-1))
+    and next () =
+      match Stack.pop stack with
+      | None -> raise (Result 0)
+      | Some (a, b, i, n) ->
+        if i + 1 < n then Stack.push stack (a, b, i + 1, n);
+        go (field c a i) (field c b i)
+    in
+    try go v1 v2 with
+    | Result r -> r
+  ;;
+end
+
+let run ~(output : output) ~environment c name (args : int list) =
   let arg n = List.nth_exn args n in
+  let iarg n = int (arg n) in
+  let return v = Return v in
+  let compare_with ~total f =
+    return (bool (f (Compare.compare c ~total (arg 0) (arg 1))))
+  in
   match name with
-  | "caml_register_named_value" -> unit
-  | "caml_ml_open_descriptor_in" | "caml_ml_open_descriptor_out" -> channel c ~fd:(int 0)
+  | "caml_register_named_value" -> return unit
+  (* Channels and output *)
+  | "caml_ml_open_descriptor_in" | "caml_ml_open_descriptor_out" ->
+    return (channel c ~fd:(iarg 0))
   | "caml_ml_out_channels_list" ->
-    (* stdout and stderr: [stdout; stderr]. *)
+    (* stdout and stderr, so flush_all makes as many calls as ocamlrun's. *)
     let cons hd tl = alloc c ~tag:0 [ hd; tl ] in
     let stderr = channel c ~fd:2 in
     let stdout = channel c ~fd:1 in
-    cons stdout (cons stderr (Layout.val_int 0))
+    return (cons stdout (cons stderr (val_int 0)))
   | "caml_ml_flush" ->
     output.flush ~fd:(channel_fd c (arg 0));
-    unit
+    return unit
   | "caml_ml_output" | "caml_ml_output_bytes" ->
     let s = string_value c (arg 1) in
-    output.write ~fd:(channel_fd c (arg 0)) (String.sub s ~pos:(int 2) ~len:(int 3));
-    unit
+    output.write ~fd:(channel_fd c (arg 0)) (String.sub s ~pos:(iarg 2) ~len:(iarg 3));
+    return unit
   | "caml_ml_output_char" ->
-    output.write ~fd:(channel_fd c (arg 0)) (String.of_char (Char.of_int_exn (int 1 land 0xFF)));
-    unit
+    output.write
+      ~fd:(channel_fd c (arg 0))
+      (String.of_char (Char.of_int_exn (iarg 1 land 0xFF)));
+    return unit
+  (* Strings and bytes *)
   | "caml_ml_string_length" | "caml_ml_bytes_length" ->
-    Layout.val_int (String.length (string_value c (arg 0)))
-  | "caml_atomic_load_field" -> field c (arg 0) (int 1)
+    return (val_int (String.length (string_value c (arg 0))))
+  | "caml_create_bytes" -> return (string c (String.make (iarg 0) '\000'))
+  | "caml_string_of_bytes" | "caml_bytes_of_string" ->
+    return (string c (string_value c (arg 0)))
+  | "caml_blit_string" | "caml_blit_bytes" ->
+    (* (src, src_pos, dst, dst_pos, len) *)
+    let src = string_value c (arg 0) in
+    let dst = Bytes.of_string (string_value c (arg 2)) in
+    Bytes.From_string.blit ~src ~src_pos:(iarg 1) ~dst ~dst_pos:(iarg 3) ~len:(iarg 4);
+    write_string c (arg 2) (Bytes.to_string dst);
+    return unit
+  | "caml_format_int" -> return (string c (format_int (string_value c (arg 0)) (iarg 1)))
+  (* Arrays (generic: float arrays are flat) and blocks *)
+  | "caml_array_make" | "caml_make_vect" ->
+    let n = iarg 0
+    and init = arg 1 in
+    if n = 0
+    then return (Layout.atom 0)
+    else if is_block init && tag c init = Layout.double_tag
+    then (
+      let lo = field c init 0
+      and hi = field c init 1 in
+      return
+        (alloc c ~tag:double_array_tag (List.concat (List.init n ~f:(fun _ -> [ lo; hi ])))))
+    else return (alloc c ~tag:0 (List.init n ~f:(fun _ -> init)))
+  | "caml_array_get" | "caml_array_unsafe_get" | "caml_array_get_addr" ->
+    let a = arg 0
+    and i = iarg 1 in
+    if tag c a = double_array_tag
+    then
+      return (alloc c ~tag:Layout.double_tag [ field c a (2 * i); field c a ((2 * i) + 1) ])
+    else return (field c a i)
+  | "caml_array_set" | "caml_array_unsafe_set" | "caml_array_set_addr" ->
+    let a = arg 0
+    and i = iarg 1
+    and v = arg 2 in
+    if tag c a = double_array_tag
+    then (
+      set_field c a (2 * i) (field c v 0);
+      set_field c a ((2 * i) + 1) (field c v 1))
+    else set_field c a i v;
+    return unit
+  | "caml_obj_dup" ->
+    let v = arg 0 in
+    let n = size c v in
+    if n = 0 then return v else return (alloc c ~tag:(tag c v) (List.init n ~f:(field c v)))
+  (* Single-domain atomics and domain-local storage *)
+  | "caml_atomic_load_field" -> return (field c (arg 0) (iarg 1))
+  | "caml_atomic_fetch_add_field" ->
+    let old = field c (arg 0) (iarg 1) in
+    set_field c (arg 0) (iarg 1) (val_int (int old + iarg 2));
+    return old
+  | "caml_atomic_cas_field" ->
+    if field c (arg 0) (iarg 1) = arg 2
+    then (
+      set_field c (arg 0) (iarg 1) (arg 3);
+      return (bool true))
+    else return (bool false)
+  | "caml_atomic_exchange_field" ->
+    let old = field c (arg 0) (iarg 1) in
+    set_field c (arg 0) (iarg 1) (arg 2);
+    return old
+  | "caml_domain_dls_get" -> return (c.memory.read_word Layout.dls_word)
+  | "caml_domain_dls_set" ->
+    c.memory.write_word Layout.dls_word (arg 0);
+    return unit
+  (* Comparison and hashing *)
+  | "caml_compare" ->
+    let r = Compare.compare c ~total:true (arg 0) (arg 1) in
+    return (val_int (if r < 0 then -1 else if r > 0 then 1 else 0))
+  | "caml_equal" -> compare_with ~total:false (fun r -> r = 0)
+  | "caml_notequal" -> compare_with ~total:false (fun r -> r <> 0)
+  | "caml_lessthan" -> compare_with ~total:false (fun r -> r < 0 && r <> Compare.unordered)
+  | "caml_lessequal" -> compare_with ~total:false (fun r -> r <= 0 && r <> Compare.unordered)
+  | "caml_greaterthan" -> compare_with ~total:false (fun r -> r > 0)
+  | "caml_greaterequal" -> compare_with ~total:false (fun r -> r >= 0)
+  | "caml_int_compare" -> return (val_int (Int.compare (iarg 0) (iarg 1)))
+  | "caml_hash" -> return (Hash.hash c ~count:(iarg 0) ~limit:(iarg 1) ~seed:(iarg 2) (arg 3))
+  (* Boxed integers *)
   | "caml_int64_float_of_bits" ->
-    (* An Int64 custom block is [ custom_int64; low; high ]. *)
-    alloc c ~tag:Layout.double_tag [ field c (arg 0) 1; field c (arg 0) 2 ]
+    return (alloc c ~tag:Layout.double_tag [ field c (arg 0) 1; field c (arg 0) 2 ])
+  | "caml_int64_to_int" -> return (val_intnat (Int64.to_int_trunc (int64_value c (arg 0))))
+  | "caml_int64_of_int" -> return (int64 c (Int64.of_int (iarg 0)))
+  | "caml_int32_of_int" -> return (int32 c ~id:Layout.custom_int32 (iarg 0))
+  | "caml_nativeint_of_int" -> return (int32 c ~id:Layout.custom_nativeint (iarg 0))
+  | "caml_int32_to_int" | "caml_nativeint_to_int" ->
+    return (val_intnat (int32_value c (arg 0)))
+  | "caml_int32_shift_left" | "caml_nativeint_shift_left" ->
+    return (int32 c ~id:(field c (arg 0) 0) (int32_value c (arg 0) lsl (iarg 1 land 31)))
+  | "caml_int32_shift_right" | "caml_nativeint_shift_right" ->
+    return (int32 c ~id:(field c (arg 0) 0) (int32_value c (arg 0) asr (iarg 1 land 31)))
+  | "caml_int32_sub" | "caml_nativeint_sub" ->
+    return (int32 c ~id:(field c (arg 0) 0) (int32_value c (arg 0) - int32_value c (arg 1)))
+  | "caml_int32_add" | "caml_nativeint_add" ->
+    return (int32 c ~id:(field c (arg 0) 0) (int32_value c (arg 0) + int32_value c (arg 1)))
+  (* Sys: we are 32-bit, little-endian, Unix, bytecode. *)
+  | "caml_sys_executable_name" -> return (string c environment.executable_name)
+  | "caml_sys_proc_self_exe" ->
+    return
+      (Option.value_map environment.proc_self_exe ~default:none ~f:(fun p ->
+         some c (string c p)))
+  | "caml_sys_getenv" ->
+    (match
+       List.Assoc.find environment.getenv (string_value c (arg 0)) ~equal:String.equal
+     with
+     | Some v -> return (string c v)
+     | None -> Raise (not_found c))
+  | "caml_sys_get_config" ->
+    (* (os_type, word_size, big_endian) *)
+    let os_type = string c "Unix" in
+    return (alloc c ~tag:0 [ os_type; val_int 32; bool false ])
+  | "caml_sys_const_backend_type" -> return (val_int 1) (* Bytecode *)
+  | "caml_sys_const_big_endian" -> return (bool false)
+  | "caml_sys_const_word_size" -> return (val_int 32)
+  | "caml_sys_const_int_size" -> return (val_int 31)
+  | "caml_sys_const_max_wosize" -> return (val_int ((1 lsl 22) - 1))
+  | "caml_sys_const_ostype_unix" -> return (bool true)
+  | "caml_sys_const_ostype_win32" | "caml_sys_const_ostype_cygwin" -> return (bool false)
+  | "caml_sys_io_buffer_size" -> return (val_int 65536)
   | _ -> raise (Unsupported name)
 ;;
 
@@ -98,14 +594,29 @@ let arguments ~(image : Image.t) ~memory ~pc ~accu ~sp =
   accu :: List.init (nargs - 1) ~f:(fun n -> memory.read_word (sp + n))
 ;;
 
-(* Handle the host call the core is waiting on. Returns (result, new heap). *)
-let handle ~image ~memory ~output ~pc ~accu ~sp ~heap =
+(* Run the host call the core is waiting on. [reserved] is the number of heap
+   words the core has reserved for it. Returns the result and the new heap
+   pointer. *)
+let handle
+  ?(environment = board_environment)
+  ~image
+  ~memory
+  ~output
+  ~globals
+  ~pc
+  ~accu
+  ~sp
+  ~heap
+  ~reserved
+  ()
+  =
   let name =
     match List.Assoc.find image.Image.primitive_at pc ~equal:Int.equal with
     | Some name -> name
     | None -> failwith (Printf.sprintf "host call at pc %d: no primitive recorded" pc)
   in
-  let c = { memory; heap; limit = heap + Core.host_reserve } in
-  let result = run ~output c name (arguments ~image ~memory ~pc ~accu ~sp) in
-  result, c.heap
+  let c = { memory; start = heap; heap; limit = heap + reserved; globals } in
+  match run ~output ~environment c name (arguments ~image ~memory ~pc ~accu ~sp) with
+  | result -> result, c.heap
+  | exception Need words -> Retry words, heap
 ;;

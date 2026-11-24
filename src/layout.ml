@@ -20,10 +20,15 @@
 open! Base
 
 let word_bits = 32
-let code_bits = 14 (* 16K words of bytecode *)
-let data_bits = 16 (* 64K words (256 KB) of stack + heap *)
-let code_words = 1 lsl code_bits
-let data_words = 1 lsl data_bits
+(* 128 of the XC7A100T's 135 RAMB36s: 96 for code, enough for Printf (51K
+   words) and Hashtbl (66K), and 32 for data. *)
+let code_bits = 17
+let code_words = 96 * 1024 (* 384 KB of bytecode *)
+let data_bits = 15
+let data_words = 1 lsl data_bits (* 32K words (128 KB) of stack + heap *)
+(* Word 0 holds the domain-local storage root (Domain.DLS), a GC root that
+   the host reads and writes for caml_domain_dls_get/set. *)
+let dls_word = 0
 let atom_base = 1
 let heap_start = atom_base + 256
 let stack_top = data_words
@@ -61,7 +66,7 @@ let word_of_pointer v = (v land mask32) lsr 2
 let code_pointer_base = 0x8000_0000
 let code_pointer pc = code_pointer_base lor (pc lsl 2)
 let is_code_pointer v = v land code_pointer_base <> 0
-let pc_of_code_pointer v = ((v land mask32) lsr 2) land (code_words - 1)
+let pc_of_code_pointer v = ((v land mask32) lsr 2) land ((1 lsl code_bits) - 1)
 let closure_tag = 247
 let no_scan_tag = 251
 let string_tag = 252

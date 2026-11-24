@@ -87,6 +87,7 @@ let create (exe : Bytecode_exe.t) =
   for i = 0 to 255 do
     store (Layout.atom_base + i) (Layout.header ~size:0 ~tag:i)
   done;
+  store Layout.dls_word Layout.val_unit;
   (* Values already copied, so that sharing (and any cycles) are preserved. *)
   let seen = ref [] in
   let rec copy (o : Obj.t) =

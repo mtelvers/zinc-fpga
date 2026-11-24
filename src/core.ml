@@ -67,6 +67,8 @@ module I = struct
     ; host_continue : 'a (* finish a host call ... *)
     ; host_result : 'a [@bits 32] (* ... with this result in accu *)
     ; host_heap : 'a [@bits 32] (* ... and this heap pointer *)
+    ; host_raise : 'a (* or raise the exception in [host_result] *)
+    ; host_retry : 'a (* or run it again with [host_result] words reserved *)
     }
   [@@deriving hardcaml]
 end
@@ -82,6 +84,7 @@ module O = struct
     ; globals : 'a [@bits 32] (* the global data block: it moves when collected *)
     ; host_call : 'a (* waiting for the host to run a C primitive *)
     ; heap : 'a [@bits 32] (* allocation pointer (word address) *)
+    ; host_reserved : 'a [@bits 32] (* heap words reserved for this host call *)
     ; at_instruction : 'a (* high for one cycle as each instruction starts *)
     ; pc : 'a [@bits 32]
     ; accu : 'a [@bits 32]
@@ -277,6 +280,7 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
   (* A host call in progress: stack words to pop and instruction length. *)
   let host_pop = reg () in
   let host_length = reg () in
+  let host_need = reg () in
   (* Operands kept for [Execute2] and [Execute3]. *)
   let arg1 = reg () in
   let arg2 = reg () in
@@ -453,7 +457,7 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
   (* Hand a C call with [nargs] arguments (accu and the stack) to the host. *)
   let host_call ~nargs ~length =
     allocate
-      ~words:(of_int ~width:w host_reserve)
+      ~words:host_need.value
       [ host_pop <-- nargs -:. 1; host_length <--. length; sm.set_next Host_call ]
   in
   (* Start a block of [size] fields with tag [tag]: write its header now and
@@ -929,6 +933,7 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
     ; retrying <--. 0
     ; out_of_memory <--. 0
     ; collections <--. 0
+    ; host_need <--. host_reserve
     ; sm.set_next Fetch
     ]
   in
@@ -1281,8 +1286,12 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
           ( Gc_stack_read
           , [ if_
                 (gc_index.value ==: stack_top)
-                [ scan <-- to_lo.value; sm.set_next Scan_header ]
-                [ data_raddr <-- gc_index.value; sm.set_next Gc_stack_value ]
+                (* After the stack, the DLS root in word dls_word. *)
+                [ gc_index <--. Layout.dls_word ]
+              @@ elif
+                   (gc_index.value ==:. Layout.dls_word + 1)
+                   [ scan <-- to_lo.value; sm.set_next Scan_header ]
+                   [ data_raddr <-- gc_index.value; sm.set_next Gc_stack_value ]
             ] )
         ; ( Gc_stack_value
           , [ fv <-- data_q; gc_ret <--. Gc_return.stack; sm.set_next Fwd_check ] )
@@ -1325,14 +1334,32 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
             ; sm.set_next Fetch_after_gc
             ] )
         ; ( Host_call
-          , [ when_
+          , [ if_
                 i.host_continue
                 [ accu <-- i.host_result
                 ; heap <-- i.host_heap
                 ; sp <-- sp.value +: host_pop.value
                 ; pc <-- pc.value +: host_length.value
+                ; host_need <--. host_reserve
                 ; sm.set_next Fetch
                 ]
+              @@ elif
+                   i.host_raise
+                   [ accu <-- i.host_result
+                   ; heap <-- i.host_heap
+                   ; host_need <--. host_reserve
+                   ; sm.set_next Raise
+                   ]
+              @@ elif
+                   i.host_retry
+                   (* Run the C_CALL again with more heap reserved, which
+                      collects first if it doesn't fit. Not a new
+                      instruction, and not a retry after a collection. *)
+                   [ host_need <-- i.host_result
+                   ; retrying <--. 0
+                   ; sm.set_next Fetch_after_gc
+                   ]
+                   []
             ] )
         ; Halted, [ when_ i.start start ]
         ]
@@ -1346,6 +1373,7 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
   ; globals = globals.value
   ; host_call = sm.is Host_call
   ; heap = heap.value
+  ; host_reserved = host_need.value
   ; at_instruction = sm.is Fetch
   ; pc = pc.value
   ; accu = accu.value

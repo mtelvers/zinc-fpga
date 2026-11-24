@@ -53,6 +53,12 @@ let host_continue ~result ~heap =
   set Host_heap heap ^ packet 'K' ~address:0 ~data:result
 ;;
 
+(* Finish a host call by raising the exception [exn]. *)
+let host_raise ~exn ~heap = set Host_heap heap ^ packet 'K' ~address:1 ~data:exn
+
+(* Run the host call again with [words] of heap reserved. *)
+let host_retry ~words = packet 'K' ~address:2 ~data:words
+
 let ping link =
   link.send (packet 'P' ~address:0 ~data:0);
   String.equal (link.receive 4) "ZINC"
@@ -79,12 +85,13 @@ type status =
   ; globals : int (* the global data block, wherever the collector put it *)
   ; sp : int
   ; heap : int
+  ; host_reserved : int
   }
 [@@deriving sexp_of]
 
 let status link =
   link.send (packet 'S' ~address:0 ~data:0);
-  let r = link.receive 34 in
+  let r = link.receive 38 in
   let flags = Char.to_int r.[0] in
   { running = flags land 1 <> 0
   ; halted = flags land 2 <> 0
@@ -101,6 +108,7 @@ let status link =
   ; globals = get_be32 r 22
   ; sp = get_be32 r 26
   ; heap = get_be32 r 30
+  ; host_reserved = get_be32 r 34
   }
 ;;
 

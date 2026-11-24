@@ -1,9 +1,20 @@
 open! Base
 open Zinc_host
 
+(* What the reference ocamlrund saw of its environment: dune runs it as
+   ./NAME.byte from test/programs, so its executable name is ././NAME.byte,
+   and /proc/self/exe is the runtime binary's real path. *)
+let environment name =
+  { Host_calls.executable_name = "././" ^ name ^ ".byte"
+  ; proc_self_exe = Some (Unix.realpath "../tools/i686/ocamlrund")
+  ; getenv = [ "OCAMLRUNPARAM", "t=2,v=0" ]
+  }
+;;
+
 let run name =
   let t =
     Lockstep.run
+      ~environment:(environment name)
       ~byte:("programs/" ^ name ^ ".byte")
       ~trace:("programs/" ^ name ^ ".trace")
       ()
@@ -177,5 +188,32 @@ let%expect_test "hello: the standard library, with I/O done by host calls" =
   [%expect {|
     ((Matched (steps 428)) (t.cycles 2374))
     output: "Hello, ZINC!\n"
+    |}]
+;;
+
+let%expect_test "printf_test: Printf from the standard library" =
+  let t = run "printf_test" in
+  Stdio.printf "output: %S\n" t.output;
+  [%expect {|
+    ((Matched (steps 3394)) (t.cycles 19105))
+    output: "fib 20 = 6765 (ok)\n"
+    |}]
+;;
+
+let%expect_test "lists_test: List, Array.sort, String" =
+  let t = run "lists_test" in
+  Stdio.printf "output: %S\n" t.output;
+  [%expect {|
+    ((Matched (steps 47493)) (t.cycles 198581))
+    output: "1617001,2,39801\n"
+    |}]
+;;
+
+let%expect_test "hashtbl_test: Hashtbl and Buffer" =
+  let t = run "hashtbl_test" in
+  Stdio.printf "output: %S\n" t.output;
+  [%expect {|
+    ((Matched (steps 27114)) (t.cycles 117330))
+    output: "752550100\n"
     |}]
 ;;

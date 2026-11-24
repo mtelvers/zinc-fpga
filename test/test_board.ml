@@ -84,7 +84,8 @@ let%expect_test "load, run and read back arith over the UART" =
   [%expect {|
     ((running false) (halted true) (unimplemented false) (uncaught false)
      (out_of_memory false) (host_call false) (opcode 143) (pc 12) (accu 1)
-     (steps 10) (cycles 35) (collections 0) (globals 1032) (sp 65536) (heap 369))
+     (steps 10) (cycles 35) (collections 0) (globals 1032) (sp 32768) (heap 369)
+     (host_reserved 256))
     (Block (tag 0) (fields ((Int 7))))
     |}]
 ;;

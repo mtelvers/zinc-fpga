@@ -11,13 +11,16 @@
         (the core's initial state), 4 the 7-segment display, 5 the heap pointer
         to resume a host call with
    'G'  start the core
-   'K'  finish a host call with result [data]
+   'K'  finish a host call with result [data]; with [address] 1, raise the
+        exception [data] instead; with [address] 2, run the call again with
+        [data] heap words reserved
    'M'  read data word [address]                  -> 4 bytes
-   'S'  status                                      -> 34 bytes:
+   'S'  status                                      -> 38 bytes:
         flags (bit 0 running, 1 halted, 2 unimplemented, 3 uncaught exception,
         4 out of memory, 5 waiting for a host call), opcode, pc, accu,
         instructions executed, cycles, garbage collections, the globals
-        pointer (which the collector moves), sp and the heap pointer
+        pointer (which the collector moves), sp, the heap pointer, and the
+        heap words reserved for the current host call
    'P'  ping                                        -> "ZINC"
 
    Replies are big-endian too. Memory can only be written or read while the
@@ -70,7 +73,7 @@ module State = struct
   [@@deriving compare, enumerate, sexp_of]
 end
 
-let response_bytes = 34
+let response_bytes = 38
 
 let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
   let open Always in
@@ -101,6 +104,8 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
   let to_send = reg 6 in
   let start = Variable.wire ~default:gnd in
   let host_continue = Variable.wire ~default:gnd in
+  let host_raise = Variable.wire ~default:gnd in
+  let host_retry = Variable.wire ~default:gnd in
   let code_we = Variable.wire ~default:gnd in
   let data_we = Variable.wire ~default:gnd in
   let send = Variable.wire ~default:gnd in
@@ -126,6 +131,8 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
       ; host_continue = host_continue.value
       ; host_result = data
       ; host_heap = host_heap.value
+      ; host_raise = host_raise.value
+      ; host_retry = host_retry.value
       }
   in
   let tx = Uart.Tx.create ~clocks_per_bit spec ~send:send.value ~data:(sel_top response.value 8) in
@@ -179,7 +186,15 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
                     ]
                     @ done_ )
                 ; char 'G', [ start <-- vdd; display_set <--. 0 ] @ done_
-                ; char 'K', [ host_continue <-- vdd ] @ done_
+                ; ( char 'K'
+                  , [ switch
+                        (sel_bottom address 2)
+                        [ of_int ~width:2 0, [ host_continue <-- vdd ]
+                        ; of_int ~width:2 1, [ host_raise <-- vdd ]
+                        ; of_int ~width:2 2, [ host_retry <-- vdd ]
+                        ]
+                    ]
+                    @ done_ )
                 ; ( char 'M'
                   , [ peek_addr <-- sel_bottom address Layout.data_bits
                     ; received <--. 0
@@ -188,7 +203,7 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
                 ; ( char 'S'
                   , [ received <--. 0 ]
                     @ reply
-                        ~bytes:34
+                        ~bytes:38
                         (concat_msb
                            [ zero 2
                            ; core.host_call
@@ -206,6 +221,7 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
                            ; core.globals
                            ; core.sp
                            ; core.heap
+                           ; core.host_reserved
                            ]) )
                 ; ( char 'P'
                   , [ received <--. 0 ]

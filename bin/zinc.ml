@@ -110,12 +110,19 @@ let run byte globals =
             ~image
             ~memory
             ~output
+            ~globals:s.globals
             ~pc:s.pc
             ~accu:s.accu
             ~sp:s.sp
             ~heap:s.heap
+            ~reserved:s.host_reserved
+            ()
         in
-        link.send (Protocol.host_continue ~result ~heap);
+        link.send
+          (match result with
+           | Return result -> Protocol.host_continue ~result ~heap
+           | Raise exn -> Protocol.host_raise ~exn ~heap
+           | Retry words -> Protocol.host_retry ~words);
         wait ())
       else if s.running
       then wait ()
