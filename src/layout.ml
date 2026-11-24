@@ -74,6 +74,7 @@ let custom_tag = 255
 let custom_int64 = val_int (Char.to_int 'j')
 let custom_int32 = val_int (Char.to_int 'i')
 let custom_nativeint = val_int (Char.to_int 'n')
+let custom_channel = val_int (Char.to_int 'c') (* field 1: the fd, as an int *)
 let infix_tag = 249
 
 (* Make_closinfo(arity, delta) for 32-bit, from runtime/caml/mlvalues.h. *)

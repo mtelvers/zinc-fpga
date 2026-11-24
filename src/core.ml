@@ -32,6 +32,13 @@
    stack. If the block still doesn't fit, the core stops with
    [out_of_memory].
 
+   A C primitive the hardware doesn't implement becomes a *host call*: the
+   core makes sure [host_reserve] words of heap are free (collecting if
+   necessary), then waits in [Host_call] with [host_call] set. The host reads
+   the arguments (accu, then the stack from sp) and anything they point to,
+   runs the primitive, may allocate up to [host_reserve] words at [heap], and
+   then pulses [host_continue] with the result and the new heap pointer.
+
    An opcode that isn't implemented stops the core with [unimplemented] set and
    [opcode] showing which one it was. *)
 
@@ -57,6 +64,9 @@ module I = struct
     ; load_data_addr : 'a [@bits Layout.data_bits]
     ; load_data_data : 'a [@bits 32]
     ; peek_addr : 'a [@bits Layout.data_bits] (* read data memory while stopped *)
+    ; host_continue : 'a (* finish a host call ... *)
+    ; host_result : 'a [@bits 32] (* ... with this result in accu *)
+    ; host_heap : 'a [@bits 32] (* ... and this heap pointer *)
     }
   [@@deriving hardcaml]
 end
@@ -70,6 +80,8 @@ module O = struct
     ; out_of_memory : 'a (* the heap is full even after a collection *)
     ; collections : 'a [@bits 32] (* garbage collections so far *)
     ; globals : 'a [@bits 32] (* the global data block: it moves when collected *)
+    ; host_call : 'a (* waiting for the host to run a C primitive *)
+    ; heap : 'a [@bits 32] (* allocation pointer (word address) *)
     ; at_instruction : 'a (* high for one cycle as each instruction starts *)
     ; pc : 'a [@bits 32]
     ; accu : 'a [@bits 32]
@@ -142,6 +154,7 @@ module State = struct
     | Scan_next_field
     | Gc_done
     | Fetch_after_gc
+    | Host_call
     | Halted
   [@@deriving compare, enumerate, sexp_of]
 end
@@ -186,6 +199,9 @@ let closinfo ~delta = of_int ~width:w (Layout.closinfo ~arity:0 ~delta)
 let closinfo_of delta = sll delta 1 |: one w
 let infix_tag = of_int ~width:w Layout.infix_tag
 let stack_top = of_int ~width:w Layout.stack_top
+
+(* Heap words a host call may allocate. *)
+let host_reserve = 256
 
 let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
   assert ((2 * semispace_words) + Layout.heap_start <= Layout.stack_top - Layout.stack_words);
@@ -258,6 +274,9 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
   let retrying = flag () in
   let out_of_memory = flag () in
   let collections = reg () in
+  (* A host call in progress: stack words to pop and instruction length. *)
+  let host_pop = reg () in
+  let host_length = reg () in
   (* Operands kept for [Execute2] and [Execute3]. *)
   let arg1 = reg () in
   let arg2 = reg () in
@@ -322,7 +341,9 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
          |]
        ()).(0)
   in
-  let running = ~:(sm.is Idle) &: ~:(sm.is Halted) in
+  (* Memory belongs to the host (loading, peeking, host calls) unless the core
+     is running. *)
+  let running = ~:(sm.is Idle) &: ~:(sm.is Halted) &: ~:(sm.is Host_call) in
   let data_q =
     (Ram.create
        ~name:"data"
@@ -429,6 +450,12 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
         body
     ]
   in
+  (* Hand a C call with [nargs] arguments (accu and the stack) to the host. *)
+  let host_call ~nargs ~length =
+    allocate
+      ~words:(of_int ~width:w host_reserve)
+      [ host_pop <-- nargs -:. 1; host_length <--. length; sm.set_next Host_call ]
+  in
   (* Start a block of [size] fields with tag [tag]: write its header now and
      the fields in [Block_fields]. Field 0 is the accumulator, the rest are
      popped from the stack. *)
@@ -509,6 +536,7 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
       ; CLOSURE
       ; CLOSUREREC
       ; GETGLOBALFIELD
+      ; C_CALLN
       ]
   in
   let execute =
@@ -685,9 +713,11 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
             @@ elif
                  (arg ==:. Primitive.id Bytes_of_string)
                  [ data_raddr <-- word_of accu.value -:. 1; sm.set_next Copy_string ]
-                 [ unimplemented <--. 1; sm.set_next Halted ]
+                 (host_call ~nargs:(of_int ~width:w 1) ~length:2)
           ] )
       ]
+    ; List.init 4 ~f:(fun n ->
+        nth C_CALL2 n, host_call ~nargs:(of_int ~width:w (n + 2)) ~length:2)
       (* Mutable fields, arrays and bytes *)
     ; List.init 4 ~f:(fun n ->
         ( nth SETFIELD0 n
@@ -851,6 +881,8 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
       , [ arg2 <-- arg; code_raddr <-- pc.value +:. 3; sm.set_next Execute3 ] )
     ; op GETGLOBALFIELD, get_global_field
     ; op PUSHGETGLOBALFIELD, get_global_field
+    ; (* C_CALLN nargs prim: the host reads accu and sp[0 .. nargs - 2]. *)
+      op C_CALLN, host_call ~nargs:arg1.value ~length:3
     ]
   in
   (* [Execute3]: CLOSUREREC. [arg1] is nfuncs, [arg2] nvars and [arg] the
@@ -1292,6 +1324,16 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
             ; retrying <--. 1
             ; sm.set_next Fetch_after_gc
             ] )
+        ; ( Host_call
+          , [ when_
+                i.host_continue
+                [ accu <-- i.host_result
+                ; heap <-- i.host_heap
+                ; sp <-- sp.value +: host_pop.value
+                ; pc <-- pc.value +: host_length.value
+                ; sm.set_next Fetch
+                ]
+            ] )
         ; Halted, [ when_ i.start start ]
         ]
     ];
@@ -1302,6 +1344,8 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
   ; out_of_memory = out_of_memory.value
   ; collections = collections.value
   ; globals = globals.value
+  ; host_call = sm.is Host_call
+  ; heap = heap.value
   ; at_instruction = sm.is Fetch
   ; pc = pc.value
   ; accu = accu.value

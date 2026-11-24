@@ -8,14 +8,16 @@
    'C'  write code word [data] at [address]
    'D'  write data word [data] at [address]
    'R'  set register [address] to [data]: 0 sp, 1 heap, 2 env, 3 globals
-        (the core's initial state), 4 the 7-segment display
+        (the core's initial state), 4 the 7-segment display, 5 the heap pointer
+        to resume a host call with
    'G'  start the core
+   'K'  finish a host call with result [data]
    'M'  read data word [address]                  -> 4 bytes
-   'S'  status                                      -> 26 bytes:
+   'S'  status                                      -> 34 bytes:
         flags (bit 0 running, 1 halted, 2 unimplemented, 3 uncaught exception,
-        4 out of memory), opcode, pc, accu, instructions executed, cycles,
-        garbage collections, and the globals pointer (which the collector
-        moves)
+        4 out of memory, 5 waiting for a host call), opcode, pc, accu,
+        instructions executed, cycles, garbage collections, the globals
+        pointer (which the collector moves), sp and the heap pointer
    'P'  ping                                        -> "ZINC"
 
    Replies are big-endian too. Memory can only be written or read while the
@@ -68,7 +70,7 @@ module State = struct
   [@@deriving compare, enumerate, sexp_of]
 end
 
-let response_bytes = 26
+let response_bytes = 34
 
 let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
   let open Always in
@@ -93,10 +95,12 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
   let init_globals = reg 32 in
   let display = reg 32 in
   let display_set = reg 1 in
+  let host_heap = reg 32 in
   let peek_addr = reg Layout.data_bits in
   let response = reg (8 * response_bytes) in
-  let to_send = reg 5 in
+  let to_send = reg 6 in
   let start = Variable.wire ~default:gnd in
+  let host_continue = Variable.wire ~default:gnd in
   let code_we = Variable.wire ~default:gnd in
   let data_we = Variable.wire ~default:gnd in
   let send = Variable.wire ~default:gnd in
@@ -119,6 +123,9 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
       ; load_data_addr = sel_bottom address Layout.data_bits
       ; load_data_data = data
       ; peek_addr = peek_addr.value
+      ; host_continue = host_continue.value
+      ; host_result = data
+      ; host_heap = host_heap.value
       }
   in
   let tx = Uart.Tx.create ~clocks_per_bit spec ~send:send.value ~data:(sel_top response.value 8) in
@@ -167,10 +174,12 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
                         ; of_int ~width:3 2, [ init_env <-- data ]
                         ; of_int ~width:3 3, [ init_globals <-- data ]
                         ; of_int ~width:3 4, [ display <-- data; display_set <--. 1 ]
+                        ; of_int ~width:3 5, [ host_heap <-- data ]
                         ]
                     ]
                     @ done_ )
                 ; char 'G', [ start <-- vdd; display_set <--. 0 ] @ done_
+                ; char 'K', [ host_continue <-- vdd ] @ done_
                 ; ( char 'M'
                   , [ peek_addr <-- sel_bottom address Layout.data_bits
                     ; received <--. 0
@@ -179,9 +188,10 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
                 ; ( char 'S'
                   , [ received <--. 0 ]
                     @ reply
-                        ~bytes:26
+                        ~bytes:34
                         (concat_msb
-                           [ zero 3
+                           [ zero 2
+                           ; core.host_call
                            ; core.out_of_memory
                            ; core.uncaught
                            ; core.unimplemented
@@ -194,6 +204,8 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
                            ; cycles.value
                            ; core.collections
                            ; core.globals
+                           ; core.sp
+                           ; core.heap
                            ]) )
                 ; ( char 'P'
                   , [ received <--. 0 ]
@@ -202,7 +214,7 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
             ; (* Unknown command: drop it. *)
               when_
                 (List.fold
-                   [ 'C'; 'D'; 'R'; 'G'; 'M'; 'S'; 'P' ]
+                   [ 'C'; 'D'; 'R'; 'G'; 'K'; 'M'; 'S'; 'P' ]
                    ~init:vdd
                    ~f:(fun acc c -> acc &: (command <>: char c)))
                 done_

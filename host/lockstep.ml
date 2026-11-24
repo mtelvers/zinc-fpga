@@ -27,6 +27,10 @@ type outcome =
       }
   | Uncaught_exception of { steps : int } (* and matched the trace up to here *)
   | Out_of_memory of { steps : int }
+  | Unsupported_host_call of
+      { step : int
+      ; primitive : string
+      }
   | Ran_off_end_of_trace of { steps : int }
   | Out_of_cycles of { steps : int }
 [@@deriving sexp_of]
@@ -37,6 +41,7 @@ type t =
   ; cycles : int
   ; collections : int
   ; accu : int (* the accumulator when the core stopped *)
+  ; output : string (* what the program wrote to stdout and stderr *)
   ; read_word : int -> int
   ; globals : int
   }
@@ -64,6 +69,34 @@ let run ?(max_cycles = 1_000_000) ?semispace_words ~byte ~trace () =
   Cyclesim.cycle sim;
   i.start := Bits.gnd;
   let get s = Bits.to_int !s in
+  let output = Buffer.create 64 in
+  let host_output =
+    { Host_calls.write = (fun ~fd:_ s -> Buffer.add_string output s); flush = (fun ~fd:_ -> ()) }
+  in
+  let memory =
+    { Host_calls.read_word
+    ; write_word =
+        (fun address v -> Cyclesim.Memory.of_bits data_mem ~address (to_bits v))
+    }
+  in
+  (* Run the C primitive the core is waiting on, then let it continue. *)
+  let host_call () =
+    let result, heap =
+      Host_calls.handle
+        ~image
+        ~memory
+        ~output:host_output
+        ~pc:(get o.pc)
+        ~accu:(get o.accu)
+        ~sp:(get o.sp)
+        ~heap:(get o.heap)
+    in
+    i.host_result := to_bits result;
+    i.host_heap := to_bits heap;
+    i.host_continue := Bits.vdd;
+    Cyclesim.cycle sim;
+    i.host_continue := Bits.gnd
+  in
   (* Describe a core value the way ocamlrund does. *)
   let describe v : Trace.Value.t =
     if Layout.is_int v
@@ -82,6 +115,14 @@ let run ?(max_cycles = 1_000_000) ?semispace_words ~byte ~trace () =
         then Closure { size; code = Layout.pc_of_code_pointer (read_word word) }
         else if tag = Layout.custom_tag
         then Custom
+        else if tag = Layout.double_tag
+        then (
+          let bits =
+            let lo = Int64.of_int (read_word word)
+            and hi = Int64.of_int (read_word (word + 1)) in
+            Int64.(lo lor shift_left hi 32)
+          in
+          Float (Printf.sprintf "%g" (Int64.float_of_bits bits)))
         else if tag = Layout.string_tag
         then (
           let s = Heap.string_of_block ~read_word word in
@@ -139,7 +180,13 @@ let run ?(max_cycles = 1_000_000) ?semispace_words ~byte ~trace () =
     List.find_map checks ~f:(fun f -> f ())
   in
   let rec loop ~cycles ~steps =
-    if get o.unimplemented = 1
+    if get o.host_call = 1
+    then (
+      match host_call () with
+      | () -> loop ~cycles:(cycles + 1) ~steps
+      | exception Host_calls.Unsupported primitive ->
+        cycles, Unsupported_host_call { step = steps; primitive })
+    else if get o.unimplemented = 1
     then (
       let opcode =
         Option.value_map (Opcode.of_int (get o.opcode)) ~default:"?" ~f:Opcode.to_string
@@ -210,6 +257,7 @@ let run ?(max_cycles = 1_000_000) ?semispace_words ~byte ~trace () =
   ; cycles
   ; collections = get o.collections
   ; accu = get o.accu
+  ; output = Buffer.contents output
   ; read_word
   ; globals = get o.globals
   }

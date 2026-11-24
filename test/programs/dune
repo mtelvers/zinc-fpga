@@ -324,3 +324,22 @@
  (deps gcstress.ml)
  (action
   (run %{bin:ocamlc} -nopervasives -nostdlib -I %{ocaml_where} %{deps} -o %{targets})))
+
+; Programs from here on use the real standard library.
+
+(rule
+ (targets hello.byte)
+ (deps hello.ml)
+ (action
+  (run %{bin:ocamlc} %{deps} -o %{targets})))
+
+(rule
+ (targets hello.trace)
+ (deps hello.byte)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   t=2,v=0
+   (with-stdout-to
+    %{targets}
+    (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))

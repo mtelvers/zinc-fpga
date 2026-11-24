@@ -17,6 +17,7 @@ type register =
   | Env
   | Globals
   | Display
+  | Host_heap
 
 let register_index = function
   | Sp -> 0
@@ -24,6 +25,7 @@ let register_index = function
   | Env -> 2
   | Globals -> 3
   | Display -> 4
+  | Host_heap -> 5
 ;;
 
 let be32 v =
@@ -46,6 +48,11 @@ let write_data ~address word = packet 'D' ~address ~data:word
 let set register v = packet 'R' ~address:(register_index register) ~data:v
 let go = packet 'G' ~address:0 ~data:0
 
+(* Finish a host call: set the heap pointer, then resume with [result]. *)
+let host_continue ~result ~heap =
+  set Host_heap heap ^ packet 'K' ~address:0 ~data:result
+;;
+
 let ping link =
   link.send (packet 'P' ~address:0 ~data:0);
   String.equal (link.receive 4) "ZINC"
@@ -62,6 +69,7 @@ type status =
   ; unimplemented : bool
   ; uncaught : bool
   ; out_of_memory : bool
+  ; host_call : bool
   ; opcode : int
   ; pc : int
   ; accu : int
@@ -69,18 +77,21 @@ type status =
   ; cycles : int
   ; collections : int
   ; globals : int (* the global data block, wherever the collector put it *)
+  ; sp : int
+  ; heap : int
   }
 [@@deriving sexp_of]
 
 let status link =
   link.send (packet 'S' ~address:0 ~data:0);
-  let r = link.receive 26 in
+  let r = link.receive 34 in
   let flags = Char.to_int r.[0] in
   { running = flags land 1 <> 0
   ; halted = flags land 2 <> 0
   ; unimplemented = flags land 4 <> 0
   ; uncaught = flags land 8 <> 0
   ; out_of_memory = flags land 16 <> 0
+  ; host_call = flags land 32 <> 0
   ; opcode = Char.to_int r.[1]
   ; pc = get_be32 r 2
   ; accu = get_be32 r 6
@@ -88,6 +99,8 @@ let status link =
   ; cycles = get_be32 r 14
   ; collections = get_be32 r 18
   ; globals = get_be32 r 22
+  ; sp = get_be32 r 26
+  ; heap = get_be32 r 30
   }
 ;;
 

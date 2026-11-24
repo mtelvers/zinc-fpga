@@ -170,3 +170,12 @@ let%expect_test "gc: out of memory when live data doesn't fit a semispace" =
     ((semispace_words 400) (Out_of_memory (steps 1352)) (t.collections 1))
     |}]
 ;;
+
+let%expect_test "hello: the standard library, with I/O done by host calls" =
+  let t = run "hello" in
+  Stdio.printf "output: %S\n" t.output;
+  [%expect {|
+    ((Matched (steps 428)) (t.cycles 2374))
+    output: "Hello, ZINC!\n"
+    |}]
+;;

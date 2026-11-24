@@ -86,25 +86,62 @@ let run byte globals =
     let t0 = Unix.gettimeofday () in
     Protocol.load link image;
     let words = Array.length image.code + List.length image.data in
-    let s = Protocol.run link in
+    (* Program output goes straight to our stdout and stderr. *)
+    let output =
+      { Host_calls.write =
+          (fun ~fd s -> Stdio.Out_channel.output_string (if fd = 2 then Stdio.stderr else Stdio.stdout) s)
+      ; flush = (fun ~fd -> Stdio.Out_channel.flush (if fd = 2 then Stdio.stderr else Stdio.stdout))
+      }
+    in
+    let memory =
+      { Host_calls.read_word = Protocol.peek link
+      ; write_word = (fun address w -> link.send (Protocol.write_data ~address w))
+      }
+    in
+    let host_calls = ref 0 in
+    link.send Protocol.go;
+    let rec wait () =
+      let s = Protocol.status link in
+      if s.host_call
+      then (
+        Int.incr host_calls;
+        let result, heap =
+          Host_calls.handle
+            ~image
+            ~memory
+            ~output
+            ~pc:s.pc
+            ~accu:s.accu
+            ~sp:s.sp
+            ~heap:s.heap
+        in
+        link.send (Protocol.host_continue ~result ~heap);
+        wait ())
+      else if s.running
+      then wait ()
+      else s
+    in
+    let s = wait () in
+    Stdio.Out_channel.flush Stdio.stdout;
     let t1 = Unix.gettimeofday () in
-    Stdio.printf
-      "loaded %d words and ran in %.2fs\n"
+    Stdio.eprintf
+      "[zinc] loaded %d words and ran in %.2fs with %d host calls\n"
       words
-      (t1 -. t0);
+      (t1 -. t0)
+      !host_calls;
     if s.out_of_memory
-    then Stdio.printf "stopped at pc %d: out of memory\n" s.pc
+    then Stdio.eprintf "[zinc] stopped at pc %d: out of memory\n" s.pc
     else if s.uncaught
-    then Stdio.printf "stopped at pc %d: uncaught exception\n" s.pc
+    then Stdio.eprintf "[zinc] stopped at pc %d: uncaught exception\n" s.pc
     else if s.unimplemented
     then
-      Stdio.printf
-        "stopped at pc %d: opcode %s isn't implemented\n"
+      Stdio.eprintf
+        "[zinc] stopped at pc %d: opcode %s isn't implemented\n"
         s.pc
         (Option.value_map (Opcode.of_int s.opcode) ~default:"?" ~f:Opcode.to_string)
     else
-      Stdio.printf
-        "halted after %d instructions in %d cycles, %d garbage collections\n"
+      Stdio.eprintf
+        "[zinc] halted after %d instructions in %d cycles, %d garbage collections\n"
         s.steps
         s.cycles
         s.collections;
@@ -127,7 +164,7 @@ let ping () =
 let usage () =
   Stdio.eprintf
     "usage:\n\
-    \  zinc run PROG.byte [-g N]...   load, run, and print global slot N (default 12)\n\
+    \  zinc run PROG.byte [-g N]...   load and run; print global slot N afterwards\n\
     \  zinc ping                      check that the board answers\n";
   Stdlib.exit 2
 ;;
@@ -142,6 +179,6 @@ let () =
       | _ -> usage ()
     in
     let globals = globals rest in
-    run byte (if List.is_empty globals then [ 12 ] else globals)
+    run byte globals
   | _ -> usage ()
 ;;
