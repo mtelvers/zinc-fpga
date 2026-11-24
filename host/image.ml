@@ -151,6 +151,13 @@ let create (exe : Bytecode_exe.t) =
     v
   in
   let globals = copy (Bytecode_exe.data exe) in
+  if Array.length (Bytecode_exe.code exe) > Layout.code_words
+  then
+    failwith
+      (Printf.sprintf
+         "image: %d words of code don't fit in code memory (%d words)"
+         (Array.length (Bytecode_exe.code exe))
+         Layout.code_words);
   let code, primitive_at =
     renumber_primitives
       (Bytecode_exe.code exe)
