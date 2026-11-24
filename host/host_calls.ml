@@ -308,9 +308,9 @@ module Hash = struct
           visit (v - offset))
         else if t = 250 (* Forward *)
         then visit (field c v 0)
-        else if t = 248 (* Object *)
+        else if t = 248 (* Object: Oid_val is Long_val(Field(v, 1)) *)
         then (
-          h := mix !h (u32 (field c v 1));
+          h := mix !h (u32 (int (field c v 1)));
           Int.decr num)
         else if t = Layout.custom_tag
         then (

@@ -411,3 +411,20 @@
    (with-stdout-to
     %{targets}
     (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))
+
+(rule
+ (targets hash_test.byte)
+ (deps hash_test.ml)
+ (action
+  (run %{bin:ocamlc} %{deps} -o %{targets})))
+
+(rule
+ (targets hash_test.trace)
+ (deps hash_test.byte)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   t=2,v=0
+   (with-stdout-to
+    %{targets}
+    (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))

@@ -20,6 +20,7 @@ type t =
   | Int_compare
   | String_length
   | Bytes_length
+  | Hash
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
@@ -35,6 +36,7 @@ let name = function
   | Int_compare -> "caml_int_compare"
   | String_length -> "caml_ml_string_length"
   | Bytes_length -> "caml_ml_bytes_length"
+  | Hash -> "caml_hash"
 ;;
 
 let id t = Option.value_exn (List.findi all ~f:(fun _ p -> equal p t)) |> fst

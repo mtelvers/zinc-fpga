@@ -164,8 +164,61 @@ module State = struct
     | Prim_array_get
     | Prim_array_set
     | Prim_array_set_value
+    | Floatblock_element
+    | Floatblock_lo
+    | Floatblock_hi
+    | Floatblock_next
+    | Getfloat_read
+    | Getfloat_lo
+    | Getfloat_hi
+    | Setfloat_read
+    | Setfloat_lo
+    | Setfloat_hi
+    | Hash_seed
+    | Hash_obj
+    | Hash_loop
+    | Hash_value
+    | Hash_dispatch
+    | Hash_header
+    | Hash_forward
+    | Hash_object
+    | Hash_custom
+    | Hash_custom_lo
+    | Hash_custom_hi
+    | Hash_closinfo
+    | Hash_closure_field
+    | Hash_closure_read
+    | Hash_enqueue
+    | Hash_enqueue_write
+    | Hash_string_last
+    | Hash_string_word
+    | Hash_string_read
+    | Hash_string_tail
+    | Hash_string_length
+    | Hash_double_lo
+    | Hash_double_hi
+    | Hash_double_array
+    | Mix1
+    | Mix2
+    | Mix3
+    | Hash_final1
+    | Hash_final2
+    | Hash_final3
     | Halted
   [@@deriving compare, enumerate, sexp_of]
+end
+
+(* Where caml_hash's mix subroutine returns to. *)
+module Mix_return = struct
+  let loop = 0
+  let redispatch = 1
+  let closinfo = 2
+  let closure_field = 3
+  let enqueue = 4
+  let string_word = 5
+  let string_length = 6
+  let double_hi = 7
+  let double_done = 8
 end
 
 (* Where a micro-sequence goes when it has finished. *)
@@ -289,6 +342,35 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
   let host_need = reg () in
   (* Hardware primitives: an array index, or a string's size in words. *)
   let prim_index = reg () in
+  (* caml_hash (runtime/hash.c): the rolling hash, values still to count,
+     queue limit and positions (the queue is scratch space at [heap]), the
+     value being hashed with its size, loop index and end, string length, a
+     temporary, a double's address, and the mix subroutine's input, product
+     and return point. *)
+  let h_hash = reg () in
+  let h_num = reg () in
+  let h_sz = reg () in
+  let h_rd = reg () in
+  let h_wr = reg () in
+  let h_v = reg () in
+  let h_size = reg () in
+  let h_idx = reg () in
+  let h_end = reg () in
+  let h_len = reg () in
+  let h_tmp = reg () in
+  let h_daddr = reg () in
+  let h_int64 = flag () in
+  let h_darr = flag () in
+  let mix_d = reg () in
+  let mix_p = reg () in
+  let mix_ret = Variable.reg spec ~width:4 in
+  (* Flat float blocks: the block, the element being copied and the count,
+     and the boxed float it comes from (or, for GETFLOATFIELD and
+     SETFLOATFIELD, the flat field's address). *)
+  let fb_blk = reg () in
+  let fb_i = reg () in
+  let fb_n = reg () in
+  let fb_src = reg () in
   (* Operands kept for [Execute2] and [Execute3]. *)
   let arg1 = reg () in
   let arg2 = reg () in
@@ -462,6 +544,9 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
         body
     ]
   in
+  (* Start MIX(h, d), returning to [ret] afterwards. *)
+  let mix d ret = [ mix_d <-- d; mix_ret <--. ret; sm.set_next Mix1 ] in
+  let rotl x n = sll x n |: srl x (w - n) in
   let is_primitive id prims =
     List.fold prims ~init:gnd ~f:(fun acc p -> acc |: (id ==:. Primitive.id p))
   in
@@ -762,8 +847,26 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
               (host_call ~nargs:(of_int ~width:w 3) ~length:2)
           ] )
       ]
-    ; List.init 2 ~f:(fun n ->
-        nth C_CALL4 n, host_call ~nargs:(of_int ~width:w (n + 4)) ~length:2)
+    ; [ ( op C_CALL4
+        , [ if_
+              (arg ==:. Primitive.id Hash)
+              (allocate
+                 ~words:(of_int ~width:w 256)
+                 (* caml_hash(count, limit, seed, obj): accu, sp[0], sp[1], sp[2]. *)
+                 (let limit = long_val stk in
+                  [ h_num <-- long_val accu.value
+                  ; h_sz
+                    <-- mux2
+                          ((limit <+ zero w) |: (limit >+ of_int ~width:w 256))
+                          (of_int ~width:w 256)
+                          limit
+                  ; data_raddr <-- sp.value +:. 1
+                  ; sm.set_next Hash_seed
+                  ]))
+              (host_call ~nargs:(of_int ~width:w 4) ~length:2)
+          ] )
+      ; op C_CALL5, host_call ~nargs:(of_int ~width:w 5) ~length:2
+      ]
       (* Mutable fields, arrays and bytes *)
     ; List.init 4 ~f:(fun n ->
         ( nth SETFIELD0 n
@@ -867,6 +970,40 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
         ; pc <-- pc.value +:. 2
         ; sm.set_next Offsetref
         ]
+      ; ( op MAKEFLOATBLOCK
+          (* A flat float array: element 0 from accu, the rest from the stack,
+             each a boxed double. *)
+        , allocate
+            ~words:(sll arg 1 +:. 1)
+            (write heap.value (header ~size:(sll arg 1) ~tag:(of_int ~width:w 254))
+             @ [ fb_blk <-- heap.value
+               ; fb_i <--. 0
+               ; fb_n <-- arg
+               ; fb_src <-- accu.value
+               ; heap <-- heap.value +: sll arg 1 +:. 1
+               ; pc <-- pc.value +:. 2
+               ; sm.set_next Floatblock_element
+               ]) )
+      ; ( op GETFLOATFIELD
+          (* Box the double at flat field n. *)
+        , allocate
+            ~words:(of_int ~width:w 3)
+            (write heap.value (header ~size:(of_int ~width:w 2) ~tag:(of_int ~width:w Layout.double_tag))
+             @ [ fb_src <-- word_of accu.value +: sll arg 1
+               ; fb_blk <-- heap.value
+               ; heap <-- heap.value +:. 3
+               ; pc <-- pc.value +:. 2
+               ; sm.set_next Getfloat_read
+               ]) )
+      ; ( op SETFLOATFIELD
+          (* Store the boxed double on the stack into flat field n. *)
+        , [ fb_blk <-- word_of accu.value +: sll arg 1
+          ; fb_src <-- stk
+          ; accu <-- val_unit
+          ; sp <-- sp.value +:. 1
+          ; pc <-- pc.value +:. 2
+          ; sm.set_next Setfloat_read
+          ] )
       ; op STOP, [ sm.set_next Halted ]
         (* No signals or other domains to service. *)
       ; op CHECK_SIGNALS, next 1
@@ -1448,7 +1585,284 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
               ; pc <-- pc.value +:. 2
               ; sm.set_next Fetch
               ] )
+        ; (* ---- Flat float blocks ---- *)
+          ( Floatblock_element
+          , [ if_
+                (fb_i.value ==: fb_n.value)
+                [ accu <-- pointer (fb_blk.value +:. 1)
+                ; sp <-- sp.value +: fb_n.value -:. 1
+                ; sm.set_next Fetch
+                ]
+                [ data_raddr <-- word_of fb_src.value; sm.set_next Floatblock_lo ]
+            ] )
+        ; ( Floatblock_lo
+          , write (fb_blk.value +:. 1 +: sll fb_i.value 1) data_q
+            @ [ data_raddr <-- word_of fb_src.value +:. 1; sm.set_next Floatblock_hi ] )
+        ; ( Floatblock_hi
+          , write (fb_blk.value +:. 2 +: sll fb_i.value 1) data_q
+            @ [ fb_i <-- fb_i.value +:. 1
+              ; if_
+                  (fb_i.value +:. 1 <: fb_n.value)
+                  (* Element i + 1 is the boxed double at sp[i]. *)
+                  [ data_raddr <-- sp.value +: fb_i.value; sm.set_next Floatblock_next ]
+                  [ sm.set_next Floatblock_element ]
+              ] )
+        ; Floatblock_next, [ fb_src <-- data_q; sm.set_next Floatblock_element ]
+        ; (* GETFLOATFIELD: [fb_src] is the flat field, [fb_blk] the new box. *)
+          Getfloat_read, [ data_raddr <-- fb_src.value; sm.set_next Getfloat_lo ]
+        ; ( Getfloat_lo
+          , write (fb_blk.value +:. 1) data_q
+            @ [ data_raddr <-- fb_src.value +:. 1; sm.set_next Getfloat_hi ] )
+        ; ( Getfloat_hi
+          , write (fb_blk.value +:. 2) data_q
+            @ [ accu <-- pointer (fb_blk.value +:. 1); sm.set_next Fetch ] )
+        ; (* SETFLOATFIELD: [fb_src] is the boxed double, [fb_blk] the field. *)
+          Setfloat_read, [ data_raddr <-- word_of fb_src.value; sm.set_next Setfloat_lo ]
+        ; ( Setfloat_lo
+          , write fb_blk.value data_q
+            @ [ data_raddr <-- word_of fb_src.value +:. 1; sm.set_next Setfloat_hi ] )
+        ; Setfloat_hi, write (fb_blk.value +:. 1) data_q @ [ sm.set_next Fetch ]
+        ; (* ---- caml_hash, after runtime/hash.c ---- *)
+          ( Hash_seed
+          , [ h_hash <-- long_val data_q; data_raddr <-- sp.value +:. 2; sm.set_next Hash_obj ] )
+        ; ( Hash_obj
+          , (* queue[0] = obj; the queue lives at [heap]. *)
+            write heap.value data_q @ [ h_rd <--. 0; h_wr <--. 1; sm.set_next Hash_loop ] )
+        ; ( Hash_loop
+          , [ if_
+                ((h_rd.value <: h_wr.value) &: (h_num.value >+ zero w))
+                [ data_raddr <-- heap.value +: h_rd.value
+                ; h_rd <-- h_rd.value +:. 1
+                ; sm.set_next Hash_value
+                ]
+                [ sm.set_next Hash_final1 ]
+            ] )
+        ; Hash_value, [ h_v <-- data_q; h_darr <--. 0; sm.set_next Hash_dispatch ]
+        ; ( Hash_dispatch
+          , [ if_
+                (lsb h_v.value |: msb h_v.value)
+                (* An integer (or a code pointer): mix the raw word. *)
+                (mix h_v.value Mix_return.loop @ [ h_num <-- h_num.value -:. 1 ])
+                [ data_raddr <-- word_of h_v.value -:. 1; sm.set_next Hash_header ]
+            ] )
+        ; ( Hash_header
+          , let tag = sel_bottom data_q 8 in
+            let size = uresize (srl data_q 10) w in
+            let clean = data_q &: of_int ~width:w (lnot 0x300 land Layout.mask32) in
+            let is t = tag ==:. t in
+            [ h_size <-- size
+            ; if_
+                (is Layout.string_tag)
+                [ data_raddr <-- word_of h_v.value +: size -:. 1
+                ; sm.set_next Hash_string_last
+                ]
+              @@ elif
+                   (is Layout.double_tag)
+                   [ h_daddr <-- word_of h_v.value
+                   ; data_raddr <-- word_of h_v.value
+                   ; h_num <-- h_num.value -:. 1
+                   ; sm.set_next Hash_double_lo
+                   ]
+              @@ elif
+                   (is 254)
+                   [ h_idx <--. 0
+                   ; h_end <-- srl size 1
+                   ; h_darr <--. 1
+                   ; sm.set_next Hash_double_array
+                   ]
+              @@ elif
+                   (is Layout.infix_tag)
+                   (* Mix the offset, then hash the enclosing closure. *)
+                   (mix (sll size 2) Mix_return.redispatch
+                    @ [ h_v <-- h_v.value -: sll size 2 ])
+              @@ elif
+                   (is 250)
+                   [ data_raddr <-- word_of h_v.value; sm.set_next Hash_forward ]
+              @@ elif
+                   (is 248)
+                   [ data_raddr <-- word_of h_v.value +:. 1; sm.set_next Hash_object ]
+              @@ elif
+                   (is Layout.custom_tag)
+                   [ data_raddr <-- word_of h_v.value; sm.set_next Hash_custom ]
+              @@ elif (is Layout.closure_tag) (mix clean Mix_return.closinfo)
+              @@ elif
+                   (is 251 |: is 245)
+                   (* Abstract blocks and continuations: nothing. *)
+                   [ sm.set_next Hash_loop ]
+                   (* Others: the header, then the fields into the queue. *)
+                   (mix clean Mix_return.enqueue @ [ h_idx <--. 0 ])
+            ] )
+        ; Hash_forward, [ h_v <-- data_q; sm.set_next Hash_dispatch ]
+        ; ( Hash_object
+          , (* Oid_val: Long_val(Field(v, 1)) *)
+            mix (long_val data_q) Mix_return.loop @ [ h_num <-- h_num.value -:. 1 ] )
+        ; ( Hash_custom
+          , let id v = data_q ==:. v in
+            [ h_int64 <-- id Layout.custom_int64
+            ; if_
+                (id Layout.custom_int64 |: id Layout.custom_int32 |: id Layout.custom_nativeint)
+                [ data_raddr <-- word_of h_v.value +:. 1; sm.set_next Hash_custom_lo ]
+                [ sm.set_next Hash_loop ]
+            ] )
+        ; ( Hash_custom_lo
+          , [ if_
+                h_int64.value
+                [ h_tmp <-- data_q
+                ; data_raddr <-- word_of h_v.value +:. 2
+                ; sm.set_next Hash_custom_hi
+                ]
+                (mix data_q Mix_return.loop @ [ h_num <-- h_num.value -:. 1 ])
+            ] )
+        ; ( Hash_custom_hi
+          , (* int64_hash: hi ^ lo *)
+            mix (h_tmp.value ^: data_q) Mix_return.loop @ [ h_num <-- h_num.value -:. 1 ] )
+        ; ( Hash_closinfo
+          , (* Start_env_closinfo, then mix fields 0 .. startenv - 1. *)
+            [ h_end <-- srl (data_q &: of_int ~width:w 0xFF_FFFF) 1
+            ; h_idx <--. 0
+            ; sm.set_next Hash_closure_field
+            ] )
+        ; ( Hash_closure_field
+          , [ if_
+                (h_idx.value <: h_end.value)
+                [ data_raddr <-- word_of h_v.value +: h_idx.value
+                ; sm.set_next Hash_closure_read
+                ]
+                [ sm.set_next Hash_enqueue ]
+            ] )
+        ; ( Hash_closure_read
+          , mix data_q Mix_return.closure_field
+            @ [ h_num <-- h_num.value -:. 1; h_idx <-- h_idx.value +:. 1 ] )
+        ; ( Hash_enqueue
+          , [ if_
+                ((h_idx.value <: h_size.value) &: (h_wr.value <: h_sz.value))
+                [ data_raddr <-- word_of h_v.value +: h_idx.value
+                ; sm.set_next Hash_enqueue_write
+                ]
+                [ sm.set_next Hash_loop ]
+            ] )
+        ; ( Hash_enqueue_write
+          , write (heap.value +: h_wr.value) data_q
+            @ [ h_wr <-- h_wr.value +:. 1
+              ; h_idx <-- h_idx.value +:. 1
+              ; sm.set_next Hash_enqueue
+              ] )
+        ; ( Hash_string_last
+          , [ h_len <-- sll h_size.value 2 -:. 1 -: uresize (sel_top data_q 8) w
+            ; h_idx <--. 0
+            ; sm.set_next Hash_string_word
+            ] )
+        ; ( Hash_string_word
+          , [ if_
+                (sll h_idx.value 2 +:. 4 <=: h_len.value)
+                [ data_raddr <-- word_of h_v.value +: h_idx.value
+                ; sm.set_next Hash_string_read
+                ]
+              @@ elif
+                   (sel_bottom h_len.value 2 <>:. 0)
+                   [ data_raddr <-- word_of h_v.value +: h_idx.value
+                   ; sm.set_next Hash_string_tail
+                   ]
+                   [ sm.set_next Hash_string_length ]
+            ] )
+        ; ( Hash_string_read
+          , mix data_q Mix_return.string_word @ [ h_idx <-- h_idx.value +:. 1 ] )
+        ; ( Hash_string_tail
+          , (* The last 1-3 bytes, little-endian. *)
+            let mask =
+              mux
+                (sel_bottom h_len.value 2)
+                (List.map [ 0; 0xFF; 0xFFFF; 0xFF_FFFF ] ~f:(of_int ~width:w))
+            in
+            mix (data_q &: mask) Mix_return.string_length )
+        ; ( Hash_string_length
+          , [ h_hash <-- h_hash.value ^: h_len.value
+            ; h_num <-- h_num.value -:. 1
+            ; sm.set_next Hash_loop
+            ] )
+        ; ( Hash_double_lo
+          , [ h_tmp <-- data_q; data_raddr <-- h_daddr.value +:. 1; sm.set_next Hash_double_hi ]
+          )
+        ; ( Hash_double_hi
+          , (* caml_hash_mix_double: all NaNs alike, -0 as +0; low word first. *)
+            let hi = data_q
+            and lo = h_tmp.value in
+            let nan =
+              (hi &: of_int ~width:w 0x7FF0_0000 ==:. 0x7FF0_0000)
+              &: (lo |: (hi &: of_int ~width:w 0xF_FFFF) <>:. 0)
+            in
+            let negative_zero = (hi ==:. 0x8000_0000) &: (lo ==:. 0) in
+            mix (mux2 nan (one w) lo) Mix_return.double_hi
+            @ [ h_tmp
+                <-- mux2 nan (of_int ~width:w 0x7FF0_0000) (mux2 negative_zero (zero w) hi)
+              ] )
+        ; ( Hash_double_array
+          , [ if_
+                ((h_idx.value <: h_end.value) &: (h_num.value >+ zero w))
+                [ h_daddr <-- word_of h_v.value +: sll h_idx.value 1
+                ; data_raddr <-- word_of h_v.value +: sll h_idx.value 1
+                ; sm.set_next Hash_double_lo
+                ]
+                [ sm.set_next Hash_loop ]
+            ] )
+        ; (* MIX(h, d), three cycles: two multiplications by constants. *)
+          ( Mix1
+          , [ mix_p <-- sel_bottom (mix_d.value *: of_int ~width:w 0xcc9e2d51) w
+            ; sm.set_next Mix2
+            ] )
+        ; ( Mix2
+          , [ mix_p <-- sel_bottom (rotl mix_p.value 15 *: of_int ~width:w 0x1b873593) w
+            ; sm.set_next Mix3
+            ] )
+        ; ( Mix3
+          , let t = rotl (h_hash.value ^: mix_p.value) 13 in
+            [ h_hash <-- t +: sll t 2 +: of_int ~width:w 0xe6546b64
+            ; switch
+                mix_ret.value
+                [ of_int ~width:4 Mix_return.loop, [ sm.set_next Hash_loop ]
+                ; of_int ~width:4 Mix_return.redispatch, [ sm.set_next Hash_dispatch ]
+                ; ( of_int ~width:4 Mix_return.closinfo
+                  , [ data_raddr <-- word_of h_v.value +:. 1; sm.set_next Hash_closinfo ] )
+                ; of_int ~width:4 Mix_return.closure_field, [ sm.set_next Hash_closure_field ]
+                ; of_int ~width:4 Mix_return.enqueue, [ sm.set_next Hash_enqueue ]
+                ; of_int ~width:4 Mix_return.string_word, [ sm.set_next Hash_string_word ]
+                ; of_int ~width:4 Mix_return.string_length, [ sm.set_next Hash_string_length ]
+                ; ( of_int ~width:4 Mix_return.double_hi
+                  , [ mix_d <-- h_tmp.value
+                    ; mix_ret <--. Mix_return.double_done
+                    ; sm.set_next Mix1
+                    ] )
+                ; ( of_int ~width:4 Mix_return.double_done
+                  , [ if_
+                        h_darr.value
+                        [ h_num <-- h_num.value -:. 1
+                        ; h_idx <-- h_idx.value +:. 1
+                        ; sm.set_next Hash_double_array
+                        ]
+                        [ sm.set_next Hash_loop ]
+                    ] )
+                ]
+            ] )
+        ; (* FINAL_MIX, and fold into a non-negative OCaml int. *)
+          ( Hash_final1
+          , let h = h_hash.value in
+            [ mix_p <-- sel_bottom ((h ^: srl h 16) *: of_int ~width:w 0x85ebca6b) w
+            ; sm.set_next Hash_final2
+            ] )
+        ; ( Hash_final2
+          , let t = mix_p.value ^: srl mix_p.value 13 in
+            [ mix_p <-- sel_bottom (t *: of_int ~width:w 0xc2b2ae35) w
+            ; sm.set_next Hash_final3
+            ] )
+        ; ( Hash_final3
+          , let h = mix_p.value ^: srl mix_p.value 16 in
+            [ accu <-- val_long (h &: of_int ~width:w 0x3FFF_FFFF)
+            ; sp <-- sp.value +:. 3
+            ; pc <-- pc.value +:. 2
+            ; sm.set_next Fetch
+            ] )
         ; Halted, [ when_ i.start start ]
+
         ]
     ];
   { O.running
