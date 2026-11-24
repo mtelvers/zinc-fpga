@@ -272,12 +272,12 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
 ;;
 
 (* The design as it goes on the FPGA: the logic above, clocked at 50 MHz from
-   the MMCM and held in reset until the MMCM has locked. At 50 MHz, 115200 baud
-   is 434 clocks per bit. *)
+   the MMCM and held in reset until the MMCM has locked. The UART runs at
+   2 Mbaud: exactly 25 clocks per bit at 50 MHz. *)
 let create_top (i : _ I.t) : _ O.t =
   let clocking = Clocking.mhz_50 i.clock in
   create
-    ~clocks_per_bit:434
+    ~clocks_per_bit:25
     ~timeout:5_000_000
     { i with clock = clocking.clock; cpu_resetn = i.cpu_resetn &: clocking.locked }
 ;;

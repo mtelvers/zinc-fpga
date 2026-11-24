@@ -6,7 +6,7 @@
    The board's UART is reached by running a command that copies stdin to the
    serial port and the serial port to stdout. By default that is socat on the
    Raspberry Pi the board is plugged into; set ZINC_SERIAL to override it, e.g.
-   ZINC_SERIAL='socat - /dev/ttyUSB1,b115200,raw,echo=0' for a local board. *)
+   ZINC_SERIAL='socat - /dev/ttyUSB1,b2000000,raw,echo=0' for a local board. *)
 
 open! Base
 open Zinc_fpga
@@ -14,12 +14,13 @@ open Zinc_host
 
 let default_serial =
   "ssh -p 50022 mtelvers@localhost socat - \
-   /dev/serial/by-id/usb-Digilent_Digilent_USB_Device_210292BD7B95-if01-port0,b115200,raw,echo=0"
+   /dev/serial/by-id/usb-Digilent_Digilent_USB_Device_210292BD7B95-if01-port0,b2000000,raw,echo=0"
 ;;
 
 (* A [Protocol.link] over a child process's stdin and stdout, with a timeout
    on every read so a silent board is an error rather than a hang. *)
-let serial_link ?(timeout = 5.0) command =
+let serial_link command =
+  let timeout = ref 5.0 in
   let to_child_r, to_child_w = Unix.pipe ~cloexec:true () in
   let from_child_r, from_child_w = Unix.pipe ~cloexec:true () in
   let pid =
@@ -40,8 +41,8 @@ let serial_link ?(timeout = 5.0) command =
     let rec loop pos =
       if pos < n
       then (
-        match Unix.select [ from_child_r ] [] [] timeout with
-        | [], _, _ -> failwith (Printf.sprintf "no reply from the board after %.0fs" timeout)
+        match Unix.select [ from_child_r ] [] [] !timeout with
+        | [], _, _ -> failwith (Printf.sprintf "no reply from the board after %.0fs" !timeout)
         | _ ->
           let got = Unix.read from_child_r b pos (n - pos) in
           if got = 0 then failwith "serial link closed";
@@ -55,13 +56,13 @@ let serial_link ?(timeout = 5.0) command =
     Unix.close from_child_r;
     ignore (Unix.waitpid [] pid : int * Unix.process_status)
   in
-  { Protocol.send; receive }, close
+  { Protocol.send; receive }, close, timeout
 ;;
 
 let with_board f =
   let command = Option.value (Sys.getenv "ZINC_SERIAL") ~default:default_serial in
-  let link, close = serial_link command in
-  Exn.protect ~f:(fun () -> f link) ~finally:close
+  let link, close, timeout = serial_link command in
+  Exn.protect ~f:(fun () -> f link timeout) ~finally:close
 ;;
 
 (* The first ping can be lost if the board was mid-packet; the board drops
@@ -81,11 +82,16 @@ let connect link =
 
 let run byte globals =
   let image = Image.create (Bytecode_exe.read byte) in
-  with_board (fun link ->
+  with_board (fun link timeout ->
     connect link;
     let t0 = Unix.gettimeofday () in
     Protocol.load link image;
+    (* Everything just sent has to cross the serial line before the board can
+       answer: allow for it (9 bytes per word, 10 bits per byte). *)
     let words = Array.length image.code + List.length image.data in
+    timeout := 5.0 +. (Float.of_int (words * 9 * 10) /. 2_000_000.);
+    if not (Protocol.ping link) then failwith "board didn't answer after loading";
+    timeout := 5.0;
     (* Program output goes straight to our stdout and stderr. *)
     let output =
       { Host_calls.write =
@@ -163,7 +169,7 @@ let run byte globals =
 ;;
 
 let ping () =
-  with_board (fun link ->
+  with_board (fun link _ ->
     connect link;
     Stdio.print_endline "ZINC")
 ;;
