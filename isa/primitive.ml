@@ -21,6 +21,20 @@ type t =
   | String_length
   | Bytes_length
   | Hash
+  | Compare
+  | Equal
+  | Notequal
+  | Lessthan
+  | Lessequal
+  | Greaterthan
+  | Greaterequal
+  | String_compare
+  | String_equal
+  | String_notequal
+  | String_lessthan
+  | String_lessequal
+  | String_greaterthan
+  | String_greaterequal
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
@@ -37,6 +51,20 @@ let name = function
   | String_length -> "caml_ml_string_length"
   | Bytes_length -> "caml_ml_bytes_length"
   | Hash -> "caml_hash"
+  | Compare -> "caml_compare"
+  | Equal -> "caml_equal"
+  | Notequal -> "caml_notequal"
+  | Lessthan -> "caml_lessthan"
+  | Lessequal -> "caml_lessequal"
+  | Greaterthan -> "caml_greaterthan"
+  | Greaterequal -> "caml_greaterequal"
+  | String_compare -> "caml_string_compare"
+  | String_equal -> "caml_string_equal"
+  | String_notequal -> "caml_string_notequal"
+  | String_lessthan -> "caml_string_lessthan"
+  | String_lessequal -> "caml_string_lessequal"
+  | String_greaterthan -> "caml_string_greaterthan"
+  | String_greaterequal -> "caml_string_greaterequal"
 ;;
 
 let id t = Option.value_exn (List.findi all ~f:(fun _ p -> equal p t)) |> fst

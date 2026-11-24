@@ -214,8 +214,8 @@ let%expect_test "hashtbl_test: Hashtbl and Buffer" =
   let t = run "hashtbl_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 27114)) (t.cycles 121590))
-    output: "752550100\n", host calls: 295
+    ((Matched (steps 27114)) (t.cycles 122616))
+    output: "752550100\n", host calls: 167
     |}]
 ;;
 
@@ -234,5 +234,14 @@ let%expect_test "hash_test: caml_hash in hardware" =
   [%expect {|
     ((Matched (steps 19143)) (t.cycles 267614))
     output: "129913994 883721435 911466517 600019664 208076259 0 721651713 856662637 767105082 65890154 335633756 640011927 723237272 256347020 256347020 819188451 841516429 841516429 602560251 94337138 1014741498 282433907 468619635 129913994 771557183 54494416 678737325 742229647 719568011 1043574520 1058613066 181395 1043574520 77309637 1176184 828515708 77309637 182325193 \n958285513 958285513 332890686 \n126479342 1014741498\n", host calls: 184
+    |}]
+;;
+
+let%expect_test "compare_test: caml_compare in hardware, with host fallbacks" =
+  let t = run "compare_test" in
+  Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
+  [%expect {|
+    ((Matched (steps 17238)) (t.cycles 83851))
+    output: "-1<0=-1<0=-1<1>-1<-1<1>0=-1<0=0>-1>1>1>1>-1<-1<-1<0=1>-1<1>0=1>-1<-1<0=-1<1>0=\nfalsefalsefalse falsefalsefalse falsefalsefalse falsefalsefalse falsefalsefalse truefalsetrue falsefalsetrue falsefalsetrue falsefalsefalse falsetruefalse truefalsetrue truefalsetrue falsefalsefalse falsetruefalse truefalsetrue truefalsetrue \n-1 true true 5\ncompare: functional value\n", host calls: 259
     |}]
 ;;

@@ -348,6 +348,9 @@ module Compare = struct
 
   exception Result of int
 
+  (* compare raises Invalid_argument with this message. *)
+  exception Invalid of string
+
   let compare c ~total v1 v2 =
     let stack = Stack.create () in
     let rec go v1 v2 =
@@ -394,7 +397,7 @@ module Compare = struct
           done;
           next ())
         else if t1 = Layout.closure_tag || t1 = Layout.infix_tag
-        then raise (Unsupported "caml_compare: functional value")
+        then raise (Invalid "compare: functional value")
         else if t1 = Layout.custom_tag
         then (
           let id1 = field c v1 0
@@ -449,7 +452,9 @@ let run ~(output : output) ~environment c name (args : int list) =
   let iarg n = int (arg n) in
   let return v = Return v in
   let compare_with ~total f =
-    return (bool (f (Compare.compare c ~total (arg 0) (arg 1))))
+    match Compare.compare c ~total (arg 0) (arg 1) with
+    | r -> return (f r)
+    | exception Compare.Invalid msg -> Raise (invalid_argument c msg)
   in
   match name with
   | "caml_register_named_value" -> return unit
@@ -604,15 +609,19 @@ let run ~(output : output) ~environment c name (args : int list) =
     c.memory.write_word Layout.dls_word (arg 0);
     return unit
   (* Comparison and hashing *)
-  | "caml_compare" ->
-    let r = Compare.compare c ~total:true (arg 0) (arg 1) in
-    return (val_int (if r < 0 then -1 else if r > 0 then 1 else 0))
-  | "caml_equal" -> compare_with ~total:false (fun r -> r = 0)
-  | "caml_notequal" -> compare_with ~total:false (fun r -> r <> 0)
-  | "caml_lessthan" -> compare_with ~total:false (fun r -> r < 0 && r <> Compare.unordered)
-  | "caml_lessequal" -> compare_with ~total:false (fun r -> r <= 0 && r <> Compare.unordered)
-  | "caml_greaterthan" -> compare_with ~total:false (fun r -> r > 0)
-  | "caml_greaterequal" -> compare_with ~total:false (fun r -> r >= 0)
+  | "caml_compare" | "caml_string_compare" ->
+    compare_with ~total:true (fun r -> val_int (if r < 0 then -1 else if r > 0 then 1 else 0))
+  | "caml_equal" | "caml_string_equal" -> compare_with ~total:false (fun r -> bool (r = 0))
+  | "caml_notequal" | "caml_string_notequal" ->
+    compare_with ~total:false (fun r -> bool (r <> 0))
+  | "caml_lessthan" | "caml_string_lessthan" ->
+    compare_with ~total:false (fun r -> bool (r < 0 && r <> Compare.unordered))
+  | "caml_lessequal" | "caml_string_lessequal" ->
+    compare_with ~total:false (fun r -> bool (r <= 0 && r <> Compare.unordered))
+  | "caml_greaterthan" | "caml_string_greaterthan" ->
+    compare_with ~total:false (fun r -> bool (r > 0))
+  | "caml_greaterequal" | "caml_string_greaterequal" ->
+    compare_with ~total:false (fun r -> bool (r >= 0))
   | "caml_int_compare" -> return (val_int (Int.compare (iarg 0) (iarg 1)))
   | "caml_hash" -> return (Hash.hash c ~count:(iarg 0) ~limit:(iarg 1) ~seed:(iarg 2) (arg 3))
   (* Boxed integers *)

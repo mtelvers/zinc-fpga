@@ -174,6 +174,40 @@ module State = struct
     | Setfloat_read
     | Setfloat_lo
     | Setfloat_hi
+    | Cmp_item
+    | Cmp_long_block
+    | Cmp_block_long
+    | Cmp_header1
+    | Cmp_header2
+    | Cmp_push0
+    | Cmp_push1
+    | Cmp_push2
+    | Cmp_push3
+    | Cmp_descend
+    | Cmp_field1
+    | Cmp_field2
+    | Cmp_next
+    | Cmp_next_index
+    | Cmp_next_size
+    | Cmp_next_v1
+    | Cmp_next_v2
+    | Cmp_string_length1
+    | Cmp_string_length2
+    | Cmp_string_word
+    | Cmp_string_w1
+    | Cmp_string_w2
+    | Cmp_double
+    | Cmp_double_lo1
+    | Cmp_double_hi1
+    | Cmp_double_lo2
+    | Cmp_double_hi2
+    | Cmp_custom1
+    | Cmp_custom2
+    | Cmp_boxed_lo1
+    | Cmp_boxed_hi1
+    | Cmp_boxed_lo2
+    | Cmp_boxed_hi2
+    | Cmp_done
     | Hash_seed
     | Hash_obj
     | Hash_loop
@@ -367,6 +401,30 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
   (* Flat float blocks: the block, the element being copied and the count,
      and the boxed float it comes from (or, for GETFLOATFIELD and
      SETFLOATFIELD, the flat field's address). *)
+  (* caml_compare: the values being compared, their tags and sizes, the work
+     stack depth (entries of 4 words at [heap]) and the current entry,
+     indices, string lengths, temporaries, the kind of comparison (0 compare,
+     1 equal, 2 notequal, 3 lessthan, 4 lessequal, 5 greaterthan,
+     6 greaterequal) and the result. *)
+  let c_v1 = reg () in
+  let c_v2 = reg () in
+  let c_t1 = reg () in
+  let c_s1 = reg () in
+  let c_s2 = reg () in
+  let c_sp = reg () in
+  let c_top = reg () in
+  let c_idx = reg () in
+  let c_n = reg () in
+  let c_len1 = reg () in
+  let c_len2 = reg () in
+  let c_w1 = reg () in
+  let c_lo1 = reg () in
+  let c_hi1 = reg () in
+  let c_lo2 = reg () in
+  let c_int64 = flag () in
+  let c_kind = Variable.reg spec ~width:3 in
+  let c_res = reg () in
+  let c_unordered = flag () in
   let fb_blk = reg () in
   let fb_i = reg () in
   let fb_n = reg () in
@@ -550,12 +608,31 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
   let is_primitive id prims =
     List.fold prims ~init:gnd ~f:(fun acc p -> acc |: (id ==:. Primitive.id p))
   in
+  (* The comparison kind of a compare primitive, or 7 if [id] isn't one. *)
+  let compare_kind id =
+    List.fold
+      Primitive.
+        [ Compare, 0; Equal, 1; Notequal, 2; Lessthan, 3; Lessequal, 4; Greaterthan, 5
+        ; Greaterequal, 6; String_compare, 0; String_equal, 1; String_notequal, 2
+        ; String_lessthan, 3; String_lessequal, 4; String_greaterthan, 5
+        ; String_greaterequal, 6 ]
+      ~init:(of_int ~width:4 7)
+      ~f:(fun acc (p, k) -> mux2 (id ==:. Primitive.id p) (of_int ~width:4 k) acc)
+  in
   (* Hand a C call with [nargs] arguments (accu and the stack) to the host. *)
   let host_call ~nargs ~length =
     allocate
       ~words:host_need.value
       [ host_pop <-- nargs -:. 1; host_length <--. length; sm.set_next Host_call ]
   in
+  (* caml_compare's helpers. Only compare itself is total (NaN = NaN). The
+     work stack has 64 entries of 4 words in the 256 reserved words. *)
+  let cmp_stack_entries = 64 in
+  let cmp_total = c_kind.value ==:. 0 in
+  let cmp_top = heap.value +: sll c_sp.value 2 in
+  let cmp_top_below = heap.value +: sll (c_sp.value -:. 1) 2 in
+  let cmp_result r = [ c_res <-- r; c_unordered <--. 0; sm.set_next Cmp_done ] in
+  let cmp_fallback = host_call ~nargs:(of_int ~width:w 2) ~length:2 in
   (* Start a block of [size] fields with tag [tag]: write its header now and
      the fields in [Block_fields]. Field 0 is the accumulator, the rest are
      popped from the stack. *)
@@ -825,6 +902,16 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
               ; data_raddr <-- word_of accu.value -:. 1
               ; sm.set_next Prim_array_get
               ]
+            @@ elif
+                 (compare_kind arg <>:. 7)
+                 (allocate
+                    ~words:(of_int ~width:w 256)
+                    [ c_v1 <-- accu.value
+                    ; c_v2 <-- stk
+                    ; c_kind <-- sel_bottom (compare_kind arg) 3
+                    ; c_sp <--. 0
+                    ; sm.set_next Cmp_item
+                    ])
             @@ elif
                  (arg ==:. Primitive.id Int_compare)
                  ([ accu
@@ -1622,6 +1709,278 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
           , write fb_blk.value data_q
             @ [ data_raddr <-- word_of fb_src.value +:. 1; sm.set_next Setfloat_hi ] )
         ; Setfloat_hi, write (fb_blk.value +:. 1) data_q @ [ sm.set_next Fetch ]
+        ; (* ---- caml_compare and friends, after runtime/compare.c ----
+             [c_v1], [c_v2]: the values being compared now. The work stack
+             (v1, v2, next field, size) is scratch space at [heap]. Anything
+             rare restarts the whole comparison as a host call: nothing has
+             changed but scratch memory. *)
+          ( Cmp_item
+          , let v1 = c_v1.value
+            and v2 = c_v2.value in
+            [ if_
+                ((v1 ==: v2) &: cmp_total)
+                [ sm.set_next Cmp_next ]
+              @@ elif
+                   (lsb v1)
+                   [ if_
+                       (v1 ==: v2)
+                       [ sm.set_next Cmp_next ]
+                     @@ elif
+                          (lsb v2)
+                          (cmp_result (long_val v1 -: long_val v2))
+                          [ data_raddr <-- word_of v2 -:. 1; sm.set_next Cmp_long_block ]
+                   ]
+              @@ elif
+                   (lsb v2)
+                   [ data_raddr <-- word_of v1 -:. 1; sm.set_next Cmp_block_long ]
+                   [ data_raddr <-- word_of v1 -:. 1; sm.set_next Cmp_header1 ]
+            ] )
+        ; ( Cmp_long_block
+          , (* An int is less than a block, unless the block is a Forward. *)
+            [ if_ (sel_bottom data_q 8 ==:. 250) cmp_fallback (cmp_result (ones w)) ] )
+        ; ( Cmp_block_long
+          , [ if_ (sel_bottom data_q 8 ==:. 250) cmp_fallback (cmp_result (one w)) ] )
+        ; ( Cmp_header1
+          , [ c_t1 <-- uresize (sel_bottom data_q 8) w
+            ; c_s1 <-- uresize (srl data_q 10) w
+            ; data_raddr <-- word_of c_v2.value -:. 1
+            ; sm.set_next Cmp_header2
+            ] )
+        ; ( Cmp_header2
+          , let t1 = c_t1.value in
+            let t2 = uresize (sel_bottom data_q 8) w in
+            let s1 = c_s1.value in
+            let s2 = uresize (srl data_q 10) w in
+            let norm t = mux2 (t ==:. Layout.infix_tag) (of_int ~width:w Layout.closure_tag) t in
+            let is t = t1 ==:. t in
+            [ c_s2 <-- s2
+            ; if_
+                ((t1 ==:. 250) |: (t2 ==:. 250))
+                cmp_fallback
+              @@ elif ((norm t1) <>: (norm t2)) (cmp_result (norm t1 -: norm t2))
+              @@ elif
+                   (is Layout.string_tag)
+                   [ data_raddr <-- word_of c_v1.value +: s1 -:. 1
+                   ; sm.set_next Cmp_string_length1
+                   ]
+              @@ elif
+                   (is Layout.double_tag)
+                   [ c_idx <--. 0; c_n <--. 1; sm.set_next Cmp_double ]
+              @@ elif
+                   (is 254)
+                   [ if_
+                       (srl s1 1 <>: srl s2 1)
+                       (cmp_result (srl s1 1 -: srl s2 1))
+                       [ c_idx <--. 0; c_n <-- srl s1 1; sm.set_next Cmp_double ]
+                   ]
+              @@ elif
+                   (is Layout.custom_tag)
+                   [ data_raddr <-- word_of c_v1.value; sm.set_next Cmp_custom1 ]
+              @@ elif
+                   (is 251 |: is Layout.closure_tag |: is Layout.infix_tag |: is 245 |: is 248)
+                   (* Abstract, functional, continuation, object: the host. *)
+                   cmp_fallback
+              @@ elif (s1 <>: s2) (cmp_result (s1 -: s2))
+              @@ elif (s1 ==:. 0) [ sm.set_next Cmp_next ]
+              @@ elif
+                   (s1 ==:. 1)
+                   [ c_idx <--. 0; sm.set_next Cmp_descend ]
+              @@ elif
+                   (c_sp.value ==:. cmp_stack_entries)
+                   cmp_fallback
+                   (* Remember fields 1 .. size-1, carry on with field 0. *)
+                   [ sm.set_next Cmp_push0 ]
+            ] )
+        ; Cmp_push0, write cmp_top c_v1.value @ [ sm.set_next Cmp_push1 ]
+        ; Cmp_push1, write (cmp_top +:. 1) c_v2.value @ [ sm.set_next Cmp_push2 ]
+        ; Cmp_push2, write (cmp_top +:. 2) (one w) @ [ sm.set_next Cmp_push3 ]
+        ; ( Cmp_push3
+          , write (cmp_top +:. 3) c_s1.value
+            @ [ c_sp <-- c_sp.value +:. 1; c_idx <--. 0; sm.set_next Cmp_descend ] )
+        ; (* Compare field [c_idx] of both. *)
+          ( Cmp_descend
+          , [ data_raddr <-- word_of c_v1.value +: c_idx.value; sm.set_next Cmp_field1 ] )
+        ; ( Cmp_field1
+          , [ c_v1 <-- data_q
+            ; data_raddr <-- word_of c_v2.value +: c_idx.value
+            ; sm.set_next Cmp_field2
+            ] )
+        ; Cmp_field2, [ c_v2 <-- data_q; sm.set_next Cmp_item ]
+        ; ( Cmp_next
+          , [ if_
+                (c_sp.value ==:. 0)
+                (cmp_result (zero w))
+                [ c_top <-- cmp_top_below
+                ; data_raddr <-- cmp_top_below +:. 2
+                ; sm.set_next Cmp_next_index
+                ]
+            ] )
+        ; ( Cmp_next_index
+          , [ c_idx <-- data_q; data_raddr <-- c_top.value +:. 3; sm.set_next Cmp_next_size ] )
+        ; ( Cmp_next_size
+          , [ if_
+                (c_idx.value +:. 1 ==: data_q)
+                [ c_sp <-- c_sp.value -:. 1 ]
+                (write (c_top.value +:. 2) (c_idx.value +:. 1))
+            ; data_raddr <-- c_top.value
+            ; sm.set_next Cmp_next_v1
+            ] )
+        ; ( Cmp_next_v1
+          , [ c_v1 <-- data_q; data_raddr <-- c_top.value +:. 1; sm.set_next Cmp_next_v2 ] )
+        ; Cmp_next_v2, [ c_v2 <-- data_q; sm.set_next Cmp_descend ]
+        ; (* Strings: lengths, then 32-bit words byte-swapped (= memcmp), the
+             last one masked to the common length, then the lengths. *)
+          ( Cmp_string_length1
+          , [ c_len1 <-- sll c_s1.value 2 -:. 1 -: uresize (sel_top data_q 8) w
+            ; data_raddr <-- word_of c_v2.value +: c_s2.value -:. 1
+            ; sm.set_next Cmp_string_length2
+            ] )
+        ; ( Cmp_string_length2
+          , [ c_len2 <-- sll c_s2.value 2 -:. 1 -: uresize (sel_top data_q 8) w
+            ; c_idx <--. 0
+            ; sm.set_next Cmp_string_word
+            ] )
+        ; ( Cmp_string_word
+          , let n = mux2 (c_len1.value <: c_len2.value) c_len1.value c_len2.value in
+            [ if_
+                (sll c_idx.value 2 <: n)
+                [ data_raddr <-- word_of c_v1.value +: c_idx.value
+                ; sm.set_next Cmp_string_w1
+                ]
+              @@ elif
+                   (c_len1.value <>: c_len2.value)
+                   (cmp_result (c_len1.value -: c_len2.value))
+                   [ sm.set_next Cmp_next ]
+            ] )
+        ; ( Cmp_string_w1
+          , [ c_w1 <-- data_q
+            ; data_raddr <-- word_of c_v2.value +: c_idx.value
+            ; sm.set_next Cmp_string_w2
+            ] )
+        ; ( Cmp_string_w2
+          , let n = mux2 (c_len1.value <: c_len2.value) c_len1.value c_len2.value in
+            let left = n -: sll c_idx.value 2 in
+            let mask =
+              mux2
+                (left >=:. 4)
+                (ones w)
+                (mux (sel_bottom left 2) (List.map [ 0; 0xFF; 0xFFFF; 0xFF_FFFF ] ~f:(of_int ~width:w)))
+            in
+            let bswap v = concat_lsb (List.rev (split_lsb ~part_width:8 v)) in
+            let a = bswap (c_w1.value &: mask)
+            and b = bswap (data_q &: mask) in
+            [ if_
+                (a <>: b)
+                (cmp_result (mux2 (a <: b) (ones w) (one w)))
+                [ c_idx <-- c_idx.value +:. 1; sm.set_next Cmp_string_word ]
+            ] )
+        ; (* Doubles: element [c_idx] of [c_n] (1 for a boxed float). *)
+          ( Cmp_double
+          , [ if_
+                (c_idx.value ==: c_n.value)
+                [ sm.set_next Cmp_next ]
+                [ data_raddr <-- word_of c_v1.value +: sll c_idx.value 1
+                ; sm.set_next Cmp_double_lo1
+                ]
+            ] )
+        ; ( Cmp_double_lo1
+          , [ c_lo1 <-- data_q
+            ; data_raddr <-- word_of c_v1.value +: sll c_idx.value 1 +:. 1
+            ; sm.set_next Cmp_double_hi1
+            ] )
+        ; ( Cmp_double_hi1
+          , [ c_hi1 <-- data_q
+            ; data_raddr <-- word_of c_v2.value +: sll c_idx.value 1
+            ; sm.set_next Cmp_double_lo2
+            ] )
+        ; ( Cmp_double_lo2
+          , [ c_lo2 <-- data_q
+            ; data_raddr <-- word_of c_v2.value +: sll c_idx.value 1 +:. 1
+            ; sm.set_next Cmp_double_hi2
+            ] )
+        ; ( Cmp_double_hi2
+          , let x = c_hi1.value @: c_lo1.value
+            and y = data_q @: c_lo2.value in
+            let nan v = (v.:[62, 52] ==:. 0x7FF) &: (sel_bottom v 52 <>:. 0) in
+            let both_zero = (sel_bottom x 63 ==:. 0) &: (sel_bottom y 63 ==:. 0) in
+            (* IEEE order as unsigned integers: flip negatives, set the sign
+               bit of positives. *)
+            let key v = mux2 (msb v) ~:v (v ^: (one 1 @: zero 63)) in
+            let continue = [ c_idx <-- c_idx.value +:. 1; sm.set_next Cmp_double ] in
+            [ if_
+                (~:(nan x) &: ~:(nan y))
+                [ if_
+                    (both_zero |: (x ==: y))
+                    continue
+                    (cmp_result (mux2 (key x <: key y) (ones w) (one w)))
+                ]
+              @@ elif ~:cmp_total [ c_unordered <--. 1; sm.set_next Cmp_done ]
+              @@ elif ~:(nan x) (cmp_result (one w))
+              @@ elif ~:(nan y) (cmp_result (ones w))
+                   continue
+            ] )
+        ; (* Custom blocks: only the boxed integers in hardware. *)
+          ( Cmp_custom1
+          , [ c_w1 <-- data_q; data_raddr <-- word_of c_v2.value; sm.set_next Cmp_custom2 ] )
+        ; ( Cmp_custom2
+          , let boxed id =
+              (id ==:. Layout.custom_int64)
+              |: (id ==:. Layout.custom_int32)
+              |: (id ==:. Layout.custom_nativeint)
+            in
+            [ c_int64 <-- (c_w1.value ==:. Layout.custom_int64)
+            ; if_
+                (~:(boxed c_w1.value) |: ~:(boxed data_q))
+                cmp_fallback
+              @@ elif
+                   (c_w1.value <>: data_q)
+                   (* Different kinds: by identifier, "_i" < "_j" < "_n". *)
+                   (cmp_result (mux2 (c_w1.value <: data_q) (ones w) (one w)))
+                   [ data_raddr <-- word_of c_v1.value +:. 1; sm.set_next Cmp_boxed_lo1 ]
+            ] )
+        ; ( Cmp_boxed_lo1
+          , [ c_lo1 <-- data_q
+            ; data_raddr <-- word_of c_v1.value +:. 2
+            ; sm.set_next Cmp_boxed_hi1
+            ] )
+        ; ( Cmp_boxed_hi1
+          , [ c_hi1 <-- data_q
+            ; data_raddr <-- word_of c_v2.value +:. 1
+            ; sm.set_next Cmp_boxed_lo2
+            ] )
+        ; ( Cmp_boxed_lo2
+          , [ c_lo2 <-- data_q
+            ; data_raddr <-- word_of c_v2.value +:. 2
+            ; sm.set_next Cmp_boxed_hi2
+            ] )
+        ; ( Cmp_boxed_hi2
+          , (* Int64: hi:lo signed; Int32 and Nativeint: the low word signed. *)
+            let x = mux2 c_int64.value (c_hi1.value @: c_lo1.value) (sresize c_lo1.value 64)
+            and y = mux2 c_int64.value (data_q @: c_lo2.value) (sresize c_lo2.value 64) in
+            [ if_
+                (x ==: y)
+                [ sm.set_next Cmp_next ]
+                (cmp_result (mux2 (x <+ y) (ones w) (one w)))
+            ] )
+        ; ( Cmp_done
+          , let r = c_res.value in
+            let unordered = c_unordered.value in
+            let negative = msb r
+            and is_zero = r ==:. 0 in
+            let result =
+              mux
+                c_kind.value
+                [ (* compare *)
+                  mux2 negative (val_int (-1)) (mux2 is_zero (val_int 0) (val_int 1))
+                ; (* equal *) val_bool (~:unordered &: is_zero)
+                ; (* notequal *) val_bool (unordered |: ~:is_zero)
+                ; (* lessthan *) val_bool (~:unordered &: negative)
+                ; (* lessequal *) val_bool (~:unordered &: (negative |: is_zero))
+                ; (* greaterthan *) val_bool (~:unordered &: ~:negative &: ~:is_zero)
+                ; (* greaterequal *) val_bool (~:unordered &: ~:negative)
+                ]
+            in
+            [ accu <-- result; sp <-- sp.value +:. 1; pc <-- pc.value +:. 2; sm.set_next Fetch ] )
         ; (* ---- caml_hash, after runtime/hash.c ---- *)
           ( Hash_seed
           , [ h_hash <-- long_val data_q; data_raddr <-- sp.value +:. 2; sm.set_next Hash_obj ] )
