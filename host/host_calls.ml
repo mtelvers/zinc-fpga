@@ -97,6 +97,13 @@ let none = val_int 0
 let predefined c slot = c.memory.read_word (word_of c.globals + slot)
 let not_found c = predefined c 6
 
+(* Invalid_argument msg: a block of the exception constructor (slot 3) and
+   the message. *)
+let invalid_argument c msg =
+  let msg = string c msg in
+  alloc c ~tag:0 [ predefined c 3; msg ]
+;;
+
 (* Boxed integers: Int64 [ id; low; high ], Int32 and Nativeint [ id; n ]. *)
 let int64_value c v =
   let lo = Int64.of_int (field c v 1)
@@ -134,6 +141,18 @@ let double_bits c ~word =
 ;;
 
 let float_value c v = Int64.float_of_bits (double_bits c ~word:(word_of v))
+
+let float c x =
+  let bits = Int64.bits_of_float x in
+  alloc
+    c
+    ~tag:Layout.double_tag
+    [ Int64.to_int_trunc bits; Int64.to_int_trunc (Int64.shift_right_logical bits 32) ]
+;;
+
+(* caml_format_float: a C format such as "%g", "%.12g" or "%f". OCaml's
+   Printf implements these conversions the same way. *)
+let format_float fmt x = Printf.sprintf (Stdlib.Scanf.format_from_string fmt "%f") x
 
 (* Channels *)
 let channel c ~fd = alloc c ~tag:Layout.custom_tag [ Layout.custom_channel; val_int fd ]
@@ -468,6 +487,27 @@ let run ~(output : output) ~environment c name (args : int list) =
     Bytes.From_string.blit ~src ~src_pos:(iarg 1) ~dst ~dst_pos:(iarg 3) ~len:(iarg 4);
     write_string c (arg 2) (Bytes.to_string dst);
     return unit
+  | "caml_string_get" | "caml_bytes_get" ->
+    let str = string_value c (arg 0)
+    and i = iarg 1 in
+    if i < 0 || i >= String.length str
+    then Raise (invalid_argument c "index out of bounds")
+    else return (val_int (Char.to_int str.[i]))
+  | "caml_bytes_set" ->
+    let b = Bytes.of_string (string_value c (arg 0))
+    and i = iarg 1 in
+    if i < 0 || i >= Bytes.length b
+    then Raise (invalid_argument c "index out of bounds")
+    else (
+      Bytes.set b i (Char.of_int_exn (iarg 2 land 0xFF));
+      write_string c (arg 0) (Bytes.to_string b);
+      return unit)
+  | "caml_fill_bytes" ->
+    (* (bytes, ofs, len, char) *)
+    let b = Bytes.of_string (string_value c (arg 0)) in
+    Bytes.fill b ~pos:(iarg 1) ~len:(iarg 2) (Char.of_int_exn (iarg 3 land 0xFF));
+    write_string c (arg 0) (Bytes.to_string b);
+    return unit
   | "caml_format_int" -> return (string c (format_int (string_value c (arg 0)) (iarg 1)))
   (* Arrays (generic: float arrays are flat) and blocks *)
   | "caml_array_make" | "caml_make_vect" ->
@@ -485,7 +525,10 @@ let run ~(output : output) ~environment c name (args : int list) =
   | "caml_array_get" | "caml_array_unsafe_get" | "caml_array_get_addr" ->
     let a = arg 0
     and i = iarg 1 in
-    if tag c a = double_array_tag
+    let length = if tag c a = double_array_tag then size c a / 2 else size c a in
+    if (i < 0 || i >= length) && not (String.equal name "caml_array_unsafe_get")
+    then Raise (invalid_argument c "index out of bounds")
+    else if tag c a = double_array_tag
     then
       return (alloc c ~tag:Layout.double_tag [ field c a (2 * i); field c a ((2 * i) + 1) ])
     else return (field c a i)
@@ -493,12 +536,49 @@ let run ~(output : output) ~environment c name (args : int list) =
     let a = arg 0
     and i = iarg 1
     and v = arg 2 in
-    if tag c a = double_array_tag
-    then (
+    let length = if tag c a = double_array_tag then size c a / 2 else size c a in
+    if (i < 0 || i >= length) && not (String.equal name "caml_array_unsafe_set")
+    then Raise (invalid_argument c "index out of bounds")
+    else (
+      if tag c a = double_array_tag
+      then (
+        set_field c a (2 * i) (field c v 0);
+        set_field c a ((2 * i) + 1) (field c v 1))
+      else set_field c a i v;
+      return unit)
+  (* Floats *)
+  | "caml_floatarray_get" | "caml_floatarray_unsafe_get" ->
+    let a = arg 0
+    and i = iarg 1 in
+    if (i < 0 || i >= size c a / 2) && String.equal name "caml_floatarray_get"
+    then Raise (invalid_argument c "index out of bounds")
+    else return (alloc c ~tag:Layout.double_tag [ field c a (2 * i); field c a ((2 * i) + 1) ])
+  | "caml_floatarray_set" | "caml_floatarray_unsafe_set" ->
+    let a = arg 0
+    and i = iarg 1
+    and v = arg 2 in
+    if (i < 0 || i >= size c a / 2) && String.equal name "caml_floatarray_set"
+    then Raise (invalid_argument c "index out of bounds")
+    else (
       set_field c a (2 * i) (field c v 0);
-      set_field c a ((2 * i) + 1) (field c v 1))
-    else set_field c a i v;
-    return unit
+      set_field c a ((2 * i) + 1) (field c v 1);
+      return unit)
+  | "caml_add_float" -> return (float c (Float.( + ) (float_value c (arg 0)) (float_value c (arg 1))))
+  | "caml_sub_float" -> return (float c (Float.( - ) (float_value c (arg 0)) (float_value c (arg 1))))
+  | "caml_mul_float" -> return (float c (Float.( * ) (float_value c (arg 0)) (float_value c (arg 1))))
+  | "caml_div_float" -> return (float c (Float.( / ) (float_value c (arg 0)) (float_value c (arg 1))))
+  | "caml_neg_float" -> return (float c (Float.neg (float_value c (arg 0))))
+  | "caml_float_of_int" -> return (float c (Float.of_int (iarg 0)))
+  | "caml_int_of_float" ->
+    (* C's (intnat) cast, then Val_long: keep the low 31 bits. *)
+    return (val_intnat (Float.to_int (float_value c (arg 0)) land Layout.mask32))
+  | "caml_eq_float" -> return (bool (Float.( = ) (float_value c (arg 0)) (float_value c (arg 1))))
+  | "caml_neq_float" -> return (bool (Float.( <> ) (float_value c (arg 0)) (float_value c (arg 1))))
+  | "caml_lt_float" -> return (bool (Float.( < ) (float_value c (arg 0)) (float_value c (arg 1))))
+  | "caml_le_float" -> return (bool (Float.( <= ) (float_value c (arg 0)) (float_value c (arg 1))))
+  | "caml_gt_float" -> return (bool (Float.( > ) (float_value c (arg 0)) (float_value c (arg 1))))
+  | "caml_ge_float" -> return (bool (Float.( >= ) (float_value c (arg 0)) (float_value c (arg 1))))
+  | "caml_format_float" -> return (string c (format_float (string_value c (arg 0)) (float_value c (arg 1))))
   | "caml_obj_dup" ->
     let v = arg 0 in
     let n = size c v in

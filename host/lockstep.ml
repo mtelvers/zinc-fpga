@@ -42,6 +42,7 @@ type t =
   ; collections : int
   ; accu : int (* the accumulator when the core stopped *)
   ; output : string (* what the program wrote to stdout and stderr *)
+  ; host_calls : int
   ; read_word : int -> int
   ; globals : int
   }
@@ -70,6 +71,7 @@ let run ?(max_cycles = 1_000_000) ?semispace_words ?environment ~byte ~trace () 
   i.start := Bits.gnd;
   let get s = Bits.to_int !s in
   let output = Buffer.create 64 in
+  let host_calls = ref 0 in
   let host_output =
     { Host_calls.write = (fun ~fd:_ s -> Buffer.add_string output s); flush = (fun ~fd:_ -> ()) }
   in
@@ -81,6 +83,7 @@ let run ?(max_cycles = 1_000_000) ?semispace_words ?environment ~byte ~trace () 
   in
   (* Run the C primitive the core is waiting on, then let it continue. *)
   let host_call () =
+    Int.incr host_calls;
     let result, heap =
       Host_calls.handle
         ?environment
@@ -125,6 +128,8 @@ let run ?(max_cycles = 1_000_000) ?semispace_words ?environment ~byte ~trace () 
         then Closure { size; code = Layout.pc_of_code_pointer (read_word word) }
         else if tag = Layout.custom_tag
         then Custom
+        else if tag = 254
+        then Float_array
         else if tag = Layout.double_tag
         then (
           let bits =
@@ -268,6 +273,7 @@ let run ?(max_cycles = 1_000_000) ?semispace_words ?environment ~byte ~trace () 
   ; collections = get o.collections
   ; accu = get o.accu
   ; output = Buffer.contents output
+  ; host_calls = !host_calls
   ; read_word
   ; globals = get o.globals
   }

@@ -184,36 +184,45 @@ let%expect_test "gc: out of memory when live data doesn't fit a semispace" =
 
 let%expect_test "hello: the standard library, with I/O done by host calls" =
   let t = run "hello" in
-  Stdio.printf "output: %S\n" t.output;
+  Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 428)) (t.cycles 2374))
-    output: "Hello, ZINC!\n"
+    ((Matched (steps 428)) (t.cycles 2376))
+    output: "Hello, ZINC!\n", host calls: 18
     |}]
 ;;
 
 let%expect_test "printf_test: Printf from the standard library" =
   let t = run "printf_test" in
-  Stdio.printf "output: %S\n" t.output;
+  Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 3394)) (t.cycles 19105))
-    output: "fib 20 = 6765 (ok)\n"
+    ((Matched (steps 3394)) (t.cycles 19119))
+    output: "fib 20 = 6765 (ok)\n", host calls: 40
     |}]
 ;;
 
 let%expect_test "lists_test: List, Array.sort, String" =
   let t = run "lists_test" in
-  Stdio.printf "output: %S\n" t.output;
+  Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 47493)) (t.cycles 198581))
-    output: "1617001,2,39801\n"
+    ((Matched (steps 47493)) (t.cycles 202497))
+    output: "1617001,2,39801\n", host calls: 54
     |}]
 ;;
 
 let%expect_test "hashtbl_test: Hashtbl and Buffer" =
   let t = run "hashtbl_test" in
-  Stdio.printf "output: %S\n" t.output;
+  Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 27114)) (t.cycles 117330))
-    output: "752550100\n"
+    ((Matched (steps 27114)) (t.cycles 118422))
+    output: "752550100\n", host calls: 493
+    |}]
+;;
+
+let%expect_test "prims_test: hardware primitives and their host fallbacks" =
+  let t = run "prims_test" in
+  Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
+  [%expect {|
+    ((Matched (steps 5267)) (t.cycles 26707))
+    output: "376 19 5.5 1,3,5,7,9 0 12\n", host calls: 83
     |}]
 ;;

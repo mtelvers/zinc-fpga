@@ -158,6 +158,12 @@ module State = struct
     | Gc_done
     | Fetch_after_gc
     | Host_call
+    | Prim_string_header
+    | Prim_string_read
+    | Prim_string_last
+    | Prim_array_get
+    | Prim_array_set
+    | Prim_array_set_value
     | Halted
   [@@deriving compare, enumerate, sexp_of]
 end
@@ -281,6 +287,8 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
   let host_pop = reg () in
   let host_length = reg () in
   let host_need = reg () in
+  (* Hardware primitives: an array index, or a string's size in words. *)
+  let prim_index = reg () in
   (* Operands kept for [Execute2] and [Execute3]. *)
   let arg1 = reg () in
   let arg2 = reg () in
@@ -453,6 +461,9 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
         [ if_ retrying.value [ out_of_memory <--. 1; sm.set_next Halted ] [ sm.set_next Gc_start ] ]
         body
     ]
+  in
+  let is_primitive id prims =
+    List.fold prims ~init:gnd ~f:(fun acc p -> acc |: (id ==:. Primitive.id p))
   in
   (* Hand a C call with [nargs] arguments (accu and the stack) to the host. *)
   let host_call ~nargs ~length =
@@ -717,11 +728,42 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
             @@ elif
                  (arg ==:. Primitive.id Bytes_of_string)
                  [ data_raddr <-- word_of accu.value -:. 1; sm.set_next Copy_string ]
+            @@ elif
+                 (is_primitive arg Primitive.[ String_length; Bytes_length ])
+                 [ data_raddr <-- word_of accu.value -:. 1; sm.set_next Prim_string_header ]
                  (host_call ~nargs:(of_int ~width:w 1) ~length:2)
           ] )
+      ; ( op C_CALL2
+        , [ if_
+              (is_primitive arg Primitive.[ Array_get; Array_unsafe_get; Array_get_addr ])
+              [ prim_index <-- long_val stk
+              ; data_raddr <-- word_of accu.value -:. 1
+              ; sm.set_next Prim_array_get
+              ]
+            @@ elif
+                 (arg ==:. Primitive.id Int_compare)
+                 ([ accu
+                    <-- mux2
+                          (accu.value <+ stk)
+                          (val_int (-1))
+                          (mux2 (accu.value >+ stk) (val_int 1) (val_int 0))
+                  ; sp <-- sp.value +:. 1
+                  ]
+                  @ next 2)
+                 (host_call ~nargs:(of_int ~width:w 2) ~length:2)
+          ] )
+      ; ( op C_CALL3
+        , [ if_
+              (is_primitive arg Primitive.[ Array_set; Array_unsafe_set; Array_set_addr ])
+              [ prim_index <-- long_val stk
+              ; data_raddr <-- word_of accu.value -:. 1
+              ; sm.set_next Prim_array_set
+              ]
+              (host_call ~nargs:(of_int ~width:w 3) ~length:2)
+          ] )
       ]
-    ; List.init 4 ~f:(fun n ->
-        nth C_CALL2 n, host_call ~nargs:(of_int ~width:w (n + 2)) ~length:2)
+    ; List.init 2 ~f:(fun n ->
+        nth C_CALL4 n, host_call ~nargs:(of_int ~width:w (n + 4)) ~length:2)
       (* Mutable fields, arrays and bytes *)
     ; List.init 4 ~f:(fun n ->
         ( nth SETFIELD0 n
@@ -1361,6 +1403,51 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
                    ]
                    []
             ] )
+        ; (* caml_ml_string_length: (4 * size - 1) minus the padding count in
+             the block's last byte. *)
+          ( Prim_string_header
+          , [ prim_index <-- uresize (srl data_q 10) w; sm.set_next Prim_string_read ] )
+        ; ( Prim_string_read
+          , [ data_raddr <-- word_of accu.value +: prim_index.value -:. 1
+            ; sm.set_next Prim_string_last
+            ] )
+        ; ( Prim_string_last
+          , [ accu
+              <-- val_long
+                    (sll prim_index.value 2 -:. 1 -: uresize (sel_top data_q 8) w)
+            ; pc <-- pc.value +:. 2
+            ; sm.set_next Fetch
+            ] )
+        ; (* Generic array access, with the array's header in data_q. Float
+             arrays (flat doubles) and out-of-range indices are left to the
+             host, which boxes the float or raises Invalid_argument. *)
+          ( Prim_array_get
+          , let size = uresize (srl data_q 10) w in
+            let fast = (sel_bottom data_q 8 <>:. 254) &: (prim_index.value <: size) in
+            [ if_
+                fast
+                (load_late (word_of accu.value +: prim_index.value)
+                 @ [ sp <-- sp.value +:. 1; pc <-- pc.value +:. 2 ])
+                (host_call ~nargs:(of_int ~width:w 2) ~length:2)
+            ] )
+        ; ( Prim_array_set
+          , let size = uresize (srl data_q 10) w in
+            let fast = (sel_bottom data_q 8 <>:. 254) &: (prim_index.value <: size) in
+            [ if_
+                fast
+                [ mem_addr <-- word_of accu.value +: prim_index.value
+                ; data_raddr <-- sp.value +:. 1 (* the new value *)
+                ; sm.set_next Prim_array_set_value
+                ]
+                (host_call ~nargs:(of_int ~width:w 3) ~length:2)
+            ] )
+        ; ( Prim_array_set_value
+          , write mem_addr.value data_q
+            @ [ accu <-- val_unit
+              ; sp <-- sp.value +:. 2
+              ; pc <-- pc.value +:. 2
+              ; sm.set_next Fetch
+              ] )
         ; Halted, [ when_ i.start start ]
         ]
     ];
