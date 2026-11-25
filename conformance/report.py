@@ -51,6 +51,9 @@ for name in sorted(n[:-3] for n in os.listdir(src) if n.endswith(".ml")):
     if m:
         results.append((test, "missing primitive", [m.group(1)]))
         continue
+    if "exception Stack_overflow" in err and expected_status == "0":
+        results.append((test, "stack overflow", []))
+        continue
     if "out of memory" in err:
         results.append((test, "out of memory", []))
         continue

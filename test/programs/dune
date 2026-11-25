@@ -453,3 +453,9 @@
  (deps exit_test.ml)
  (action
   (run %{bin:ocamlc} -nopervasives -nostdlib -I %{ocaml_where} %{deps} -o %{targets})))
+
+(rule
+ (targets overflow_test.byte)
+ (deps overflow_test.ml)
+ (action
+  (run %{bin:ocamlc} -nopervasives -nostdlib -I %{ocaml_where} %{deps} -o %{targets})))

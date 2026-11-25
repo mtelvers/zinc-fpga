@@ -140,3 +140,21 @@ let%expect_test "reset stops an abandoned program so the next one runs" =
     (true 10)
     |}]
 ;;
+
+let%expect_test "stack overflow raises Stack_overflow instead of corrupting memory" =
+  let link = simulated_link () in
+  let image = Image.create (Bytecode_exe.read "programs/overflow_test.byte") in
+  Protocol.load link image;
+  let status = Protocol.run link in
+  let read_word = Protocol.peek link in
+  Stdio.print_s
+    [%sexp
+      (status.halted : bool)
+    , (status.uncaught : bool)
+    , (Heap.global ~read_word ~globals:status.globals 12 : Heap.value)];
+  [%expect {|
+    (true false
+     (Block (tag 0)
+      (fields ((Block (tag 247) (fields ((Code 2) (Int 2)))) (Int -1) (Int 100)))))
+    |}]
+;;

@@ -98,6 +98,9 @@ module Exit_status = struct
   let unsupported_primitive = 121
 end
 
+(* ZINC_DEBUG=1: log every host call. *)
+let debug = Option.is_some (Sys.getenv "ZINC_DEBUG")
+
 let run byte globals =
   let image = Image.create (Bytecode_exe.read byte) in
   with_board (fun link timeout ->
@@ -129,6 +132,18 @@ let run byte globals =
         Int.incr host_calls;
         (* A fresh cache for each call: the core changes memory in between. *)
         let read_word, write_word = Protocol.cached_memory link in
+        if debug
+        then
+          Stdio.eprintf
+            "[zinc] host call %s at pc %d: accu %#x sp %d heap %d reserved %d\n%!"
+            (Option.value
+               (List.Assoc.find image.primitive_at s.pc ~equal:Int.equal)
+               ~default:"?")
+            s.pc
+            s.accu
+            s.sp
+            s.heap
+            s.host_reserved;
         let memory = { Host_calls.read_word; write_word } in
         let result, heap =
           try

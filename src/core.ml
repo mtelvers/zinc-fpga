@@ -296,6 +296,10 @@ let closinfo_of delta = sll delta 1 |: one w
 let infix_tag = of_int ~width:w Layout.infix_tag
 let stack_top = of_int ~width:w Layout.stack_top
 
+(* The lowest sp an instruction may start with: the bottom of the stack plus
+   room for the largest single push (RESTART re-pushing its arguments). *)
+let stack_limit = of_int ~width:w (Layout.stack_top - Layout.stack_words + 256)
+
 (* Heap words a host call may allocate. *)
 let host_reserve = 256
 
@@ -1206,7 +1210,18 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
   compile
     [ sm.switch
         [ Idle, [ when_ i.start start ]
-        ; Fetch, [ code_raddr <-- pc.value; retrying <--. 0; sm.set_next Decode ]
+        ; ( Fetch
+          , [ if_
+                (sp.value <: stack_limit)
+                (* Out of stack: raise Stack_overflow (global slot 8) before
+                   the next instruction can write below the stack. *)
+                [ mem_addr <-- word_of globals.value +:. 8
+                ; mem_store <--. 0
+                ; raise_after_load <--. 1
+                ; sm.set_next Memory
+                ]
+                [ code_raddr <-- pc.value; retrying <--. 0; sm.set_next Decode ]
+            ] )
           (* After a collection: run the same instruction again, without
              counting it as a new one ([at_instruction]) and remembering that
              we have just collected. *)
