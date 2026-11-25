@@ -1601,7 +1601,12 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
             ] )
         ; ( Host_call
           , [ if_
-                i.host_continue
+                i.start
+                (* A new program, after the last one exited during a host
+                   call (caml_sys_exit). *)
+                start
+              @@ elif
+                   i.host_continue
                 [ accu <-- i.host_result
                 ; heap <-- i.host_heap
                 ; sp <-- sp.value +: host_pop.value

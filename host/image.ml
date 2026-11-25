@@ -108,6 +108,17 @@ let create (exe : Bytecode_exe.t) =
           let w = alloc ~tag ~size:(Array.length body) in
           Array.iteri body ~f:(fun i x -> store (w + i) x);
           remember o w)
+        else if tag = Obj.double_array_tag
+        then (
+          (* Flat doubles: two words each on 32-bit, low word first. *)
+          let n = Obj.size o in
+          let w = alloc ~tag ~size:(2 * n) in
+          for i = 0 to n - 1 do
+            let bits = Int64.bits_of_float (Obj.double_field o i) in
+            store (w + (2 * i)) (Int64.to_int_trunc bits);
+            store (w + (2 * i) + 1) (Int64.to_int_trunc (Int64.shift_right_logical bits 32))
+          done;
+          remember o w)
         else if tag = Obj.double_tag
         then (
           let bits = Int64.bits_of_float (Obj.obj o : float) in

@@ -46,6 +46,7 @@ type result =
   | Return of int
   | Raise of int (* an exception value *)
   | Retry of int (* run again with this many heap words reserved *)
+  | Exit of int (* caml_sys_exit: the program is finished *)
 
 exception Need of int
 
@@ -88,6 +89,15 @@ let write_string c v s =
   Array.iteri (Image.string_body s) ~f:(fun n w -> c.memory.write_word (word_of v + n) w)
 ;;
 
+(* Floats as boxed values. *)
+let float c x =
+  let bits = Int64.bits_of_float x in
+  alloc
+    c
+    ~tag:Layout.double_tag
+    [ Int64.to_int_trunc bits; Int64.to_int_trunc (Int64.shift_right_logical bits 32) ]
+;;
+
 (* Options and exceptions *)
 let some c v = alloc c ~tag:0 [ v ]
 let none = val_int 0
@@ -96,6 +106,14 @@ let none = val_int 0
    6 is Not_found). *)
 let predefined c slot = c.memory.read_word (word_of c.globals + slot)
 let not_found c = predefined c 6
+let division_by_zero c = predefined c 5
+
+(* Failure msg: a block of the exception constructor (slot 2) and the
+   message. *)
+let failure c msg =
+  let msg = string c msg in
+  alloc c ~tag:0 [ predefined c 2; msg ]
+;;
 
 (* Invalid_argument msg: a block of the exception constructor (slot 3) and
    the message. *)
@@ -142,13 +160,6 @@ let double_bits c ~word =
 
 let float_value c v = Int64.float_of_bits (double_bits c ~word:(word_of v))
 
-let float c x =
-  let bits = Int64.bits_of_float x in
-  alloc
-    c
-    ~tag:Layout.double_tag
-    [ Int64.to_int_trunc bits; Int64.to_int_trunc (Int64.shift_right_logical bits 32) ]
-;;
 
 (* caml_format_float: a C format such as "%g", "%.12g" or "%f". OCaml's
    Printf implements these conversions the same way. *)
@@ -447,6 +458,146 @@ module Compare = struct
   ;;
 end
 
+(* Float functions with C's semantics (OCaml's Float uses the same libm). *)
+let float_unary = function
+  | "caml_sqrt_float" -> Some Stdlib.Float.sqrt
+  | "caml_exp_float" -> Some Stdlib.Float.exp
+  | "caml_log_float" -> Some Stdlib.Float.log
+  | "caml_log10_float" -> Some Stdlib.Float.log10
+  | "caml_log2_float" -> Some Stdlib.Float.log2
+  | "caml_exp2_float" -> Some Stdlib.Float.exp2
+  | "caml_expm1_float" -> Some Stdlib.Float.expm1
+  | "caml_log1p_float" -> Some Stdlib.Float.log1p
+  | "caml_sin_float" -> Some Stdlib.Float.sin
+  | "caml_cos_float" -> Some Stdlib.Float.cos
+  | "caml_tan_float" -> Some Stdlib.Float.tan
+  | "caml_asin_float" -> Some Stdlib.Float.asin
+  | "caml_acos_float" -> Some Stdlib.Float.acos
+  | "caml_atan_float" -> Some Stdlib.Float.atan
+  | "caml_sinh_float" -> Some Stdlib.Float.sinh
+  | "caml_cosh_float" -> Some Stdlib.Float.cosh
+  | "caml_tanh_float" -> Some Stdlib.Float.tanh
+  | "caml_ceil_float" -> Some Stdlib.Float.ceil
+  | "caml_floor_float" -> Some Stdlib.Float.floor
+  | "caml_trunc_float" -> Some Stdlib.Float.trunc
+  | "caml_round_float" -> Some Stdlib.Float.round
+  | "caml_cbrt_float" -> Some Stdlib.Float.cbrt
+  | "caml_abs_float" -> Some Stdlib.Float.abs
+  | _ -> None
+;;
+
+let float_binary = function
+  | "caml_atan2_float" -> Some Stdlib.Float.atan2
+  | "caml_power_float" -> Some Stdlib.Float.pow
+  | "caml_fmod_float" -> Some Stdlib.Float.rem
+  | "caml_hypot_float" -> Some Stdlib.Float.hypot
+  | "caml_copysign_float" -> Some Stdlib.Float.copy_sign
+  | "caml_nextafter_float" -> Some Stdlib.Float.next_after
+  | _ -> None
+;;
+
+(* Boxed integers: [caml_int64_add], [caml_int32_div], ... Values are
+   Int64.t, wrapped to 32 bits for Int32 and Nativeint. *)
+type boxed_kind =
+  | I32
+  | I64
+  | Native
+
+let boxed_op name =
+  let kinds = [ "caml_int32_", I32; "caml_int64_", I64; "caml_nativeint_", Native ] in
+  List.find_map kinds ~f:(fun (prefix, kind) ->
+    Option.map (String.chop_prefix name ~prefix) ~f:(fun op -> kind, op))
+;;
+
+let boxed c ~kind op args =
+  let arg n = List.nth_exn args n in
+  let wrap x =
+    match kind with
+    | I64 -> x
+    | I32 | Native -> Int64.of_int32 (Int64.to_int32_trunc x)
+  in
+  let value v =
+    match kind with
+    | I64 -> int64_value c v
+    | I32 | Native -> Int64.of_int (int32_value c v)
+  in
+  let box x =
+    match kind with
+    | I64 -> int64 c x
+    | I32 -> int32 c ~id:Layout.custom_int32 (Int64.to_int_trunc x)
+    | Native -> int32 c ~id:Layout.custom_nativeint (Int64.to_int_trunc x)
+  in
+  let bits = if (match kind with I64 -> true | _ -> false) then 64 else 32 in
+  let a () = value (arg 0) in
+  let b () = value (arg 1) in
+  let shift f = Return (box (wrap (f (a ()) (int (arg 1) land (bits - 1))))) in
+  let divide f =
+    if Int64.equal (b ()) 0L
+    then Raise (division_by_zero c)
+    else Return (box (wrap (f (a ()) (b ()))))
+  in
+  match op with
+  | "add" -> Return (box (wrap Int64.(a () + b ())))
+  | "sub" -> Return (box (wrap Int64.(a () - b ())))
+  | "mul" -> Return (box (wrap Int64.(a () * b ())))
+  | "div" -> divide Int64.( / )
+  | "mod" -> divide Int64.rem
+  | "and" -> Return (box Int64.(a () land b ()))
+  | "or" -> Return (box Int64.(a () lor b ()))
+  | "xor" -> Return (box Int64.(a () lxor b ()))
+  | "neg" -> Return (box (wrap (Int64.neg (a ()))))
+  | "shift_left" -> shift Int64.shift_left
+  | "shift_right" -> shift Int64.shift_right
+  | "shift_right_unsigned" ->
+    let mask = if bits = 64 then (-1L) else 0xFFFF_FFFFL in
+    shift (fun x n -> Int64.shift_right_logical (Int64.( land ) x mask) n)
+  | "of_int" -> Return (box (wrap (Int64.of_int (int (arg 0)))))
+  | "to_int" -> Return (val_intnat (Int64.to_int_trunc (a ())))
+  | "of_float" -> Return (box (wrap (Int64.of_float (float_value c (arg 0)))))
+  | "to_float" -> Return (float c (Int64.to_float (a ())))
+  | "compare" -> Return (val_int (Int64.compare (a ()) (b ())))
+  | "of_int32" | "of_nativeint" -> Return (box (wrap (Int64.of_int (int32_value c (arg 0)))))
+  | "to_int32" | "to_nativeint" ->
+    Return (int32 c ~id:(if String.equal op "to_int32" then Layout.custom_int32 else Layout.custom_nativeint) (Int64.to_int_trunc (a ())))
+  | "bits_of_float" ->
+    (match kind with
+     | I64 -> Return (box (Int64.bits_of_float (float_value c (arg 0))))
+     | I32 | Native ->
+       Return (box (Int64.of_int32 (Int32.bits_of_float (float_value c (arg 0))))))
+  | "float_of_bits" ->
+    (match kind with
+     | I64 -> Return (float c (Int64.float_of_bits (a ())))
+     | I32 | Native -> Return (float c (Int32.float_of_bits (Int64.to_int32_trunc (a ())))))
+  | "format" ->
+    let fmt = string_value c (arg 0) in
+    let x = value (arg 1) in
+    let conversion = fmt.[String.length fmt - 1] in
+    let x =
+      match conversion, kind with
+      | ('u' | 'x' | 'X' | 'o'), (I32 | Native) -> Int64.(x land 0xFFFF_FFFFL)
+      | _ -> x
+    in
+    let fmt =
+      String.prefix fmt (String.length fmt - 1)
+      ^ (if Char.equal conversion 'u' then "L" ^ "u" else "L" ^ String.of_char conversion)
+    in
+    let fmt = String.substr_replace_all fmt ~pattern:"Lu" ~with_:"Lu" in
+    Return (string c (Printf.sprintf (Stdlib.Scanf.format_from_string fmt "%Ld") x))
+  | "of_string" ->
+    (match
+       match kind with
+       | I64 -> Stdlib.Int64.of_string_opt (string_value c (arg 0))
+       | I32 -> Option.map (Stdlib.Int32.of_string_opt (string_value c (arg 0))) ~f:Int64.of_int32
+       | Native ->
+         Option.map (Stdlib.Int32.of_string_opt (string_value c (arg 0))) ~f:Int64.of_int32
+     with
+     | Some x -> Return (box x)
+     | None ->
+       let prefix = match kind with I64 -> "Int64" | I32 -> "Int32" | Native -> "Nativeint" in
+       Raise (failure c (prefix ^ ".of_string")))
+  | _ -> raise (Unsupported ("caml_" ^ op))
+;;
+
 let run ~(output : output) ~environment c name (args : int list) =
   let arg n = List.nth_exn args n in
   let iarg n = int (arg n) in
@@ -627,20 +778,55 @@ let run ~(output : output) ~environment c name (args : int list) =
   (* Boxed integers *)
   | "caml_int64_float_of_bits" ->
     return (alloc c ~tag:Layout.double_tag [ field c (arg 0) 1; field c (arg 0) 2 ])
-  | "caml_int64_to_int" -> return (val_intnat (Int64.to_int_trunc (int64_value c (arg 0))))
-  | "caml_int64_of_int" -> return (int64 c (Int64.of_int (iarg 0)))
-  | "caml_int32_of_int" -> return (int32 c ~id:Layout.custom_int32 (iarg 0))
-  | "caml_nativeint_of_int" -> return (int32 c ~id:Layout.custom_nativeint (iarg 0))
-  | "caml_int32_to_int" | "caml_nativeint_to_int" ->
-    return (val_intnat (int32_value c (arg 0)))
-  | "caml_int32_shift_left" | "caml_nativeint_shift_left" ->
-    return (int32 c ~id:(field c (arg 0) 0) (int32_value c (arg 0) lsl (iarg 1 land 31)))
-  | "caml_int32_shift_right" | "caml_nativeint_shift_right" ->
-    return (int32 c ~id:(field c (arg 0) 0) (int32_value c (arg 0) asr (iarg 1 land 31)))
-  | "caml_int32_sub" | "caml_nativeint_sub" ->
-    return (int32 c ~id:(field c (arg 0) 0) (int32_value c (arg 0) - int32_value c (arg 1)))
-  | "caml_int32_add" | "caml_nativeint_add" ->
-    return (int32 c ~id:(field c (arg 0) 0) (int32_value c (arg 0) + int32_value c (arg 1)))
+  | "caml_sys_exit" -> Exit (iarg 0)
+  (* Boxed integers. Int32 and Nativeint are both 32-bit here. *)
+  | _ when Option.is_some (boxed_op name) ->
+    let kind, op = Option.value_exn (boxed_op name) in
+    boxed c ~kind op args
+  (* Floats *)
+  | "caml_float_compare" ->
+    return (val_int (Float.compare (float_value c (arg 0)) (float_value c (arg 1))))
+  | "caml_classify_float" ->
+    (* FP_normal, FP_subnormal, FP_zero, FP_infinite, FP_nan *)
+    return
+      (val_int
+         (match Float.classify (float_value c (arg 0)) with
+          | Normal -> 0
+          | Subnormal -> 1
+          | Zero -> 2
+          | Infinite -> 3
+          | Nan -> 4))
+  | "caml_frexp_float" ->
+    let m, e = Stdlib.frexp (float_value c (arg 0)) in
+    let m = float c m in
+    return (alloc c ~tag:0 [ m; val_int e ])
+  | "caml_modf_float" ->
+    let f, i = Stdlib.modf (float_value c (arg 0)) in
+    let f = float c f in
+    let i = float c i in
+    return (alloc c ~tag:0 [ f; i ])
+  | "caml_ldexp_float" -> return (float c (Stdlib.ldexp (float_value c (arg 0)) (iarg 1)))
+  | _ when Option.is_some (float_unary name) ->
+    return (float c (Option.value_exn (float_unary name) (float_value c (arg 0))))
+  | _ when Option.is_some (float_binary name) ->
+    return
+      (float
+         c
+         (Option.value_exn (float_binary name) (float_value c (arg 0)) (float_value c (arg 1))))
+  | "caml_float_of_string" ->
+    (match Stdlib.float_of_string_opt (string_value c (arg 0)) with
+     | Some x -> return (float c x)
+     | None -> Raise (failure c "float_of_string"))
+  | "caml_int_of_string" ->
+    (* OCaml syntax (0x, 0o, 0b, _, sign), into 31 bits as on 32-bit;
+       unsigned hex/octal/binary literals below 2^31 wrap, as in C. *)
+    let str = string_value c (arg 0) in
+    (match Stdlib.int_of_string_opt str with
+     | Some n when n >= Layout.min_int31 && n <= Layout.max_int31 -> return (val_int n)
+     | Some n
+       when String.is_prefix (String.lstrip str) ~prefix:"0" && n > 0 && n < 1 lsl 31 ->
+       return (val_int (Layout.int_of_value ((n lsl 1) lor 1)))
+     | _ -> Raise (failure c "int_of_string"))
   (* Sys: we are 32-bit, little-endian, Unix, bytecode. *)
   | "caml_sys_executable_name" -> return (string c environment.executable_name)
   | "caml_sys_proc_self_exe" ->
@@ -708,4 +894,32 @@ let handle
   match run ~output ~environment c name (arguments ~image ~memory ~pc ~accu ~sp) with
   | result -> result, c.heap
   | exception Need words -> Retry words, heap
+;;
+
+(* The message for an uncaught exception, as runtime/printexc.c's
+   caml_format_exception: the constructor's name and its int or string
+   arguments ("_" for anything else). Match_failure, Assert_failure and
+   Undefined_recursive_module (global slots 7, 10, 11) show their tuple. *)
+let format_exception ~(memory : memory) ~globals exn =
+  let c = { memory; start = 0; heap = 0; limit = 0; globals } in
+  let name constructor = string_value c (field c constructor 0) in
+  if tag c exn <> 0
+  then name exn
+  else (
+    let constructor = field c exn 0 in
+    let special = List.exists [ 7; 10; 11 ] ~f:(fun slot -> predefined c slot = constructor) in
+    let bucket, start =
+      let arg = field c exn 1 in
+      if size c exn = 2 && special && is_block arg && tag c arg = 0 then arg, 0 else exn, 1
+    in
+    let args =
+      List.init (size c bucket - start) ~f:(fun i ->
+        let v = field c bucket (start + i) in
+        if not (is_block v)
+        then Int.to_string (int v)
+        else if tag c v = Layout.string_tag
+        then "\"" ^ string_value c v ^ "\""
+        else "_")
+    in
+    name constructor ^ "(" ^ String.concat ~sep:", " args ^ ")")
 ;;

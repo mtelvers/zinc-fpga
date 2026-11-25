@@ -29,6 +29,10 @@ type outcome =
       }
   | Uncaught_exception of { steps : int } (* and matched the trace up to here *)
   | Out_of_memory of { steps : int }
+  | Exited of
+      { steps : int
+      ; code : int
+      }
   | Unsupported_host_call of
       { step : int
       ; primitive : string
@@ -100,17 +104,22 @@ let run ?(max_cycles = 1_000_000) ?semispace_words ?environment ~byte ~trace () 
         ~reserved:(get o.host_reserved)
         ()
     in
-    let value, signal =
-      match result with
-      | Return v -> v, i.host_continue
-      | Raise exn -> exn, i.host_raise
-      | Retry words -> words, i.host_retry
-    in
-    i.host_result := to_bits value;
-    i.host_heap := to_bits heap;
-    signal := Bits.vdd;
-    Cyclesim.cycle sim;
-    signal := Bits.gnd
+    match result with
+    | Exit code -> Some code
+    | Return _ | Raise _ | Retry _ ->
+      let value, signal =
+        match result with
+        | Return v -> v, i.host_continue
+        | Raise exn -> exn, i.host_raise
+        | Retry words -> words, i.host_retry
+        | Exit _ -> assert false
+      in
+      i.host_result := to_bits value;
+      i.host_heap := to_bits heap;
+      signal := Bits.vdd;
+      Cyclesim.cycle sim;
+      signal := Bits.gnd;
+      None
   in
   (* Describe a core value the way ocamlrund does. *)
   let describe v : Trace.Value.t =
@@ -200,7 +209,8 @@ let run ?(max_cycles = 1_000_000) ?semispace_words ?environment ~byte ~trace () 
     if get o.host_call = 1
     then (
       match host_call () with
-      | () -> loop ~cycles:(cycles + 1) ~steps
+      | None -> loop ~cycles:(cycles + 1) ~steps
+      | Some code -> cycles, Exited { steps; code }
       | exception Host_calls.Unsupported primitive ->
         cycles, Unsupported_host_call { step = steps; primitive })
     else if get o.unimplemented = 1

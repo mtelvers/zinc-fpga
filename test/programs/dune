@@ -445,3 +445,11 @@
    (with-stdout-to
     %{targets}
     (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))
+
+; exit_test is only loaded onto the simulated board (no trace needed).
+
+(rule
+ (targets exit_test.byte)
+ (deps exit_test.ml)
+ (action
+  (run %{bin:ocamlc} -nopervasives -nostdlib -I %{ocaml_where} %{deps} -o %{targets})))

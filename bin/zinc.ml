@@ -91,6 +91,13 @@ let connect link =
   attempt 3
 ;;
 
+(* Exit statuses for what the core can't do yet (the program's own statuses
+   and 2 for an uncaught exception pass through unchanged). *)
+module Exit_status = struct
+  let unimplemented_opcode = 120
+  let unsupported_primitive = 121
+end
+
 let run byte globals =
   let image = Image.create (Bytecode_exe.read byte) in
   with_board (fun link timeout ->
@@ -113,6 +120,7 @@ let run byte globals =
 
     let host_calls = ref 0 in
     link.send Protocol.go;
+    (* Run until the core stops, or the program calls exit. *)
     let rec wait () =
       let s = Protocol.status link in
       if s.host_call
@@ -122,6 +130,7 @@ let run byte globals =
         let read_word, write_word = Protocol.cached_memory link in
         let memory = { Host_calls.read_word; write_word } in
         let result, heap =
+          try
           Host_calls.handle
             ~image
             ~memory
@@ -133,49 +142,92 @@ let run byte globals =
             ~heap:s.heap
             ~reserved:s.host_reserved
             ()
+          with
+          | Failure msg ->
+            Stdio.eprintf
+              "[zinc] host call failed: %s\n%s\n"
+              msg
+              (Sexp.to_string_hum [%sexp (s : Protocol.status)]);
+            raise (Failure msg)
         in
-        link.send
-          (match result with
-           | Return result -> Protocol.host_continue ~result ~heap
-           | Raise exn -> Protocol.host_raise ~exn ~heap
-           | Retry words -> Protocol.host_retry ~words);
-        wait ())
+        match result with
+        | Return result ->
+          link.send (Protocol.host_continue ~result ~heap);
+          wait ()
+        | Raise exn ->
+          link.send (Protocol.host_raise ~exn ~heap);
+          wait ()
+        | Retry words ->
+          link.send (Protocol.host_retry ~words);
+          wait ()
+        | Exit code -> s, Some code)
       else if s.running
       then wait ()
-      else s
+      else s, None
     in
-    let s = wait () in
-    Stdio.Out_channel.flush Stdio.stdout;
-    let t1 = Unix.gettimeofday () in
-    Stdio.eprintf
-      "[zinc] loaded %d words and ran in %.2fs with %d host calls\n"
-      words
-      (t1 -. t0)
-      !host_calls;
-    if s.out_of_memory
-    then Stdio.eprintf "[zinc] stopped at pc %d: out of memory\n" s.pc
-    else if s.uncaught
-    then Stdio.eprintf "[zinc] stopped at pc %d: uncaught exception\n" s.pc
-    else if s.unimplemented
-    then
+    let finish s exit_code =
+      Stdio.Out_channel.flush Stdio.stdout;
+      let t1 = Unix.gettimeofday () in
       Stdio.eprintf
-        "[zinc] stopped at pc %d: opcode %s isn't implemented\n"
-        s.pc
-        (Option.value_map (Opcode.of_int s.opcode) ~default:"?" ~f:Opcode.to_string)
-    else
-      Stdio.eprintf
-        "[zinc] halted after %d instructions in %d cycles, %d garbage collections\n"
-        s.steps
-        s.cycles
-        s.collections;
-    let read_word = Protocol.peek link in
-    List.iter globals ~f:(fun n ->
-      let v = Heap.global ~read_word ~globals:s.globals n in
-      Stdio.print_s [%sexp (("global " ^ Int.to_string n) : string), (v : Heap.value)];
-      (* Show a top-level integer result on the 7-segment display. *)
-      match v with
-      | Block { fields = Int r :: _; _ } -> link.send (Protocol.set Display r)
-      | _ -> ()))
+        "[zinc] loaded %d words and ran in %.2fs with %d host calls\n"
+        words
+        (t1 -. t0)
+        !host_calls;
+      (* Exit statuses: the program's own, 2 for an uncaught exception or
+         out of memory (as ocamlrun), and ours for things the core can't
+         do yet. *)
+      let status =
+        match exit_code with
+        | Some code ->
+          Stdio.eprintf "[zinc] exit %d after %d instructions\n" code s.Protocol.steps;
+          code
+        | None ->
+          if s.out_of_memory
+          then (
+            Stdio.eprintf "Fatal error: out of memory\n";
+            2)
+          else if s.uncaught
+          then (
+            let read_word, write_word = Protocol.cached_memory link in
+            let exn =
+              Host_calls.format_exception
+                ~memory:{ Host_calls.read_word; write_word }
+                ~globals:s.globals
+                s.accu
+            in
+            Stdio.eprintf "Fatal error: exception %s\n" exn;
+            2)
+          else if s.unimplemented
+          then (
+            Stdio.eprintf
+              "[zinc] stopped at pc %d: opcode %s isn't implemented\n"
+              s.pc
+              (Option.value_map (Opcode.of_int s.opcode) ~default:"?" ~f:Opcode.to_string);
+            Exit_status.unimplemented_opcode)
+          else (
+            Stdio.eprintf
+              "[zinc] halted after %d instructions in %d cycles, %d garbage collections\n"
+              s.steps
+              s.cycles
+              s.collections;
+            0)
+      in
+      let read_word = Protocol.peek link in
+      List.iter globals ~f:(fun n ->
+        let v = Heap.global ~read_word ~globals:s.globals n in
+        Stdio.print_s [%sexp (("global " ^ Int.to_string n) : string), (v : Heap.value)];
+        (* Show a top-level integer result on the 7-segment display. *)
+        match v with
+        | Block { fields = Int r :: _; _ } -> link.send (Protocol.set Display r)
+        | _ -> ());
+      status
+    in
+    match wait () with
+    | s, exit_code -> finish s exit_code
+    | exception Host_calls.Unsupported name ->
+      Stdio.Out_channel.flush Stdio.stdout;
+      Stdio.eprintf "[zinc] C primitive %s isn't supported\n" name;
+      Exit_status.unsupported_primitive)
 ;;
 
 let ping () =
@@ -202,6 +254,6 @@ let () =
       | _ -> usage ()
     in
     let globals = globals rest in
-    run byte globals
+    Stdlib.exit (run byte globals)
   | _ -> usage ()
 ;;

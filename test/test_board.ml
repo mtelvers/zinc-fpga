@@ -100,3 +100,25 @@ let%expect_test "block read returns the same words as single peeks" =
   Stdio.print_s [%sexp (Array.equal Int.equal block single : bool), (block : int array)];
   [%expect {| (true (13312 1088 1120 1148 1172 1208)) |}]
 ;;
+
+let%expect_test "a program can start after the last one exited during a host call" =
+  let link = simulated_link () in
+  let exit_image = Image.create (Bytecode_exe.read "programs/exit_test.byte") in
+  Protocol.load link exit_image;
+  link.send Protocol.go;
+  let rec until_paused () =
+    let s = Protocol.status link in
+    if s.host_call then s else until_paused ()
+  in
+  let s = until_paused () in
+  Stdio.printf "first program paused in a host call: %b\n" s.host_call;
+  (* The host sees caml_sys_exit and stops; the next program must still run. *)
+  let image = Image.create (Bytecode_exe.read "programs/arith.byte") in
+  Protocol.load link image;
+  let status = Protocol.run link in
+  Stdio.print_s [%sexp (status.halted : bool), (status.steps : int)];
+  [%expect {|
+    first program paused in a host call: true
+    (true 10)
+    |}]
+;;
