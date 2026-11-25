@@ -5,6 +5,7 @@
   (deps
    (glob_files programs/*.byte)
    (glob_files programs/*.trace)
+   programs/gcstress.byte
    ../tools/i686/ocamlrund))
  (preprocess
   (pps ppx_jane ppx_expect)))

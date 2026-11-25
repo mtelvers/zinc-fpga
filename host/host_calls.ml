@@ -166,7 +166,10 @@ let float_value c v = Int64.float_of_bits (double_bits c ~word:(word_of v))
 let format_float fmt x = Printf.sprintf (Stdlib.Scanf.format_from_string fmt "%f") x
 
 (* Channels *)
-let channel c ~fd = alloc c ~tag:Layout.custom_tag [ Layout.custom_channel; val_int fd ]
+(* [custom_channel; fd; buffered] *)
+let channel c ~fd =
+  alloc c ~tag:Layout.custom_tag [ Layout.custom_channel; val_int fd; bool true ]
+;;
 let channel_fd c chan = int (field c chan 1)
 
 (* caml_format_int: OCaml's format string (like "%d", "%5x", "%-3u") applied
@@ -930,14 +933,25 @@ let run ~(output : output) ~environment c name (args : int list) =
     let v = arg 0 in
     return (val_int (if Layout.is_int v then 1000 else if Layout.is_code_pointer v then 1001 else tag c v))
   | "caml_obj_block" ->
-    (* caml_alloc: an atom when empty; fields () when scanned, else 0. *)
+    (* caml_alloc: an atom when empty; fields () when scanned, else 0.
+       Custom blocks, empty strings and closures without room for their
+       closure info are refused, as in runtime/obj.c. *)
     let t = iarg 0
     and n = iarg 1 in
-    if n = 0
+    if t = Layout.custom_tag
+       || (t = Layout.string_tag && n = 0)
+       || (t = Layout.closure_tag && n < 2)
+    then Raise (invalid_argument c "Obj.new_block")
+    else if n = 0
     then return (Layout.atom t)
-    else
-      return
-        (alloc c ~tag:t (List.init n ~f:(fun _ -> if t < Layout.no_scan_tag then unit else 0)))
+    else (
+      let fields = List.init n ~f:(fun _ -> if t < Layout.no_scan_tag then unit else 0) in
+      let fields =
+        if t = Layout.closure_tag
+        then List.mapi fields ~f:(fun i x -> if i = 1 then Layout.closinfo ~arity:0 ~delta:2 else x)
+        else fields
+      in
+      return (alloc c ~tag:t fields))
   | "caml_obj_with_tag" ->
     let v = arg 1 in
     let n = size c v in
@@ -975,6 +989,77 @@ let run ~(output : output) ~environment c name (args : int list) =
       set_field c dummy 0 v;
       c.memory.write_word (word_of dummy - 1) (Layout.header ~size:1 ~tag:250));
     return unit
+  (* Lazy (runtime/obj.c): Lazy_tag 246, Forcing_tag 244, Forward_tag 250 *)
+  | "caml_lazy_update_to_forcing" ->
+    let v = arg 0 in
+    if is_block v && tag c v = 246
+    then (
+      c.memory.write_word (word_of v - 1) (Layout.header ~size:(size c v) ~tag:244);
+      return (val_int 0))
+    else return (val_int 1)
+  | "caml_lazy_reset_to_lazy" ->
+    c.memory.write_word (word_of (arg 0) - 1) (Layout.header ~size:(size c (arg 0)) ~tag:246);
+    return unit
+  | "caml_lazy_update_to_forward" ->
+    c.memory.write_word (word_of (arg 0) - 1) (Layout.header ~size:(size c (arg 0)) ~tag:250);
+    return unit
+  (* Array.blit and friends (runtime/array.c), flat float arrays included *)
+  | "caml_array_blit" | "caml_floatarray_blit" | "caml_uniform_array_blit" ->
+    (* (src, src_pos, dst, dst_pos, len), overlapping like memmove *)
+    let src = arg 0
+    and dst = arg 2 in
+    let words = if tag c src = double_array_tag then 2 else 1 in
+    let from = words * iarg 1
+    and to_ = words * iarg 3
+    and n = words * iarg 4 in
+    let values = List.init n ~f:(fun k -> field c src (from + k)) in
+    List.iteri values ~f:(fun k v -> set_field c dst (to_ + k) v);
+    return unit
+  | "caml_array_fill" | "caml_floatarray_fill" | "caml_uniform_array_fill" ->
+    let a = arg 0 in
+    let v = arg 3 in
+    if tag c a = double_array_tag
+    then
+      for k = iarg 1 to iarg 1 + iarg 2 - 1 do
+        set_field c a (2 * k) (field c v 0);
+        set_field c a ((2 * k) + 1) (field c v 1)
+      done
+    else
+      for k = iarg 1 to iarg 1 + iarg 2 - 1 do
+        set_field c a k v
+      done;
+    return unit
+  | "caml_array_sub" | "caml_floatarray_sub" | "caml_uniform_array_sub" ->
+    let a = arg 0 in
+    let words = if tag c a = double_array_tag then 2 else 1 in
+    let n = words * iarg 2 in
+    if n = 0
+    then return (Layout.atom 0)
+    else return (alloc c ~tag:(tag c a) (List.init n ~f:(fun k -> field c a ((words * iarg 1) + k))))
+  | "caml_array_append" | "caml_floatarray_append" | "caml_uniform_array_append" ->
+    let a = arg 0
+    and b = arg 1 in
+    let all = List.init (size c a) ~f:(field c a) @ List.init (size c b) ~f:(field c b) in
+    let t = if size c a > 0 then tag c a else tag c b in
+    if List.is_empty all then return (Layout.atom 0) else return (alloc c ~tag:t all)
+  | "caml_array_of_uniform_array" ->
+    (* Flatten an array of boxed floats; anything else is already right. *)
+    let a = arg 0 in
+    let n = size c a in
+    if n > 0 && is_block (field c a 0) && tag c (field c a 0) = Layout.double_tag
+    then
+      return
+        (alloc
+           c
+           ~tag:double_array_tag
+           (List.concat_map (List.init n ~f:(field c a)) ~f:(fun v -> [ field c v 0; field c v 1 ])))
+    else return a
+  | "caml_md5_bytes" ->
+    let str = string_value c (arg 0) in
+    return (string c (Stdlib.Digest.substring str (iarg 1) (iarg 2)))
+  | "caml_signbit_float" ->
+    (* The sign bit itself, so -0. and -nan count as negative. *)
+    return (bool Int64.(bits_of_float (float_value c (arg 0)) < 0L))
   (* Arrays of floats (flat), uninitialised *)
   | "caml_floatarray_create" | "caml_array_create_float" ->
     let n = iarg 0 in
@@ -1063,8 +1148,10 @@ let run ~(output : output) ~environment c name (args : int list) =
   | "caml_gc_major_slice" ->
     return (val_int 0)
   | "caml_gc_tweak_get" -> return (val_int 0)
-  | "caml_ml_set_buffered" -> return unit
-  | "caml_ml_is_buffered" -> return (bool true)
+  | "caml_ml_set_buffered" ->
+    set_field c (arg 0) 2 (arg 1);
+    return unit
+  | "caml_ml_is_buffered" -> return (field c (arg 0) 2)
   | "caml_ml_mutex_new" -> return (alloc c ~tag:Layout.custom_tag [ Layout.custom_mutex; val_int 0 ])
   | "caml_ml_mutex_lock" | "caml_ml_mutex_unlock" -> return unit
   | "caml_ml_mutex_try_lock" -> return (bool true)

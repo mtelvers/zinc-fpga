@@ -122,3 +122,21 @@ let%expect_test "a program can start after the last one exited during a host cal
     (true 10)
     |}]
 ;;
+
+let%expect_test "reset stops an abandoned program so the next one runs" =
+  let link = simulated_link () in
+  (* A long-running program, started and then abandoned. *)
+  Protocol.load link (Image.create (Bytecode_exe.read "programs/gcstress.byte"));
+  link.send Protocol.go;
+  let busy = Protocol.status link in
+  Stdio.printf "abandoned program running: %b\n" busy.running;
+  link.send Protocol.reset_core;
+  let image = Image.create (Bytecode_exe.read "programs/arith.byte") in
+  Protocol.load link image;
+  let status = Protocol.run link in
+  Stdio.print_s [%sexp (status.halted : bool), (status.steps : int)];
+  [%expect {|
+    abandoned program running: true
+    (true 10)
+    |}]
+;;

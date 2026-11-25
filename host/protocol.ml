@@ -68,6 +68,10 @@ let write_data ~address word = packet 'D' ~address ~data:word
 let set register v = packet 'R' ~address:(register_index register) ~data:v
 let go = packet 'G' ~address:0 ~data:0
 
+(* Stop the core, whatever it is doing: e.g. a program a previous zinc
+   started and then abandoned. *)
+let reset_core = packet 'X' ~address:0 ~data:0
+
 (* Finish a host call: set the heap pointer, then resume with [result]. *)
 let host_continue ~result ~heap =
   set Host_heap heap ^ packet 'K' ~address:0 ~data:result

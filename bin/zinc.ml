@@ -102,6 +102,7 @@ let run byte globals =
   let image = Image.create (Bytecode_exe.read byte) in
   with_board (fun link timeout ->
     connect link;
+    link.send Protocol.reset_core;
     let t0 = Unix.gettimeofday () in
     Protocol.load link image;
     (* Everything just sent has to cross the serial line before the board can

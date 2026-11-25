@@ -23,6 +23,7 @@
         pointer (which the collector moves), sp, the heap pointer, and the
         heap words reserved for the current host call
    'P'  ping                                        -> "ZINC"
+   'X'  reset the core, whatever it is doing (memory is left alone)
 
    Replies are big-endian too. Memory can only be written or read while the
    core is stopped. If a packet stops part-way (no byte for [timeout] cycles),
@@ -108,6 +109,7 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
   let host_continue = Variable.wire ~default:gnd in
   let host_raise = Variable.wire ~default:gnd in
   let host_retry = Variable.wire ~default:gnd in
+  let core_reset = Variable.wire ~default:gnd in
   let code_we = Variable.wire ~default:gnd in
   let data_we = Variable.wire ~default:gnd in
   let send = Variable.wire ~default:gnd in
@@ -117,7 +119,7 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
   let core =
     Core.create
       { Core.I.clock = i.clock
-      ; clear = reset
+      ; clear = reset |: core_reset.value
       ; start = start.value
       ; init_sp = init_sp.value
       ; init_heap = init_heap.value
@@ -235,6 +237,7 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
                            ; core.heap
                            ; core.host_reserved
                            ]) )
+                ; char 'X', [ core_reset <-- vdd ] @ done_
                 ; ( char 'P'
                   , [ received <--. 0 ]
                     @ reply ~bytes:4 (concat_msb (List.map [ 'Z'; 'I'; 'N'; 'C' ] ~f:char)) )
@@ -242,7 +245,7 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
             ; (* Unknown command: drop it. *)
               when_
                 (List.fold
-                   [ 'C'; 'D'; 'R'; 'G'; 'K'; 'M'; 'B'; 'S'; 'P' ]
+                   [ 'C'; 'D'; 'R'; 'G'; 'K'; 'M'; 'B'; 'S'; 'P'; 'X' ]
                    ~init:vdd
                    ~f:(fun acc c -> acc &: (command <>: char c)))
                 done_
