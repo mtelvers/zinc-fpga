@@ -80,6 +80,11 @@ let custom_int64 = val_int (Char.to_int 'j')
 let custom_int32 = val_int (Char.to_int 'i')
 let custom_nativeint = val_int (Char.to_int 'n')
 let custom_channel = val_int (Char.to_int 'c') (* field 1: the fd, as an int *)
+
+(* A 1-D bigarray: [custom_bigarray; kind; layout; length; data...], the
+   elements packed little-endian into the following words. *)
+let custom_bigarray = val_int (Char.to_int 'b')
+let custom_mutex = val_int (Char.to_int 'm')
 let infix_tag = 249
 
 (* Make_closinfo(arity, delta) for 32-bit, from runtime/caml/mlvalues.h. *)

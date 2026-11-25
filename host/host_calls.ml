@@ -577,11 +577,13 @@ let boxed c ~kind op args =
       | ('u' | 'x' | 'X' | 'o'), (I32 | Native) -> Int64.(x land 0xFFFF_FFFFL)
       | _ -> x
     in
-    let fmt =
-      String.prefix fmt (String.length fmt - 1)
-      ^ (if Char.equal conversion 'u' then "L" ^ "u" else "L" ^ String.of_char conversion)
+    (* The format may already carry a size modifier (l, L or n): replace it
+       with OCaml's L for an int64 argument. *)
+    let flags =
+      String.rstrip (String.prefix fmt (String.length fmt - 1)) ~drop:(fun ch ->
+        Char.equal ch 'l' || Char.equal ch 'L' || Char.equal ch 'n')
     in
-    let fmt = String.substr_replace_all fmt ~pattern:"Lu" ~with_:"Lu" in
+    let fmt = flags ^ "L" ^ String.of_char conversion in
     Return (string c (Printf.sprintf (Stdlib.Scanf.format_from_string fmt "%Ld") x))
   | "of_string" ->
     (match
@@ -596,6 +598,150 @@ let boxed c ~kind op args =
        let prefix = match kind with I64 -> "Int64" | I32 -> "Int32" | Native -> "Nativeint" in
        Raise (failure c (prefix ^ ".of_string")))
   | _ -> raise (Unsupported ("caml_" ^ op))
+;;
+
+(* Bigarrays (1-D): [custom_bigarray; kind; layout; length; data words...].
+   Kinds as in Bigarray: 0 float32, 1 float64, 2 sint8, 3 uint8, 4 sint16,
+   5 uint16, 6 int32, 7 int64, 8 caml_int, 9 nativeint, 12 char. *)
+module Bigarray = struct
+  let element_bytes = function
+    | 0 | 6 | 8 | 9 -> 4
+    | 1 | 7 -> 8
+    | 2 | 3 | 12 -> 1
+    | 4 | 5 -> 2
+    | kind -> raise (Unsupported (Printf.sprintf "bigarray kind %d" kind))
+  ;;
+
+  let kind c ba = int (field c ba 1)
+  let layout c ba = int (field c ba 2)
+  let length c ba = int (field c ba 3)
+  let data_word = 4
+
+  (* Read [n] bytes at byte offset [ofs] of the data, little-endian. *)
+  let read c ba ~ofs ~n =
+    List.fold (List.init n ~f:Fn.id) ~init:0L ~f:(fun acc k ->
+      let byte_ofs = ofs + k in
+      let w = field c ba (data_word + (byte_ofs / 4)) in
+      let byte = (w lsr (8 * (byte_ofs % 4))) land 0xFF in
+      let shift = 8 * k in
+      Int64.(acc lor shift_left (of_int byte) shift))
+  ;;
+
+  let write c ba ~ofs ~n x =
+    for k = 0 to n - 1 do
+      let byte_ofs = ofs + k in
+      let i = data_word + (byte_ofs / 4) in
+      let shift = 8 * (byte_ofs % 4) in
+      let byte_shift = 8 * k in
+      let byte = Int64.(to_int_trunc (shift_right_logical x byte_shift)) land 0xFF in
+      let w = field c ba i in
+      set_field c ba i (w land lnot (0xFF lsl shift) lor (byte lsl shift))
+    done
+  ;;
+
+  let create c ~kind ~layout ~length =
+    let bytes = length * element_bytes kind in
+    let words = (bytes + 3) / 4 in
+    alloc
+      c
+      ~tag:Layout.custom_tag
+      ([ Layout.custom_bigarray; val_int kind; val_int layout; val_int length ]
+       @ List.init words ~f:(fun _ -> 0))
+  ;;
+
+  (* The element at (0-based) [i] as an OCaml value, and back. *)
+  let get c ba i =
+    let k = kind c ba in
+    let n = element_bytes k in
+    let x = read c ba ~ofs:(i * n) ~n in
+    let sign bits =
+      let unused = 64 - bits in
+      Int64.(shift_right (shift_left x unused) unused)
+    in
+    match k with
+    | 0 -> float c (Int32.float_of_bits (Int64.to_int32_trunc x))
+    | 1 -> float c (Int64.float_of_bits x)
+    | 2 -> val_int (Int64.to_int_trunc (sign 8))
+    | 4 -> val_int (Int64.to_int_trunc (sign 16))
+    | 3 | 5 | 12 -> val_int (Int64.to_int_trunc x)
+    | 6 -> int32 c ~id:Layout.custom_int32 (Int64.to_int_trunc x)
+    | 7 -> int64 c x
+    | 8 -> val_intnat (Int64.to_int_trunc x)
+    | 9 -> int32 c ~id:Layout.custom_nativeint (Int64.to_int_trunc x)
+    | _ -> raise (Unsupported "bigarray kind")
+  ;;
+
+  let set c ba i v =
+    let k = kind c ba in
+    let n = element_bytes k in
+    let x =
+      match k with
+      | 0 -> Int64.of_int32 (Int32.bits_of_float (float_value c v))
+      | 1 -> Int64.bits_of_float (float_value c v)
+      | 2 | 3 | 4 | 5 | 12 | 8 -> Int64.of_int (int v)
+      | 6 | 9 -> Int64.of_int (int32_value c v)
+      | 7 -> int64_value c v
+      | _ -> raise (Unsupported "bigarray kind")
+    in
+    write c ba ~ofs:(i * n) ~n x
+  ;;
+
+  (* Fortran layout (1) indexes from 1. *)
+  let index c ba i = if layout c ba = 1 then i - 1 else i
+end
+
+(* caml_lxm_next, from runtime/prng.c: the state is an Int64 bigarray
+   [a; s; x0; x1]. *)
+let lxm_next c ba =
+  let get i = Bigarray.read c ba ~ofs:(8 * i) ~n:8 in
+  let set i x = Bigarray.write c ba ~ofs:(8 * i) ~n:8 x in
+  let open Int64 in
+  let a = get 0
+  and s = get 1
+  and x0 = get 2
+  and x1 = get 3 in
+  let mix z = (z lxor shift_right_logical z 32) * 0xdaba0b6eb09322e3L in
+  let z = s + x0 in
+  let z = mix (mix z) in
+  let z = z lxor shift_right_logical z 32 in
+  set 1 ((s * 0xd1342543de82ef95L) + a);
+  let rotl x k = shift_left x k lor shift_right_logical x (Int.( - ) 64 k) in
+  let q1 = x1 lxor x0 in
+  let q0 = rotl x0 24 in
+  let q0 = q0 lxor q1 lxor shift_left q1 16 in
+  let q1 = rotl q1 37 in
+  set 2 q0;
+  set 3 q1;
+  int64 c z
+;;
+
+(* The bytes of a string as a little-endian integer, for the
+   caml_{string,bytes}_{get,set}{16,32,64} primitives. *)
+let bytes_get c v ~pos ~n =
+  let str = string_value c v in
+  if pos < 0 || pos + n > String.length str
+  then None
+  else
+    Some
+      (List.fold (List.init n ~f:Fn.id) ~init:0L ~f:(fun acc k ->
+         let shift = 8 * k in
+         let byte = Char.to_int str.[pos + k] in
+         Int64.(acc lor shift_left (of_int byte) shift)))
+;;
+
+let bytes_set c v ~pos ~n x =
+  let b = Bytes.of_string (string_value c v) in
+  if pos < 0 || pos + n > Bytes.length b
+  then false
+  else (
+    for k = 0 to n - 1 do
+      Bytes.set
+        b
+        (pos + k)
+        (Char.of_int_exn (Int64.to_int_trunc (Int64.shift_right_logical x (8 * k)) land 0xFF))
+    done;
+    write_string c v (Bytes.to_string b);
+    true)
 ;;
 
 let run ~(output : output) ~environment c name (args : int list) =
@@ -779,6 +925,158 @@ let run ~(output : output) ~environment c name (args : int list) =
   | "caml_int64_float_of_bits" ->
     return (alloc c ~tag:Layout.double_tag [ field c (arg 0) 1; field c (arg 0) 2 ])
   | "caml_sys_exit" -> Exit (iarg 0)
+  (* Obj and let rec (runtime/obj.c) *)
+  | "caml_obj_tag" ->
+    let v = arg 0 in
+    return (val_int (if Layout.is_int v then 1000 else if Layout.is_code_pointer v then 1001 else tag c v))
+  | "caml_obj_block" ->
+    (* caml_alloc: an atom when empty; fields () when scanned, else 0. *)
+    let t = iarg 0
+    and n = iarg 1 in
+    if n = 0
+    then return (Layout.atom t)
+    else
+      return
+        (alloc c ~tag:t (List.init n ~f:(fun _ -> if t < Layout.no_scan_tag then unit else 0)))
+  | "caml_obj_with_tag" ->
+    let v = arg 1 in
+    let n = size c v in
+    if n = 0 then return (Layout.atom (iarg 0)) else return (alloc c ~tag:(iarg 0) (List.init n ~f:(field c v)))
+  | "caml_alloc_dummy" ->
+    let n = iarg 0 in
+    return (if n = 0 then Layout.atom 0 else alloc c ~tag:0 (List.init n ~f:(fun _ -> unit)))
+  | "caml_alloc_dummy_float" ->
+    let n = 2 * iarg 0 in
+    return (if n = 0 then Layout.atom 0 else alloc c ~tag:0 (List.init n ~f:(fun _ -> unit)))
+  | "caml_alloc_dummy_lazy" -> return (alloc c ~tag:0 [ unit ])
+  | "caml_update_dummy" ->
+    (* Give the dummy the new value's tag and contents. *)
+    let dummy = arg 0
+    and v = arg 1 in
+    if size c dummy > 0
+    then (
+      let n = size c v in
+      c.memory.write_word (word_of dummy - 1) (Layout.header ~size:(size c dummy) ~tag:(tag c v));
+      for i = 0 to n - 1 do
+        set_field c dummy i (field c v i)
+      done);
+    return unit
+  | "caml_update_dummy_lazy" ->
+    let dummy = arg 0
+    and v = arg 1 in
+    let t = if Layout.is_int v then 1000 else tag c v in
+    if t = 246 || t = 244 || t = 250 (* Lazy, Forcing, Forward *)
+    then (
+      c.memory.write_word (word_of dummy - 1) (Layout.header ~size:(size c dummy) ~tag:t);
+      for i = 0 to size c v - 1 do
+        set_field c dummy i (field c v i)
+      done)
+    else (
+      set_field c dummy 0 v;
+      c.memory.write_word (word_of dummy - 1) (Layout.header ~size:1 ~tag:250));
+    return unit
+  (* Arrays of floats (flat), uninitialised *)
+  | "caml_floatarray_create" | "caml_array_create_float" ->
+    let n = iarg 0 in
+    return
+      (if n = 0 then Layout.atom 0 else alloc c ~tag:double_array_tag (List.init (2 * n) ~f:(fun _ -> 0)))
+  (* Bigarrays and Random *)
+  | "caml_ba_create" ->
+    (* (kind, layout, dims): 1-D only *)
+    let dims = arg 2 in
+    if size c dims <> 1 then raise (Unsupported "caml_ba_create: more than one dimension");
+    return (Bigarray.create c ~kind:(iarg 0) ~layout:(iarg 1) ~length:(int (field c dims 0)))
+  | "caml_ba_get_1" | "caml_ba_unsafe_get_1" ->
+    let ba = arg 0 in
+    let i = Bigarray.index c ba (iarg 1) in
+    if i < 0 || i >= Bigarray.length c ba
+    then Raise (invalid_argument c "index out of bounds")
+    else return (Bigarray.get c ba i)
+  | "caml_ba_set_1" | "caml_ba_unsafe_set_1" ->
+    let ba = arg 0 in
+    let i = Bigarray.index c ba (iarg 1) in
+    if i < 0 || i >= Bigarray.length c ba
+    then Raise (invalid_argument c "index out of bounds")
+    else (
+      Bigarray.set c ba i (arg 2);
+      return unit)
+  | "caml_ba_dim_1" -> return (val_int (Bigarray.length c (arg 0)))
+  | "caml_ba_dim" -> return (val_int (Bigarray.length c (arg 0)))
+  | "caml_ba_num_dims" -> return (val_int 1)
+  | "caml_ba_kind" -> return (val_int (Bigarray.kind c (arg 0)))
+  | "caml_ba_layout" -> return (val_int (Bigarray.layout c (arg 0)))
+  | "caml_ba_blit" ->
+    let src = arg 0
+    and dst = arg 1 in
+    let n = Bigarray.length c src * Bigarray.element_bytes (Bigarray.kind c src) in
+    Bigarray.write c dst ~ofs:0 ~n:0 0L;
+    for k = 0 to n - 1 do
+      Bigarray.write c dst ~ofs:k ~n:1 (Bigarray.read c src ~ofs:k ~n:1)
+    done;
+    return unit
+  | "caml_ba_fill" ->
+    let ba = arg 0 in
+    for i = 0 to Bigarray.length c ba - 1 do
+      Bigarray.set c ba i (arg 1)
+    done;
+    return unit
+  | "caml_lxm_next" -> return (lxm_next c (arg 0))
+  | "caml_md5_string" ->
+    let str = string_value c (arg 0) in
+    return (string c (Stdlib.Digest.substring str (iarg 1) (iarg 2)))
+  | "caml_sys_random_seed" ->
+    return (alloc c ~tag:0 (List.init 12 ~f:(fun _ -> val_int (Random.bits ()))))
+  (* Bytes and strings as little-endian integers *)
+  | "caml_string_get16" | "caml_bytes_get16" | "caml_string_get32" | "caml_bytes_get32"
+  | "caml_string_get64" | "caml_bytes_get64" ->
+    let n = if String.is_suffix name ~suffix:"16" then 2 else if String.is_suffix name ~suffix:"32" then 4 else 8 in
+    (match bytes_get c (arg 0) ~pos:(iarg 1) ~n with
+     | None -> Raise (invalid_argument c "index out of bounds")
+     | Some x ->
+       (match n with
+        | 2 -> return (val_int (Int64.to_int_trunc x))
+        | 4 -> return (int32 c ~id:Layout.custom_int32 (Int64.to_int_trunc x))
+        | _ -> return (int64 c x)))
+  | "caml_bytes_set16" | "caml_bytes_set32" | "caml_bytes_set64" ->
+    let n = if String.is_suffix name ~suffix:"16" then 2 else if String.is_suffix name ~suffix:"32" then 4 else 8 in
+    let x =
+      match n with
+      | 2 -> Int64.of_int (iarg 2)
+      | 4 -> Int64.of_int (int32_value c (arg 2))
+      | _ -> int64_value c (arg 2)
+    in
+    if bytes_set c (arg 0) ~pos:(iarg 1) ~n x
+    then return unit
+    else Raise (invalid_argument c "index out of bounds")
+  | "caml_bswap16" ->
+    let x = iarg 0 in
+    return (val_int (((x land 0xFF) lsl 8) lor ((x lsr 8) land 0xFF)))
+  (* Single-domain runtime: GC statistics are zero, mutexes always free. *)
+  | "caml_gc_minor_words" -> return (float c 0.)
+  | "caml_gc_counters" ->
+    let f () = float c 0. in
+    let a = f () in
+    let b = f () in
+    let d = f () in
+    return (alloc c ~tag:0 [ a; b; d ])
+  | "caml_gc_full_major" | "caml_gc_minor" | "caml_gc_major" | "caml_gc_compaction"
+  | "caml_gc_major_slice" ->
+    return (val_int 0)
+  | "caml_gc_tweak_get" -> return (val_int 0)
+  | "caml_ml_set_buffered" -> return unit
+  | "caml_ml_is_buffered" -> return (bool true)
+  | "caml_ml_mutex_new" -> return (alloc c ~tag:Layout.custom_tag [ Layout.custom_mutex; val_int 0 ])
+  | "caml_ml_mutex_lock" | "caml_ml_mutex_unlock" -> return unit
+  | "caml_ml_mutex_try_lock" -> return (bool true)
+  | "caml_ml_condition_new" -> return (alloc c ~tag:Layout.custom_tag [ Layout.custom_mutex; val_int 1 ])
+  | "caml_ml_condition_signal" | "caml_ml_condition_broadcast" -> return unit
+  | "caml_get_exception_raw_backtrace" -> return (Layout.atom 0)
+  | "caml_record_backtrace" -> return unit
+  | "caml_backtrace_status" -> return (bool false)
+  | "caml_sys_argv" ->
+    let exe = string c environment.executable_name in
+    return (alloc c ~tag:0 [ exe ])
+  | "caml_sys_temp_dir_name" -> return (string c "/tmp")
   (* Boxed integers. Int32 and Nativeint are both 32-bit here. *)
   | _ when Option.is_some (boxed_op name) ->
     let kind, op = Option.value_exn (boxed_op name) in
