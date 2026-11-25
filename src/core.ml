@@ -89,6 +89,7 @@ module O = struct
     ; pc : 'a [@bits 32]
     ; accu : 'a [@bits 32]
     ; sp : 'a [@bits 32]
+    ; stack_high : 'a [@bits 32] (* the current stack's high end (its record) *)
     ; env : 'a [@bits 32]
     ; opcode : 'a [@bits 8]
     ; peek_data : 'a [@bits 32] (* data[peek_addr], one cycle later *)
@@ -128,6 +129,33 @@ module State = struct
     | Raise2
     | Raise3
     | Raise4
+    | Fiber_parent
+    | Parent0
+    | Parent1
+    | Parent2
+    | Parent3
+    | Parent4
+    | Perform1
+    | Perform2
+    | Resume1
+    | Resume2
+    | Resume3
+    | Resume4
+    | Resume5
+    | Resume6
+    | Reperform1
+    | Reperform2
+    | Reperform3
+    | Method_meths
+    | Method_count
+    | Method_loop
+    | Method_compare
+    | Method_found
+    | Reperform_read
+    | Reperform_unhandled
+    | Gc_slot
+    | Gc_slot_live
+    | Gc_slot_sp
     | Divide
     | Divide_done
     | Switch_tag
@@ -270,6 +298,10 @@ module After = struct
   let jump = 1
   let return = 2
   let closurerec = 3 (* more functions of a CLOSUREREC to fill in *)
+  let perform = 4 (* the second half of PERFORM's writes *)
+  let parent = 5 (* switch to the parent stack *)
+  let reperform = 6 (* REPERFORMTERM's last write, then the parent *)
+  let resume = 7 (* switch to the resumed stack *)
 end
 
 let op o = of_int ~width:8 (Opcode.to_int o)
@@ -294,17 +326,36 @@ let closinfo ~delta = of_int ~width:w (Layout.closinfo ~arity:0 ~delta)
 (* Make_closinfo(0, delta) for a [delta] known only at run time. *)
 let closinfo_of delta = sll delta 1 |: one w
 let infix_tag = of_int ~width:w Layout.infix_tag
-let stack_top = of_int ~width:w Layout.stack_top
 
 (* The lowest sp an instruction may start with: the bottom of the stack plus
-   room for the largest single push (RESTART re-pushing its arguments). *)
-let stack_limit = of_int ~width:w (Layout.stack_top - Layout.stack_words + 256)
+   room for the largest single push (RESTART re-pushing its arguments). A
+   fiber's stack, much smaller, keeps less in reserve. *)
+let main_limit = Layout.stack_top - Layout.main_stack_words + 256
+let fiber_margin = 64
+let limit_of r =
+  mux2
+    (r ==:. Layout.main_record)
+    (of_int ~width:w main_limit)
+    (r +:. (Layout.record_words - Layout.fiber_words + fiber_margin))
+;;
+
+let stack_handle r = pointer r +:. 1
+
+(* The record of fiber slot [s], or of the main stack for s = fiber_slots. *)
+let record_of_slot s =
+  let log2 = Int.ceil_log2 Layout.fiber_words in
+  assert (1 lsl log2 = Layout.fiber_words);
+  mux2
+    (s ==:. Layout.fiber_slots)
+    (of_int ~width:w Layout.main_record)
+    (of_int ~width:w (Layout.fiber_base - Layout.record_words) +: sll (s +:. 1) log2)
+;;
 
 (* Heap words a host call may allocate. *)
 let host_reserve = 256
 
 let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
-  assert ((2 * semispace_words) + Layout.heap_start <= Layout.stack_top - Layout.stack_words);
+  assert ((2 * semispace_words) + Layout.heap_start <= Layout.fiber_base);
   let open Always in
   let spec = Reg_spec.create ~clock:i.clock ~clear:i.clear () in
   let sm = State_machine.create (module State) spec in
@@ -323,6 +374,32 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
   (* The current exception handler as an offset (in words, <= 0) from the top
      of the stack, or 1 when there is none: domain_state->trap_sp_off. *)
   let trap_off = reg () in
+  (* Effects, as in runtime/interp.c: the current stack's record (its high
+     end) and the lowest sp an instruction may start with there. *)
+  let cur_rec = reg () in
+  let cur_limit = reg () in
+  (* A stack switch in progress: the stack being left and the one being
+     entered, which handler to call there (0 handle_value, 1 handle_exn,
+     2 handle_effect), the continuation, RESUME's function, argument and
+     last fiber, and RESUMETERM or REPERFORMTERM's frame size. [fx_raise]:
+     resume by raising [fx_arg] (an unhandled REPERFORMTERM); [fx_unhandled]:
+     the host is preparing that. *)
+  (* GETPUBMET and GETDYNMET: the object's method table and the binary
+     search's bounds and midpoint. *)
+  let m_meths = reg () in
+  let m_li = reg () in
+  let m_hi = reg () in
+  let m_mi = reg () in
+  let fx_old = reg () in
+  let fx_parent = reg () in
+  let fx_kind = Variable.reg spec ~width:2 in
+  let fx_cont = reg () in
+  let fx_fn = reg () in
+  let fx_arg = reg () in
+  let fx_tail = reg () in
+  let fx_n = reg () in
+  let fx_raise = flag () in
+  let fx_unhandled = flag () in
   let oo_id = reg () in
   (* CLOSUREREC with several functions: the block, the function being filled
      in and its field offset (3i), the table of code offsets, and envofs. *)
@@ -364,6 +441,8 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
   let fwd_new = reg () in
   let gc_ret = Variable.reg spec ~width:3 in
   let gc_index = reg () in
+  let gc_end = reg () in
+  let gc_slot = reg () in
   let scan = reg () in
   let scan_field = reg () in
   let scan_end = reg () in
@@ -468,7 +547,7 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
   let wr_val = Array.init 4 ~f:(fun _ -> reg ()) in
   let wr_count = Variable.reg spec ~width:3 in
   let wr_index = Variable.reg spec ~width:3 in
-  let after = Variable.reg spec ~width:2 in
+  let after = Variable.reg spec ~width:3 in
   let jump_closure = reg () in
   (* Memory ports, driven from the state machine below. *)
   let wire width = Variable.wire ~default:(zero width) in
@@ -569,10 +648,14 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
   let finish_sequence =
     switch
       after.value
-      [ of_int ~width:2 After.fetch, [ sm.set_next Fetch ]
-      ; of_int ~width:2 After.jump, [ sm.set_next Jump ]
-      ; of_int ~width:2 After.return, [ sm.set_next Return0 ]
-      ; of_int ~width:2 After.closurerec, [ sm.set_next Rec_next ]
+      [ of_int ~width:3 After.fetch, [ sm.set_next Fetch ]
+      ; of_int ~width:3 After.jump, [ sm.set_next Jump ]
+      ; of_int ~width:3 After.return, [ sm.set_next Return0 ]
+      ; of_int ~width:3 After.closurerec, [ sm.set_next Rec_next ]
+      ; of_int ~width:3 After.perform, [ sm.set_next Perform2 ]
+      ; of_int ~width:3 After.parent, [ sm.set_next Parent0 ]
+      ; of_int ~width:3 After.reperform, [ sm.set_next Reperform3 ]
+      ; of_int ~width:3 After.resume, [ sm.set_next Resume3 ]
       ]
   in
   (* Decode: the stack slot each instruction reads, relative to sp. The
@@ -892,6 +975,11 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
                  (arg ==:. Primitive.id Fresh_oo_id)
                  ([ accu <-- val_long oo_id.value; oo_id <-- oo_id.value +:. 1 ] @ next 2)
             @@ elif
+                 (arg ==:. Primitive.id Set_oo_id)
+                 (write (word_of accu.value +:. 1) (val_long oo_id.value)
+                  @ [ oo_id <-- oo_id.value +:. 1 ]
+                  @ next 2)
+            @@ elif
                  (arg ==:. Primitive.id Bytes_of_string)
                  [ data_raddr <-- word_of accu.value -:. 1; sm.set_next Copy_string ]
             @@ elif
@@ -1015,12 +1103,45 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
               ; base +:. 3, val_long extra_args.value
               ]
             After.fetch
-          @ [ sp <-- base; trap_off <-- base -: stack_top; pc <-- pc.value +:. 2 ] )
+          @ [ sp <-- base; trap_off <-- base -: cur_rec.value; pc <-- pc.value +:. 2 ] )
       ; ( op POPTRAP
         , [ trap_off <-- long_val stk; sp <-- sp.value +:. 4 ] @ next 1 )
       ; op RAISE, raise_
       ; op RERAISE, raise_
       ; op RAISE_NOTRACE, raise_
+      ]
+      (* Effects: the stack switches of runtime/interp.c, in [Perform1] ..
+         [Resume6]. *)
+      (* Objects: GETMETHOD indexes the method table; GETPUBMET and
+         GETDYNMET look a public method's tag up in it ([Method_meths]). *)
+    ; [ ( op GETMETHOD
+        , [ mem_addr <-- word_of stk
+          ; mem_store <--. 0
+          ; load_field <--. 1
+          ; field_offset <-- long_val accu.value
+          ; pc <-- pc.value +:. 1
+          ; sm.set_next Memory
+          ] )
+      ; ( op GETPUBMET
+        , push
+          @ [ accu <-- val_long arg
+            ; data_raddr <-- word_of accu.value
+            ; pc <-- pc.value +:. 3
+            ; sm.set_next Method_meths
+            ] )
+      ; ( op GETDYNMET
+        , [ data_raddr <-- word_of stk; pc <-- pc.value +:. 1; sm.set_next Method_meths ] )
+      ]
+    ; [ ( op PERFORM
+        , [ data_raddr <-- cur_rec.value +:. Layout.record_parent; sm.set_next Perform1 ] )
+      ; ( op RESUME
+        , [ fx_fn <-- stk; data_raddr <-- sp.value +:. 1; sm.set_next Resume1 ] )
+      ; ( op RESUMETERM
+        , [ fx_fn <-- stk; fx_n <-- arg; data_raddr <-- sp.value +:. 1; sm.set_next Resume1 ]
+        )
+      ; ( op REPERFORMTERM
+        , [ fx_cont <-- stk; fx_n <-- arg; data_raddr <-- sp.value +:. 1; sm.set_next Reperform1 ]
+        )
       ]
       (* Division *)
     ; List.map Opcode.[ DIVINT, false; MODINT, true ] ~f:(fun (o, is_mod) ->
@@ -1195,6 +1316,10 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
     ; unimplemented <--. 0
     ; uncaught <--. 0
     ; trap_off <--. 1
+    ; cur_rec <--. Layout.main_record
+    ; cur_limit <--. main_limit
+    ; fx_raise <--. 0
+    ; fx_unhandled <--. 0
     ; oo_id <--. 0
     ; from_lo <--. Layout.heap_start
     ; from_hi <--. Layout.heap_start + semispace_words
@@ -1212,7 +1337,7 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
         [ Idle, [ when_ i.start start ]
         ; ( Fetch
           , [ if_
-                (sp.value <: stack_limit)
+                (sp.value <: cur_limit.value)
                 (* Out of stack: raise Stack_overflow (global slot 8) before
                    the next instruction can write below the stack. *)
                 [ mem_addr <-- word_of globals.value +:. 8
@@ -1323,7 +1448,17 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
             ; sm.set_next Fetch
             ] )
         ; (* Pop a return frame: pc, env, extra_args. *)
-          Return0, [ data_raddr <-- sp.value; sm.set_next Return1 ]
+          ( Return0
+          , [ if_
+                (sp.value ==: cur_rec.value)
+                (* The end of a fiber: return to the parent's handle_value. *)
+                [ fx_old <-- cur_rec.value
+                ; fx_kind <--. 0
+                ; data_raddr <-- cur_rec.value +:. Layout.record_parent
+                ; sm.set_next Fiber_parent
+                ]
+                [ data_raddr <-- sp.value; sm.set_next Return1 ]
+            ] )
         ; ( Return1
           , [ data_raddr <-- sp.value +:. 1
             ; pc <-- pc_of_code_pointer data_q
@@ -1378,8 +1513,17 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
         ; ( Raise
           , [ if_
                 (trap_off.value >+ zero w)
-                [ uncaught <--. 1; sm.set_next Halted ]
-                [ sp <-- stack_top +: trap_off.value; sm.set_next Raise0 ]
+                [ if_
+                    (cur_rec.value ==:. Layout.main_record)
+                    [ uncaught <--. 1; sm.set_next Halted ]
+                    (* Out of a fiber: to the parent's handle_exn. *)
+                    [ fx_old <-- cur_rec.value
+                    ; fx_kind <--. 1
+                    ; data_raddr <-- cur_rec.value +:. Layout.record_parent
+                    ; sm.set_next Fiber_parent
+                    ]
+                ]
+                [ sp <-- cur_rec.value +: trap_off.value; sm.set_next Raise0 ]
             ] )
         ; (* Pop the trap frame: pc, previous trap, env, extra_args. *)
           Raise0, [ data_raddr <-- sp.value; sm.set_next Raise1 ]
@@ -1396,6 +1540,201 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
         ; Raise3, [ data_raddr <-- sp.value +:. 3; env <-- data_q; sm.set_next Raise4 ]
         ; ( Raise4
           , [ extra_args <-- long_val data_q; sp <-- sp.value +:. 4; sm.set_next Fetch ] )
+        ; (* Leave stack [fx_old] for its parent and call the handler
+             [fx_kind] there: with the accumulator (a fiber's result or
+             exception), or with (effect, continuation, last fiber). A
+             finished fiber's slot is freed; a performing one is detached. *)
+          Fiber_parent, [ fx_parent <-- word_of data_q; sm.set_next Parent0 ]
+        ; ( Parent0
+          , let is_effect = fx_kind.value ==:. 2 in
+            write
+              (fx_old.value
+               +: mux2
+                    is_effect
+                    (of_int ~width:w Layout.record_parent)
+                    (of_int ~width:w Layout.record_live))
+              (uresize is_effect w)
+            @ [ data_raddr <-- fx_parent.value +:. Layout.record_sp
+              ; cur_rec <-- fx_parent.value
+              ; cur_limit <-- limit_of fx_parent.value
+              ; sm.set_next Parent1
+              ] )
+        ; Parent1, [ sp <-- data_q; data_raddr <-- data_q; sm.set_next Parent2 ]
+        ; ( Parent2
+          , [ trap_off <-- long_val data_q
+            ; data_raddr <-- sp.value +:. 1
+            ; sm.set_next Parent3
+            ] )
+        ; ( Parent3
+          , let is_effect = fx_kind.value ==:. 2 in
+            [ extra_args <-- long_val data_q +: mux2 is_effect (of_int ~width:w 2) (zero w)
+            ; data_raddr <-- fx_old.value +: uresize fx_kind.value w
+            ; sm.set_next Parent4
+            ] )
+        ; ( Parent4
+          , [ accu <-- data_q
+            ; jump_closure <-- data_q
+            ; if_
+                (fx_kind.value ==:. 2)
+                (sequence
+                   ~writes:
+                     [ sp.value -:. 1, accu.value
+                     ; sp.value, fx_cont.value
+                     ; sp.value +:. 1, stack_handle fx_old.value
+                     ]
+                   After.jump
+                 @ [ sp <-- sp.value -:. 1 ])
+                (sequence ~writes:[ sp.value +:. 1, accu.value ] After.jump
+                 @ [ sp <-- sp.value +:. 1 ])
+            ] )
+        ; (* PERFORM, with the parent's handle in data_q. On the main stack
+             (no parent) the host raises Effect.Unhandled. Otherwise make the
+             continuation, push a frame, and switch to the parent. *)
+          ( Perform1
+          , [ if_
+                (data_q ==:. 1)
+                (host_call ~nargs:(of_int ~width:w 1) ~length:1)
+                (allocate
+                   ~words:(of_int ~width:w 3)
+                   (sequence
+                      ~writes:
+                        [ heap.value, header ~size:(of_int ~width:w 2) ~tag:(of_int ~width:w 245)
+                        ; heap.value +:. 1, stack_handle cur_rec.value
+                        ; heap.value +:. 2, stack_handle cur_rec.value
+                        ; sp.value -:. 1, val_long extra_args.value
+                        ]
+                      After.perform
+                    @ [ fx_parent <-- word_of data_q
+                      ; fx_old <-- cur_rec.value
+                      ; fx_kind <--. 2
+                      ; fx_cont <-- pointer (heap.value +:. 1)
+                      ; heap <-- heap.value +:. 3
+                      ]))
+            ] )
+        ; ( Perform2
+          , let base = sp.value -:. 4 in
+            sequence
+              ~writes:
+                [ base +:. 2, env.value
+                ; base +:. 1, code_pointer (pc.value +:. 1)
+                ; base, val_long trap_off.value
+                ; cur_rec.value +:. Layout.record_sp, base
+                ]
+              After.parent
+            @ [ sp <-- base ] )
+        ; (* RESUME and RESUMETERM: the stack in accu, the function, argument
+             and last fiber on the stack. *)
+          Resume1, [ fx_arg <-- data_q; data_raddr <-- sp.value +:. 2; sm.set_next Resume2 ]
+        ; ( Resume2
+          , let term = sp.value +: fx_n.value -:. 2 in
+            [ fx_tail <-- data_q
+            ; fx_raise <--. 0
+            ; if_
+                (accu.value ==:. 1)
+                (* Already resumed: the host raises. *)
+                (host_call ~nargs:(of_int ~width:w 1) ~length:1)
+                [ if_
+                    (opcode.value ==: op RESUME)
+                    (write (sp.value -:. 2) (val_long trap_off.value)
+                     @ sequence
+                         ~writes:
+                           [ sp.value -:. 1, val_int 0
+                           ; sp.value, code_pointer (pc.value +:. 1)
+                           ; sp.value +:. 1, env.value
+                           ; sp.value +:. 2, val_long extra_args.value
+                           ]
+                         After.resume
+                     @ [ sp <-- sp.value -:. 2 ])
+                    (sequence
+                       ~writes:
+                         [ term, val_long trap_off.value; term +:. 1, val_long extra_args.value ]
+                       After.resume
+                     @ [ sp <-- term ])
+                ]
+            ] )
+        ; ( Resume3
+          , let tail = mux2 (fx_tail.value ==:. 1) accu.value fx_tail.value in
+            write (word_of tail +:. Layout.record_parent) (stack_handle cur_rec.value)
+            @ [ sm.set_next Resume4 ] )
+        ; ( Resume4
+          , let r = word_of accu.value in
+            write (cur_rec.value +:. Layout.record_sp) sp.value
+            @ [ cur_rec <-- r
+              ; cur_limit <-- limit_of r
+              ; data_raddr <-- r +:. Layout.record_sp
+              ; sm.set_next Resume5
+              ] )
+        ; Resume5, [ sp <-- data_q; data_raddr <-- data_q; sm.set_next Resume6 ]
+        ; ( Resume6
+          , write sp.value fx_arg.value
+            @ [ trap_off <-- long_val data_q
+              ; extra_args <--. 0
+              ; if_
+                  fx_raise.value
+                  [ accu <-- fx_arg.value; fx_raise <--. 0; sm.set_next Raise ]
+                  [ accu <-- fx_fn.value; jump_closure <-- fx_fn.value; sm.set_next Jump ]
+              ] )
+        ; (* REPERFORMTERM: the effect in accu, the continuation and its last
+             fiber on the stack. Pass it on to the parent's handler, or, with
+             no parent, resume the continuation raising Effect.Unhandled. *)
+          ( Reperform1
+          , [ fx_tail <-- data_q
+            ; data_raddr <-- cur_rec.value +:. Layout.record_parent
+            ; sm.set_next Reperform2
+            ] )
+        ; ( Reperform2
+          , let term = sp.value +: fx_n.value -:. 2 in
+            [ if_
+                (data_q ==:. 1)
+                (* The host takes the continuation (or raises if it was
+                   already taken), puts the exception at sp[0] and returns
+                   the stack. *)
+                ([ fx_unhandled <--. 1 ] @ host_call ~nargs:(of_int ~width:w 1) ~length:0)
+                (sequence
+                   ~writes:
+                     [ term, val_long trap_off.value
+                     ; term +:. 1, val_long extra_args.value
+                     ; cur_rec.value +:. Layout.record_sp, term
+                     ; word_of fx_tail.value +:. Layout.record_parent, stack_handle cur_rec.value
+                     ]
+                   After.reperform
+                 @ [ sp <-- term
+                   ; fx_parent <-- word_of data_q
+                   ; fx_old <-- cur_rec.value
+                   ; fx_kind <--. 2
+                   ])
+            ] )
+        ; ( Reperform3
+          , write (word_of fx_cont.value +:. 1) (stack_handle fx_old.value)
+            @ [ sm.set_next Parent0 ] )
+        ; (* The method table: [n; mask; method, tag; method, tag; ...],
+             tags in order. Field 0 is Val_int(n), the index of the last tag. *)
+          ( Method_meths
+          , [ m_meths <-- word_of data_q; data_raddr <-- word_of data_q; sm.set_next Method_count ]
+          )
+        ; Method_count, [ m_li <--. 3; m_hi <-- data_q; sm.set_next Method_loop ]
+        ; ( Method_loop
+          , let mi = srl (m_li.value +: m_hi.value) 1 |: one w in
+            [ if_
+                (m_li.value <+ m_hi.value)
+                [ m_mi <-- mi; data_raddr <-- m_meths.value +: mi; sm.set_next Method_compare ]
+                [ data_raddr <-- m_meths.value +: m_li.value -:. 1; sm.set_next Method_found ]
+            ] )
+        ; ( Method_compare
+          , [ if_
+                (accu.value <+ data_q)
+                [ m_hi <-- m_mi.value -:. 2 ]
+                [ m_li <-- m_mi.value ]
+            ; sm.set_next Method_loop
+            ] )
+        ; Method_found, [ accu <-- data_q; sm.set_next Fetch ]
+        ; Reperform_read, [ data_raddr <-- sp.value; sm.set_next Reperform_unhandled ]
+        ; ( Reperform_unhandled
+          , let term = sp.value +: fx_n.value -:. 2 in
+            sequence
+              ~writes:[ term, val_long trap_off.value; term +:. 1, val_long extra_args.value ]
+              After.resume
+            @ [ fx_arg <-- data_q; fx_raise <--. 1; sp <-- term ] )
         ; ( Divide
           , let partial = sel_bottom div_r.value (w - 1) @: msb div_n.value in
             let fits = partial >=: div_d.value in
@@ -1555,7 +1894,7 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
                     ; sm.set_next Fwd_check
                     ] )
                 ; ( of_int ~width:3 Gc_return.globals
-                  , [ globals <-- fv.value; gc_index <-- sp.value; sm.set_next Gc_stack_read ] )
+                  , [ globals <-- fv.value; gc_slot <--. 0; sm.set_next Gc_slot ] )
                 ; ( of_int ~width:3 Gc_return.stack
                   , write gc_index.value fv.value
                     @ [ gc_index <-- gc_index.value +:. 1; sm.set_next Gc_stack_read ] )
@@ -1563,16 +1902,39 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
                   , write scan_field.value fv.value @ [ sm.set_next Scan_next_field ] )
                 ]
             ] )
-        ; (* Roots: every stack slot. *)
-          ( Gc_stack_read
-          , [ if_
-                (gc_index.value ==: stack_top)
-                (* After the stack, the DLS root in word dls_word. *)
-                [ gc_index <--. Layout.dls_word ]
+        ; (* Roots: every live stack, from its sp to its record's three
+             handlers (slots 0 .. fiber_slots, the last being the main
+             stack); then words 0 and 1, the DLS and named values. *)
+          ( Gc_slot
+          , let r = record_of_slot gc_slot.value in
+            [ if_
+                (gc_slot.value ==:. Layout.fiber_slots + 1)
+                [ gc_index <--. 0; gc_end <--. 2; sm.set_next Gc_stack_read ]
               @@ elif
-                   (gc_index.value ==:. Layout.dls_word + 1)
+                   (gc_slot.value ==:. Layout.fiber_slots + 2)
                    [ scan <-- to_lo.value; sm.set_next Scan_header ]
-                   [ data_raddr <-- gc_index.value; sm.set_next Gc_stack_value ]
+                   [ data_raddr <-- r +:. Layout.record_live
+                   ; gc_end <-- r +:. 3
+                   ; sm.set_next Gc_slot_live
+                   ]
+            ] )
+        ; ( Gc_slot_live
+          , [ if_
+                (data_q ==:. 0)
+                [ gc_slot <-- gc_slot.value +:. 1; sm.set_next Gc_slot ]
+                [ data_raddr <-- gc_end.value -:. 3 +:. Layout.record_sp
+                ; sm.set_next Gc_slot_sp
+                ]
+            ] )
+        ; ( Gc_slot_sp
+          , [ gc_index <-- mux2 (gc_end.value -:. 3 ==: cur_rec.value) sp.value data_q
+            ; sm.set_next Gc_stack_read
+            ] )
+        ; ( Gc_stack_read
+          , [ if_
+                (gc_index.value ==: gc_end.value)
+                [ gc_slot <-- gc_slot.value +:. 1; sm.set_next Gc_slot ]
+                [ data_raddr <-- gc_index.value; sm.set_next Gc_stack_value ]
             ] )
         ; ( Gc_stack_value
           , [ fv <-- data_q; gc_ret <--. Gc_return.stack; sm.set_next Fwd_check ] )
@@ -1627,13 +1989,19 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
                 ; sp <-- sp.value +: host_pop.value
                 ; pc <-- pc.value +: host_length.value
                 ; host_need <--. host_reserve
-                ; sm.set_next Fetch
+                ; if_
+                    fx_unhandled.value
+                    (* REPERFORMTERM: the exception is at sp[0]. (The host
+                       owns the read port until we leave this state.) *)
+                    [ fx_unhandled <--. 0; sm.set_next Reperform_read ]
+                    [ sm.set_next Fetch ]
                 ]
               @@ elif
                    i.host_raise
                    [ accu <-- i.host_result
                    ; heap <-- i.host_heap
                    ; host_need <--. host_reserve
+                   ; fx_unhandled <--. 0
                    ; sm.set_next Raise
                    ]
               @@ elif
@@ -2258,6 +2626,7 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
   ; pc = pc.value
   ; accu = accu.value
   ; sp = sp.value
+  ; stack_high = cur_rec.value
   ; env = env.value
   ; opcode = opcode.value
   ; peek_data = data_q

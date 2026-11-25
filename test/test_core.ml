@@ -69,9 +69,9 @@ let%expect_test "funs: multi-argument, partial and higher-order application" =
     ((Matched (steps 1150)) (t.cycles 4429))
     (Block (tag 0)
      (fields
-      ((Pointer 1472) (Int 6) (Pointer 1484) (Int 10) (Pointer 1496) (Int 42)
-       (Pointer 1520) (Pointer 1532) (Int 15) (Pointer 1548) (Int 5050)
-       (Pointer 1560) (Int 21) (Pointer 1572) (Int 102))))
+      ((Pointer 1476) (Int 6) (Pointer 1488) (Int 10) (Pointer 1500) (Int 42)
+       (Pointer 1524) (Pointer 1536) (Int 15) (Pointer 1552) (Int 5050)
+       (Pointer 1564) (Int 21) (Pointer 1576) (Int 102))))
     |}]
 ;;
 
@@ -90,7 +90,7 @@ let%expect_test "mutual: mutually recursive functions (instructions-only trace)"
   [%expect {|
     ((Matched (steps 176)) (t.cycles 732))
     (Block (tag 0)
-     (fields ((Pointer 1472) (Pointer 1484) (Int 1) (Int 1) (Int 0))))
+     (fields ((Pointer 1476) (Pointer 1488) (Int 1) (Int 1) (Int 0))))
     |}]
 ;;
 
@@ -101,8 +101,8 @@ let%expect_test "exn: raise, handlers, unwinding, Division_by_zero; div and mod"
     ((Matched (steps 246)) (t.cycles 1225))
     (Block (tag 0)
      (fields
-      ((Pointer 1504) (Pointer 1516) (Pointer 1528) (Int 11) (Int 1)
-       (Pointer 1556) (Int 100) (Int 7) (Int 99) (Int 14) (Int -14) (Int 2)
+      ((Pointer 1508) (Pointer 1520) (Pointer 1532) (Int 11) (Int 1)
+       (Pointer 1560) (Int 100) (Int 7) (Int 99) (Int 14) (Int -14) (Int 2)
        (Int -2) (Int 2))))
     |}]
 ;;
@@ -112,7 +112,7 @@ let%expect_test "switch: pattern matching on constructors and integers" =
   Stdio.print_s [%sexp (Lockstep.main_module t ~depth:1 () : Heap.value)];
   [%expect {|
     ((Matched (steps 102)) (t.cycles 466))
-    (Block (tag 0) (fields ((Pointer 1512) (Int 50) (Pointer 1524) (Int 135))))
+    (Block (tag 0) (fields ((Pointer 1516) (Int 50) (Pointer 1528) (Int 135))))
     |}]
 ;;
 
@@ -232,7 +232,7 @@ let%expect_test "hash_test: caml_hash in hardware" =
   let t = run "hash_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 19143)) (t.cycles 267623))
+    ((Matched (steps 19143)) (t.cycles 327690))
     output: "129913994 883721435 911466517 600019664 208076259 0 721651713 856662637 767105082 65890154 335633756 640011927 723237272 256347020 256347020 819188451 841516429 841516429 602560251 94337138 1014741498 282433907 468619635 129913994 771557183 54494416 678737325 742229647 719568011 1043574520 1058613066 181395 1043574520 77309637 1176184 828515708 77309637 182325193 \n958285513 958285513 332890686 \n126479342 1014741498\n", host calls: 184
     |}]
 ;;
@@ -243,5 +243,27 @@ let%expect_test "compare_test: caml_compare in hardware, with host fallbacks" =
   [%expect {|
     ((Matched (steps 17238)) (t.cycles 83851))
     output: "-1<0=-1<0=-1<1>-1<-1<1>0=-1<0=0>-1>1>1>1>-1<-1<-1<0=1>-1<1>0=1>-1<-1<0=-1<1>0=\nfalsefalsefalse falsefalsefalse falsefalsefalse falsefalsefalse falsefalsefalse truefalsetrue falsefalsetrue falsefalsetrue falsefalsefalse falsetruefalse truefalsetrue truefalsetrue falsefalsefalse falsetruefalse truefalsetrue truefalsetrue \n-1 true true 5\ncompare: functional value\n", host calls: 259
+    |}]
+;;
+
+let%expect_test "effects_test: OCaml 5 effect handlers on fibers" =
+  let t = run "effects_test" in
+  Stdio.printf
+    "output: %S, host calls: %d, collections: %d\n"
+    t.output
+    t.host_calls
+    t.collections;
+  [%expect {|
+    ((Matched (steps 47091)) (t.cycles 520969))
+    output: "counter: 15\nreturned 9\nraised Effects_test.Boom(7)\nreturned 99\nnested: 12\ndiscontinue: 42\nunhandled Get\nreturned 5\nalready resumed\nshallow: 16\ngenerated: 51200\nfibers: 1275\n", host calls: 391, collections: 8
+    |}]
+;;
+
+let%expect_test "objects_test: method lookup and object ids" =
+  let t = run "objects_test" in
+  Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
+  [%expect {|
+    ((Matched (steps 19791)) (t.cycles 87084))
+    output: "counter: 7\nreveal: 701\ntotal area: 21\nsquare of area 0 (really 9)\ncircle of area 0\nblob of area 0\nlen2: 25\ndistinct ids\ncopy: 8\noriginal: 7\n", host calls: 247
     |}]
 ;;

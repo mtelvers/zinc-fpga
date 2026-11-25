@@ -459,3 +459,37 @@
  (deps overflow_test.ml)
  (action
   (run %{bin:ocamlc} -nopervasives -nostdlib -I %{ocaml_where} %{deps} -o %{targets})))
+
+(rule
+ (targets effects_test.byte)
+ (deps effects_test.ml)
+ (action
+  (run %{bin:ocamlc} %{deps} -o %{targets})))
+
+(rule
+ (targets effects_test.trace)
+ (deps effects_test.byte)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   t=2,v=0
+   (with-stdout-to
+    %{targets}
+    (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))
+
+(rule
+ (targets objects_test.byte)
+ (deps objects_test.ml)
+ (action
+  (run %{bin:ocamlc} %{deps} -o %{targets})))
+
+(rule
+ (targets objects_test.trace)
+ (deps objects_test.byte)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   t=2,v=0
+   (with-stdout-to
+    %{targets}
+    (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))

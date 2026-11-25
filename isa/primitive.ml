@@ -35,6 +35,7 @@ type t =
   | String_lessequal
   | String_greaterthan
   | String_greaterequal
+  | Set_oo_id (* an object's id field, from the same counter *)
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
@@ -65,6 +66,7 @@ let name = function
   | String_lessequal -> "caml_string_lessequal"
   | String_greaterthan -> "caml_string_greaterthan"
   | String_greaterequal -> "caml_string_greaterequal"
+  | Set_oo_id -> "caml_set_oo_id"
 ;;
 
 let id t = Option.value_exn (List.findi all ~f:(fun _ p -> equal p t)) |> fst

@@ -99,7 +99,7 @@ module Exit_status = struct
 end
 
 (* ZINC_DEBUG=1: log every host call. *)
-let debug = Option.is_some (Sys.getenv "ZINC_DEBUG")
+let debug = match Sys.getenv "ZINC_DEBUG" with None | Some "" -> false | Some _ -> true
 
 let run byte globals =
   let image = Image.create (Bytecode_exe.read byte) in

@@ -14,12 +14,20 @@
      "atoms", like the runtime's caml_atom_table;
    - from [heap_start], two semispaces of [semispace_words] each for the
      copying garbage collector; the heap allocates upwards in one of them;
-   - the top [stack_words] are the stack, which starts at [stack_top] and grows
-     downwards (the first push writes word stack_top - 1). *)
+   - below [stack_top], [stack_words] of stacks: [fiber_slots] fiber stacks of
+     [fiber_words] each, then the main stack, which starts at [stack_top] and
+     grows downwards (the first push writes word stack_top - 1);
+   - the top [record_words] words are the main stack's record.
+
+   Every stack (OCaml 5's struct stack_info) ends in a record of
+   [record_words] words, and the stack's high end, where it starts, is the
+   record's address. A stack's handle (Val_ptr) is the record's byte address
+   plus 1, so the collector sees it as an integer and NULL (no stack) is 1. *)
 
 open! Base
 
 let word_bits = 32
+let pointer_of_word w = w * 4
 (* 128 of the XC7A100T's 135 RAMB36s: 96 for code, enough for Printf (51K
    words) and Hashtbl (66K), and 32 for data. *)
 let code_bits = 17
@@ -29,11 +37,35 @@ let data_words = 1 lsl data_bits (* 32K words (128 KB) of stack + heap *)
 (* Word 0 holds the domain-local storage root (Domain.DLS), a GC root that
    the host reads and writes for caml_domain_dls_get/set. *)
 let dls_word = 0
-let atom_base = 1
+
+(* Word 1 holds the named values (caml_register_named_value), another GC
+   root: a list of (name, value) pairs that the host maintains. *)
+let named_values_word = 1
+let atom_base = 2
 let heap_start = atom_base + 256
-let stack_top = data_words
+
+(* A stack record: the effect handlers (GC roots), the parent stack's handle
+   (or 1), the saved sp of a stack that isn't running (a word address), and
+   whether a fiber slot is in use. *)
+let record_words = 8
+let record_handle_value = 0
+let record_handle_exn = 1
+let record_handle_effect = 2
+let record_parent = 3
+let record_sp = 4
+let record_live = 5
+let stack_top = data_words - record_words
 let stack_words = 8192 (* 32 KB *)
-let semispace_words = (stack_top - stack_words - heap_start) / 2
+let fiber_slots = 8
+let fiber_words = 512
+let fiber_base = stack_top - stack_words
+let main_stack_words = stack_words - (fiber_slots * fiber_words)
+
+(* The record of fiber slot [k], and of the main stack. *)
+let fiber_record k = fiber_base + ((k + 1) * fiber_words) - record_words
+let main_record = stack_top
+let stack_handle ~record = pointer_of_word record + 1
+let semispace_words = (fiber_base - heap_start) / 2
 
 (* Colour bits 3 in a header mark a block the collector has already moved;
    field 0 then holds its new address. Our headers otherwise have colour 0. *)

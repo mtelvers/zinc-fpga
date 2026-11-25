@@ -747,6 +747,43 @@ let bytes_set c v ~pos ~n x =
     true)
 ;;
 
+(* Named values (caml_register_named_value): a list of (name, value) pairs in
+   word named_values_word, where the collector finds them. *)
+let named_value c name =
+  let rec find l =
+    if Layout.is_int l
+    then None
+    else (
+      let pair = field c l 0 in
+      if String.equal (string_value c (field c pair 0)) name
+      then Some (field c pair 1)
+      else find (field c l 1))
+  in
+  find (c.memory.read_word Layout.named_values_word)
+;;
+
+let named_exception c name =
+  match named_value c name with
+  | Some v -> v
+  | None -> failwith (Printf.sprintf "named value %s isn't registered" name)
+;;
+
+(* Effect.Unhandled eff (caml_make_unhandled_effect_exn). Callback.register_exception
+   registers the constructor (the tag 248 block). *)
+let unhandled_effect c eff = alloc c ~tag:0 [ named_exception c "Effect.Unhandled"; eff ]
+;;
+
+(* Fibers (see Layout): the record of a stack handle, and taking a
+   continuation's stack (caml_continuation_use_noexc). *)
+let record_of_handle v = Layout.word_of_pointer v
+let null_stack = 1
+
+let continuation_use c cont =
+  let v = field c cont 0 in
+  set_field c cont 0 null_stack;
+  v
+;;
+
 let run ~(output : output) ~environment c name (args : int list) =
   let arg n = List.nth_exn args n in
   let iarg n = int (arg n) in
@@ -757,7 +794,40 @@ let run ~(output : output) ~environment c name (args : int list) =
     | exception Compare.Invalid msg -> Raise (invalid_argument c msg)
   in
   match name with
-  | "caml_register_named_value" -> return unit
+  | "caml_register_named_value" ->
+    let pair = alloc c ~tag:0 [ arg 0; arg 1 ] in
+    let cell = alloc c ~tag:0 [ pair; c.memory.read_word Layout.named_values_word ] in
+    c.memory.write_word Layout.named_values_word cell;
+    return unit
+  (* Effects *)
+  | "caml_alloc_stack" ->
+    (match
+       List.find (List.init Layout.fiber_slots ~f:Layout.fiber_record) ~f:(fun r ->
+         c.memory.read_word (r + Layout.record_live) = 0)
+     with
+     | None -> Raise (predefined c 0) (* Out_of_memory *)
+     | Some r ->
+       let write n v = c.memory.write_word (r + n) (v land Layout.mask32) in
+       write Layout.record_handle_value (arg 0);
+       write Layout.record_handle_exn (arg 1);
+       write Layout.record_handle_effect (arg 2);
+       write Layout.record_parent null_stack;
+       (* An empty stack holds just the trap offset that RESUME restores. *)
+       c.memory.write_word (r - 1) (val_int 1);
+       write Layout.record_sp (r - 1);
+       write Layout.record_live 1;
+       return (Layout.stack_handle ~record:r))
+  | "caml_continuation_use_noexc" -> return (continuation_use c (arg 0))
+  | "caml_continuation_use_and_update_handler_noexc" ->
+    let stack = continuation_use c (arg 0) in
+    if stack <> null_stack
+    then (
+      let r = record_of_handle (field c (arg 0) 1) in
+      c.memory.write_word (r + Layout.record_handle_value) (arg 1);
+      c.memory.write_word (r + Layout.record_handle_exn) (arg 2);
+      c.memory.write_word (r + Layout.record_handle_effect) (arg 3));
+    return stack
+  | "caml_get_continuation_callstack" -> return (Layout.atom 0)
   (* Channels and output *)
   | "caml_ml_open_descriptor_in" | "caml_ml_open_descriptor_out" ->
     return (channel c ~fd:(iarg 0))
@@ -1042,6 +1112,14 @@ let run ~(output : output) ~environment c name (args : int list) =
     let all = List.init (size c a) ~f:(field c a) @ List.init (size c b) ~f:(field c b) in
     let t = if size c a > 0 then tag c a else tag c b in
     if List.is_empty all then return (Layout.atom 0) else return (alloc c ~tag:t all)
+  | "caml_array_concat" | "caml_floatarray_concat" | "caml_uniform_array_concat" ->
+    (* A list of arrays. *)
+    let rec arrays l = if Layout.is_int l then [] else field c l 0 :: arrays (field c l 1) in
+    let arrays = arrays (arg 0) in
+    let all = List.concat_map arrays ~f:(fun a -> List.init (size c a) ~f:(field c a)) in
+    (match List.find arrays ~f:(fun a -> size c a > 0) with
+     | None -> return (Layout.atom 0)
+     | Some a -> return (alloc c ~tag:(tag c a) all))
   | "caml_array_of_uniform_array" ->
     (* Flatten an array of boxed floats; anything else is already right. *)
     let a = arg 0 in
@@ -1270,13 +1348,38 @@ let handle
   ~reserved
   ()
   =
-  let name =
+  let name () =
     match List.Assoc.find image.Image.primitive_at pc ~equal:Int.equal with
     | Some name -> name
     | None -> failwith (Printf.sprintf "host call at pc %d: no primitive recorded" pc)
   in
   let c = { memory; start = heap; heap; limit = heap + reserved; globals } in
-  match run ~output ~environment c name (arguments ~image ~memory ~pc ~accu ~sp) with
+  let effect_call () =
+    match Opcode.of_int image.Image.code.(pc) with
+    | Some PERFORM -> Some (fun () -> Raise (unhandled_effect c accu))
+    | Some (RESUME | RESUMETERM) ->
+      Some (fun () -> Raise (named_exception c "Effect.Continuation_already_resumed"))
+    | Some REPERFORMTERM ->
+      (* Effect.Unhandled raised in the continuation: the exception goes to
+         sp[0] (the continuation's slot) and the stack is the result. *)
+      Some
+        (fun () ->
+          let exn = unhandled_effect c accu in
+          let cont = memory.read_word sp in
+          let stack = continuation_use c cont in
+          if stack = null_stack
+          then Raise (named_exception c "Effect.Continuation_already_resumed")
+          else (
+            memory.write_word sp exn;
+            Return stack))
+    | _ -> None
+  in
+  let call () =
+    match effect_call () with
+    | Some f -> f ()
+    | None -> run ~output ~environment c (name ()) (arguments ~image ~memory ~pc ~accu ~sp)
+  in
+  match call () with
   | result -> result, c.heap
   | exception Need words -> Retry words, heap
 ;;

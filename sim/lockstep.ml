@@ -55,7 +55,13 @@ type t =
 
 let run ?(max_cycles = 1_000_000) ?semispace_words ?environment ~byte ~trace () =
   let image = Image.create (Bytecode_exe.read byte) in
-  let reference = Array.of_list (Trace.read trace) in
+  (* Steps outside the program are the runtime's own code: raise_unhandled_effect
+     (ACC 0; RAISE), which the core does directly. *)
+  let reference =
+    Trace.read trace
+    |> List.filter ~f:(fun (r : Trace.step) -> r.pc < Array.length image.code)
+    |> Array.of_list
+  in
   let sim = Sim.create ~config:Cyclesim.Config.trace_all (Core.create ?semispace_words) in
   let memory name = Option.value_exn (Cyclesim.lookup_mem_by_name sim name) in
   let code_mem = memory "code" in
@@ -160,6 +166,22 @@ let run ?(max_cycles = 1_000_000) ?semispace_words ?environment ~byte ~trace () 
             })
         else Block { tag; size }))
   in
+  (* A stack handle (Val_ptr of a stack record) is an address on both
+     sides, so only check that ocamlrund's is one too: an integer. *)
+  let is_stack_handle v =
+    v land 3 = 1
+    &&
+    let word = Layout.word_of_pointer v in
+    word = Layout.main_record
+    || List.exists (List.init Layout.fiber_slots ~f:Layout.fiber_record) ~f:(Int.equal word)
+  in
+  let stack_handle_matches (expected : Trace.Value.t) v =
+    is_stack_handle v
+    &&
+    match expected with
+    | Long _ -> true
+    | _ -> false
+  in
   let check step (r : Trace.step) =
     let instruction = r.instruction in
     let mismatch what expected got =
@@ -167,7 +189,7 @@ let run ?(max_cycles = 1_000_000) ?semispace_words ?environment ~byte ~trace () 
     in
     let value what (expected : Trace.Value.t) v =
       let got = describe v in
-      if Trace.Value.equal expected got
+      if Trace.Value.equal expected got || stack_handle_matches expected v
       then None
       else mismatch what (Trace.Value.sexp_of_t expected) (Trace.Value.sexp_of_t got)
     in
@@ -195,7 +217,7 @@ let run ?(max_cycles = 1_000_000) ?semispace_words ?environment ~byte ~trace () 
         [ (fun () -> value "accu" r.accu (get o.accu))
         ; (fun () -> value "env" r.env (get o.env))
         ; (fun () ->
-            let depth = Layout.stack_top - sp in
+            let depth = get o.stack_high - sp in
             if depth = r.depth
             then None
             else mismatch "stack depth" (Int.sexp_of_t r.depth) (Int.sexp_of_t depth))

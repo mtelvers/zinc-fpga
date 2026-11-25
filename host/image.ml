@@ -88,6 +88,19 @@ let create (exe : Bytecode_exe.t) =
     store (Layout.atom_base + i) (Layout.header ~size:0 ~tag:i)
   done;
   store Layout.dls_word Layout.val_unit;
+  store Layout.named_values_word (Layout.val_int 0);
+  (* Stack records: the main stack's is in use and has no parent; the fiber
+     slots are free. *)
+  let record r ~live =
+    List.iter [ 0; 1; 2 ] ~f:(fun n -> store (r + n) Layout.val_unit);
+    store (r + Layout.record_parent) 1;
+    store (r + Layout.record_sp) r;
+    store (r + Layout.record_live) live
+  in
+  record Layout.main_record ~live:1;
+  for k = 0 to Layout.fiber_slots - 1 do
+    record (Layout.fiber_record k) ~live:0
+  done;
   (* Values already copied, so that sharing (and any cycles) are preserved. *)
   let seen = ref [] in
   let rec copy (o : Obj.t) =

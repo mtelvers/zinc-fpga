@@ -58,7 +58,7 @@ $pi "tty=\$(basename \$(readlink -f $serial));
        n=\${b%.byte};
        ZINC_SERIAL='socat - $serial,b2000000,raw,echo=0' timeout $time_limit ~/zinc-host/_build/default/bin/zinc.exe run \$b > \$n.actual 2> \$n.actual_err < /dev/null;
        echo \$? > \$n.actual_status;
-       pkill -f 'socat - $serial' 2>/dev/null; sleep 0.3;
+       pkill -x socat 2>/dev/null; sleep 0.3;
        echo \"\$n \$(cat \$n.actual_status)\";
      done" | tee "$work/progress.log"
 $pi "cd conformance && tar -cf - *.actual *.actual_err *.actual_status" | tar -C "$work/src" -xf -
