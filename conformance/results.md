@@ -1,42 +1,33 @@
 # Conformance results
 
-**106 of 215** runnable tests pass (215 selected from OCaml 5.5.2's test suite).
+**141 of 215** runnable tests pass (215 selected from OCaml 5.5.2's test suite).
 
 | Outcome | Tests |
 |---|---|
-| pass | 106 |
-| missing primitive | 67 |
-| out of memory | 20 |
-| time limit | 12 |
+| pass | 141 |
+| missing primitive | 31 |
+| out of memory | 21 |
+| time limit | 13 |
 | wrong result | 8 |
-| missing opcode | 2 |
+| stack overflow | 1 |
 
 ## Missing primitives
 
 | Name | Tests |
 |---|---|
-| `caml_alloc_stack` | 30 |
-| `caml_set_oo_id` | 7 |
 | `caml_sys_open` | 7 |
-| `caml_domain_spawn` | 4 |
+| `caml_domain_spawn` | 5 |
 | `caml_weak_create` | 4 |
 | `caml_final_register_called_without_value` | 3 |
-| `caml_array_concat` | 2 |
+| `caml_output_value_to_string` | 3 |
 | `caml_sys_remove` | 2 |
 | `caml_sys_mkdir` | 1 |
 | `caml_restore_raw_backtrace` | 1 |
 | `caml_marshal_data_size` | 1 |
 | `caml_obj_reachable_words` | 1 |
-| `caml_output_value_to_string` | 1 |
 | `caml_final_register` | 1 |
 | `caml_bswap` | 1 |
 | `caml_ephe_create` | 1 |
-
-## Missing opcodes
-
-| Name | Tests |
-|---|---|
-| `PERFORM` | 2 |
 
 ## All tests
 
@@ -50,11 +41,11 @@
 | `basic-float/tfloat_record` | pass |  |
 | `basic-float/zero_sized_float_arrays` | pass |  |
 | `basic-modules/pr11186` | pass |  |
-| `basic-modules/recursive_module_init` | missing primitive | caml_set_oo_id |
+| `basic-modules/recursive_module_init` | pass |  |
 | `basic-more/pr10294` | pass |  |
 | `basic-more/pr7683` | pass |  |
 | `basic-more/simplif_under_lambda` | missing primitive | caml_final_register_called_without_value |
-| `basic/arrays` | missing primitive | caml_array_concat |
+| `basic/arrays` | pass |  |
 | `basic/bigints` | pass |  |
 | `basic/boxedints` | out of memory |  |
 | `basic/divint` | time limit |  |
@@ -70,13 +61,13 @@
 | `basic/eval_order_pr10283` | pass |  |
 | `basic/float` | pass |  |
 | `basic/float_physical_equality` | pass |  |
-| `basic/includestruct` | missing primitive | caml_set_oo_id |
+| `basic/includestruct` | pass |  |
 | `basic/localexn` | pass |  |
 | `basic/localfunction` | pass |  |
 | `basic/maps` | pass |  |
 | `basic/min_int` | pass |  |
-| `basic/objects` | missing primitive | caml_set_oo_id |
-| `basic/patmatch` | wrong result | status 2, expected 0; stdout differs; Called from Dune__exe__Zinc in file "bin/zinc.ml", line 258, characters 16-34 |
+| `basic/objects` | pass |  |
+| `basic/patmatch` | wrong result | status 2, expected 0; stdout differs; Called from Dune__exe__Zinc in file "bin/zinc.ml", line 273, characters 16-34 |
 | `basic/pr7253` | wrong result | status 2, expected 0; stdout differs; Fatal error: exception Basic__pr7253.My_exception |
 | `basic/pr7533` | pass |  |
 | `basic/pr7657` | pass |  |
@@ -88,40 +79,40 @@
 | `basic/trigraph` | pass |  |
 | `basic/tuple_match` | pass |  |
 | `basic/zero_divided_by_n` | pass |  |
-| `effect-syntax/coroutines` | missing primitive | caml_alloc_stack |
-| `effect-syntax/iterators` | missing primitive | caml_alloc_stack |
-| `effect-syntax/resume_exn` | missing primitive | caml_alloc_stack |
-| `effect-syntax/shallow2deep` | missing primitive | caml_alloc_stack |
-| `effect-syntax/test1` | missing primitive | caml_alloc_stack |
-| `effect-syntax/test10` | missing primitive | caml_alloc_stack |
-| `effect-syntax/test11` | missing primitive | caml_alloc_stack |
-| `effect-syntax/test2` | missing primitive | caml_alloc_stack |
-| `effect-syntax/test3` | missing primitive | caml_alloc_stack |
-| `effect-syntax/test4` | missing primitive | caml_alloc_stack |
-| `effect-syntax/test5` | missing primitive | caml_alloc_stack |
-| `effect-syntax/test6` | missing opcode | PERFORM |
-| `effect-syntax/tutorial` | missing primitive | caml_alloc_stack |
-| `effects/cmphash` | missing primitive | caml_alloc_stack |
-| `effects/evenodd` | missing primitive | caml_alloc_stack |
+| `effect-syntax/coroutines` | wrong result | status 2, expected 0; stdout differs; Fatal error: exception Out_of_memory |
+| `effect-syntax/iterators` | pass |  |
+| `effect-syntax/resume_exn` | pass |  |
+| `effect-syntax/shallow2deep` | pass |  |
+| `effect-syntax/test1` | pass |  |
+| `effect-syntax/test10` | pass |  |
+| `effect-syntax/test11` | pass |  |
+| `effect-syntax/test2` | pass |  |
+| `effect-syntax/test3` | pass |  |
+| `effect-syntax/test4` | pass |  |
+| `effect-syntax/test5` | pass |  |
+| `effect-syntax/test6` | pass |  |
+| `effect-syntax/tutorial` | pass |  |
+| `effects/cmphash` | wrong result | status 2, expected 0; stdout differs; Fatal error: exception Assert_failure("effects__cmphash.ml", 14, 17) |
+| `effects/evenodd` | wrong result | status 2, expected 0; stdout differs; Fatal error: exception Out_of_memory |
 | `effects/manylive` | time limit |  |
-| `effects/marshal` | missing primitive | caml_alloc_stack |
-| `effects/overflow` | missing primitive | caml_alloc_stack |
-| `effects/partial` | missing primitive | caml_alloc_stack |
-| `effects/reperform` | missing primitive | caml_alloc_stack |
-| `effects/sched` | missing primitive | caml_alloc_stack |
-| `effects/shallow_state` | missing primitive | caml_alloc_stack |
-| `effects/shallow_state_io` | missing primitive | caml_alloc_stack |
-| `effects/test1` | missing primitive | caml_alloc_stack |
-| `effects/test10` | missing primitive | caml_alloc_stack |
-| `effects/test11` | missing primitive | caml_alloc_stack |
-| `effects/test2` | missing primitive | caml_alloc_stack |
-| `effects/test3` | missing primitive | caml_alloc_stack |
-| `effects/test4` | missing primitive | caml_alloc_stack |
-| `effects/test5` | missing primitive | caml_alloc_stack |
-| `effects/test6` | missing opcode | PERFORM |
-| `effects/test_lazy` | missing primitive | caml_alloc_stack |
-| `effects/used_cont` | missing primitive | caml_alloc_stack |
-| `exotic-syntax/exotic` | missing primitive | caml_array_concat |
+| `effects/marshal` | missing primitive | caml_output_value_to_string |
+| `effects/overflow` | pass |  |
+| `effects/partial` | pass |  |
+| `effects/reperform` | pass |  |
+| `effects/sched` | pass |  |
+| `effects/shallow_state` | pass |  |
+| `effects/shallow_state_io` | pass |  |
+| `effects/test1` | pass |  |
+| `effects/test10` | pass |  |
+| `effects/test11` | pass |  |
+| `effects/test2` | pass |  |
+| `effects/test3` | pass |  |
+| `effects/test4` | pass |  |
+| `effects/test5` | pass |  |
+| `effects/test6` | pass |  |
+| `effects/test_lazy` | missing primitive | caml_domain_spawn |
+| `effects/used_cont` | pass |  |
+| `exotic-syntax/exotic` | pass |  |
 | `extension-constructor/test` | pass |  |
 | `float-unboxing/bug13448` | pass |  |
 | `float-unboxing/bug13448bis` | pass |  |
@@ -195,7 +186,7 @@
 | `lib-obj/with_tag` | wrong result | status 2, expected 0; stdout differs; Fatal error: exception Assert_failure("lib-obj__with_tag.ml", 27, 2) |
 | `lib-option/test` | pass |  |
 | `lib-pair/test` | pass |  |
-| `lib-pqueue/test` | missing primitive | caml_set_oo_id |
+| `lib-pqueue/test` | pass |  |
 | `lib-queue/test` | pass |  |
 | `lib-random/chi2` | time limit |  |
 | `lib-random/compat_32_64` | pass |  |
@@ -230,20 +221,20 @@
 | `misc/gcwords` | out of memory |  |
 | `misc/gpr1370` | pass |  |
 | `misc/hamming` | out of memory |  |
-| `misc/nucleic` | wrong result | status 2, expected 0; stdout differs; Called from Dune__exe__Zinc in file "bin/zinc.ml", line 258, characters 16-34 |
-| `misc/sieve` | wrong result | status 2, expected 0; stdout differs; Called from Dune__exe__Zinc in file "bin/zinc.ml", line 258, characters 16-34 |
-| `misc/sort_sub` | wrong result | status 2, expected 0; stdout differs; Called from Dune__exe__Zinc in file "bin/zinc.ml", line 258, characters 16-34 |
-| `misc/sorts` | wrong result | status 2, expected 0; stdout differs; Called from Dune__exe__Zinc in file "bin/zinc.ml", line 258, characters 16-34 |
+| `misc/nucleic` | wrong result | status 2, expected 0; stdout differs; Called from Dune__exe__Zinc in file "bin/zinc.ml", line 273, characters 16-34 |
+| `misc/sieve` | stack overflow |  |
+| `misc/sort_sub` | time limit |  |
+| `misc/sorts` | out of memory |  |
 | `misc/takc` | pass |  |
 | `misc/taku` | pass |  |
 | `ppx-attributes/warning` | pass |  |
 | `prim-bswap/bswap` | missing primitive | caml_bswap |
-| `runtime-objects/Tests` | missing primitive | caml_set_oo_id |
-| `runtime-objects/toplevel_lets` | missing primitive | caml_set_oo_id |
+| `runtime-objects/Tests` | missing primitive | caml_output_value_to_string |
+| `runtime-objects/toplevel_lets` | pass |  |
 | `syntactic-arity/syntactic_arity` | pass |  |
 | `tmc/try_with` | pass |  |
 | `translprim/comparison_optim` | pass |  |
-| `translprim/sendcache` | missing primitive | caml_set_oo_id |
+| `translprim/sendcache` | pass |  |
 | `weak-ephe-final/ephe_custom` | missing primitive | caml_weak_create |
 | `weak-ephe-final/ephe_infix` | missing primitive | caml_weak_create |
 | `weak-ephe-final/ephetest` | missing primitive | caml_ephe_create |

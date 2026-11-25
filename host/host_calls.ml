@@ -412,6 +412,10 @@ module Compare = struct
           next ())
         else if t1 = Layout.closure_tag || t1 = Layout.infix_tag
         then raise (Invalid "compare: functional value")
+        else if t1 = Layout.no_scan_tag
+        then raise (Invalid "compare: abstract value")
+        else if t1 = 245
+        then raise (Invalid "compare: continuation value")
         else if t1 = Layout.custom_tag
         then (
           let id1 = field c v1 0
