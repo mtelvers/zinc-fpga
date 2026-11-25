@@ -8,3 +8,4 @@ scratch/
 .Xil/
 tools/i686/
 conformance/work/
+conformance/*.out
