@@ -4,7 +4,9 @@
 #   fpga/build.sh DESIGN            generate, build and program
 #   fpga/build.sh DESIGN --no-load  generate and build only
 #
-# DESIGN is blinky or board; constraints come from fpga/DESIGN.xdc.
+# DESIGN is blinky, board or ddr_test; constraints come from fpga/DESIGN.xdc.
+# If fpga/DESIGN.sources exists, it lists more Verilog files (one per line,
+# relative to the repository) to build with the generated top.v.
 #
 # Bitstreams are loaded into the FPGA's configuration SRAM, which is lost at
 # power-off. The factory demo in QSPI flash is left untouched.
@@ -27,11 +29,16 @@ echo "== Generating Verilog"
 (cd "$root" && day10 exec . -- dune exec --no-print-directory -- bin/generate.exe "$design") \
   > "$out/top.v"
 
+extra=""
+if [ -f "$here/$design.sources" ]; then
+  extra=$(sed "s|^|$root/|" "$here/$design.sources" | tr '\n' ' ')
+fi
+
 echo "== Vivado"
 # shellcheck disable=SC1090
 . "$VIVADO_SETTINGS"
 (cd "$out" && vivado -mode batch -nojournal -log vivado.log \
-  -source "$here/build.tcl" -tclargs "$out/top.v" "$here/$design.xdc" "$out")
+  -source "$here/build.tcl" -tclargs "$out/top.v" "$here/$design.xdc" "$out" "$extra")
 
 if [ "${1:-}" = "--no-load" ]; then
   exit 0

@@ -6,6 +6,8 @@
 #                                           (~/zinc-host) and build zinc there
 #   tools/zinc-pi.sh run PROG.byte [ARG]...  run a program: copy it over and
 #                                           run zinc there (ARGs as for zinc run)
+#   tools/zinc-pi.sh ddrtest [WORDS]        DDR2 bring-up and memory test (needs
+#                                           the ddr_test bitstream)
 #
 # The Pi needs the opam switch "zinc" (dune, base, stdio, ppx_jane) and socat.
 
@@ -21,19 +23,19 @@ serial=/dev/serial/by-id/usb-Digilent_Digilent_USB_Device_210292BD7B95-if01-port
 case "${1:-}" in
   build)
     # A standalone dune project with just what zinc needs: no Hardcaml.
-    tar -C "$root" -cf - isa host bin/zinc.ml \
+    tar -C "$root" -cf - isa host bin/zinc.ml bin/ddrtest.ml bin/serial.ml \
       | $pi "rm -rf $remote && mkdir -p $remote && tar -C $remote -xf -"
     $pi "cd $remote && cat > dune-project <<'EOF'
 (lang dune 3.11)
 EOF
 cat > bin/dune <<'EOF'
-(executable
- (name zinc)
+(executables
+ (names zinc ddrtest)
  (libraries zinc_isa zinc_host unix base stdio)
  (preprocess
   (pps ppx_jane)))
 EOF
-opam exec --switch=zinc -- dune build --root . bin/zinc.exe 2>&1 && ls -la _build/default/bin/zinc.exe"
+opam exec --switch=zinc -- dune build --root . bin/zinc.exe bin/ddrtest.exe 2>&1 && ls -la _build/default/bin/zinc.exe"
     ;;
   run)
     shift
@@ -47,8 +49,14 @@ opam exec --switch=zinc -- dune build --root . bin/zinc.exe 2>&1 && ls -la _buil
          ZINC_DEBUG=${ZINC_DEBUG:-} ZINC_SERIAL='socat - $serial,b2000000,raw,echo=0' $remote/_build/default/bin/zinc.exe run $name $*;
          status=\$?; rm -f $name; exit \$status"
     ;;
+  ddrtest)
+    shift
+    $pi "tty=\$(basename \$(readlink -f $serial));
+         echo 1 | sudo -n tee /sys/bus/usb-serial/devices/\$tty/latency_timer >/dev/null;
+         ZINC_SERIAL='socat - $serial,b2000000,raw,echo=0' $remote/_build/default/bin/ddrtest.exe $*"
+    ;;
   *)
-    sed -n '2,12p' "$0"
+    sed -n '2,14p' "$0"
     exit 2
     ;;
 esac

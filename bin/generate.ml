@@ -1,6 +1,7 @@
 (* Print the Verilog for a top-level design on stdout:
      generate.exe blinky
-     generate.exe board *)
+     generate.exe board
+     generate.exe ddr_test *)
 
 open Hardcaml
 open Zinc_fpga
@@ -13,7 +14,11 @@ let () =
   | [| _; "board" |] ->
     let module Top = Circuit.With_interface (Board.I) (Board.O) in
     Rtl.print Verilog (Top.create_exn ~name:"top" Board.create_top)
+  | [| _; "ddr_test" |] ->
+    (* Instantiated by fpga/ddr_top.v next to the LiteDRAM core. *)
+    let module Top = Circuit.With_interface (Ddr_test.I) (Ddr_test.O) in
+    Rtl.print Verilog (Top.create_exn ~name:"ddr_test" (fun i -> Ddr_test.create i))
   | _ ->
-    prerr_endline "usage: generate.exe (blinky|board)";
+    prerr_endline "usage: generate.exe (blinky|board|ddr_test)";
     exit 2
 ;;

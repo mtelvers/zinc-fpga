@@ -1,12 +1,13 @@
 # Non-project Vivado flow: Verilog + XDC -> bitstream.
-#   vivado -mode batch -source build.tcl -tclargs <top.v> <constraints.xdc> <outdir>
+#   vivado -mode batch -source build.tcl -tclargs <top.v> <constraints.xdc> <outdir> [<more.v ...>]
 
-lassign $argv verilog xdc outdir
+lassign $argv verilog xdc outdir extra
 set part xc7a100tcsg324-1
 
 file mkdir $outdir
 
 read_verilog $verilog
+foreach v $extra { read_verilog $v }
 read_xdc $xdc
 
 synth_design -top top -part $part

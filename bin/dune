@@ -3,9 +3,9 @@
  (modules generate)
  (libraries zinc_fpga hardcaml stdio))
 
-(executable
- (name zinc)
- (modules zinc)
+(executables
+ (names zinc ddrtest)
+ (modules zinc ddrtest serial)
  (libraries zinc_isa zinc_host unix base stdio)
  (preprocess
   (pps ppx_jane)))

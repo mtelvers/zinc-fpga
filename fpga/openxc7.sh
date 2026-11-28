@@ -4,7 +4,8 @@
 #   fpga/openxc7.sh DESIGN            generate, build and program
 #   fpga/openxc7.sh DESIGN --no-load  generate and build only
 #
-# DESIGN is blinky or board; constraints come from fpga/DESIGN.xdc.
+# DESIGN is blinky, board or ddr_test; constraints come from fpga/DESIGN.xdc,
+# extra Verilog from fpga/DESIGN.sources (as for build.sh).
 #
 # Same Verilog and constraints as build.sh (Vivado), so results can be compared.
 # Commands follow openXC7/demo-projects' openXC7.mk.
@@ -38,10 +39,15 @@ echo "== Generating Verilog"
 (cd "$root" && day10 exec . -- dune exec --no-print-directory -- bin/generate.exe "$design") \
   > "$out/top.v"
 
+extra=()
+if [ -f "$here/$design.sources" ]; then
+  while read -r f; do extra+=("$root/$f"); done < "$here/$design.sources"
+fi
+
 echo "== Yosys"
 yosys -q -l "$out/yosys.log" \
   -p "synth_xilinx -flatten -abc9 -arch xc7 -top top; stat; write_json $out/top.json" \
-  "$out/top.v"
+  "$out/top.v" "${extra[@]}"
 
 echo "== nextpnr"
 # nextpnr's XDC parser is stricter than Vivado's about two things in Digilent's
@@ -50,7 +56,10 @@ echo "== nextpnr"
 #    (xdc.cc: str.back() == '}'), so tighten "{ name }" to "{name}";
 #  - it strips "# comment" but not the ";" before it, which then sticks to
 #    "[get_ports ...]" and fails as "failed to parse target".
+# It also has no timing exceptions, so LiteDRAM's set_false_path and
+# set_max_delay lines are dropped.
 sed -E -e 's/\{ *([^ {}]+) *\}/{\1}/g' -e 's/; *(#.*)?$//' \
+  -e '/^set_(false_path|max_delay)/d' \
   "$here/$design.xdc" > "$out/$design.xdc"
 nextpnr-xilinx --chipdb "$chipdb" --xdc "$out/$design.xdc" \
   --json "$out/top.json" --fasm "$out/top.fasm" \
