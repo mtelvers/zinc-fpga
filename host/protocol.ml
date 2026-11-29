@@ -83,6 +83,9 @@ let host_raise ~exn ~heap = set Host_heap heap ^ packet 'K' ~address:1 ~data:exn
 (* Run the host call again with [words] of heap reserved. *)
 let host_retry ~words = packet 'K' ~address:2 ~data:words
 
+(* During a host call: point the core at a new global data block. *)
+let set_globals v = packet 'K' ~address:3 ~data:v
+
 let ping link = String.equal (query link (packet 'P' ~address:0 ~data:0) ~bytes:4) "ZINC"
 let peek link address = get_be32 (query link (packet 'M' ~address ~data:0) ~bytes:4) 0
 
@@ -161,11 +164,31 @@ let status link =
 
 (* Load an image into the board's memories and set the core's initial state.
    Packets are sent as one string so the link can stream them. *)
-let load link (image : Image.t) =
-  let code =
-    List.mapi (Array.to_list image.code) ~f:(fun address w -> write_code ~address w)
+(* Bulk writes: 'Y' (code) or 'Z' (data), then the words, 4 bytes each. *)
+let bulk_write ~code ~address words =
+  packet (if code then 'Y' else 'Z') ~address ~data:(Array.length words)
+  ^ String.concat (Array.to_list (Array.map words ~f:(fun w -> be32 (w land 0xFFFF_FFFF))))
+;;
+
+(* (address, word) pairs as bulk writes of consecutive runs. *)
+let bulk_writes ~code pairs =
+  let max_run = 65535 in
+  let rec runs acc = function
+    | [] -> List.rev acc
+    | (address, w) :: rest ->
+      let rec take n next acc_words = function
+        | (a, w) :: rest when a = next && n < max_run -> take (n + 1) (next + 1) (w :: acc_words) rest
+        | rest -> List.rev acc_words, rest
+      in
+      let words, rest = take 1 (address + 1) [ w ] rest in
+      runs (bulk_write ~code ~address (Array.of_list words) :: acc) rest
   in
-  let data = List.map image.data ~f:(fun (address, w) -> write_data ~address w) in
+  runs [] (List.sort pairs ~compare:(fun (a, _) (b, _) -> Int.compare a b))
+;;
+
+let load link (image : Image.t) =
+  let code = bulk_writes ~code:true (List.mapi (Array.to_list image.code) ~f:(fun a w -> a, w)) in
+  let data = bulk_writes ~code:false image.data in
   let registers =
     [ set Sp (Layout.stack_top image.layout)
     ; set Heap image.heap

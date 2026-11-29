@@ -65,6 +65,7 @@ module I = struct
     ; host_heap : 'a [@bits 32] (* ... and this heap pointer *)
     ; host_raise : 'a (* or raise the exception in [host_result] *)
     ; host_retry : 'a (* or run it again with [host_result] words reserved *)
+    ; host_set_globals : 'a (* during a host call: globals <- [host_result] *)
     }
   [@@deriving hardcaml]
 end
@@ -1972,6 +1973,11 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                    ; fx_unhandled <--. 0
                    ; sm.set_next Raise
                    ]
+              @@ elif
+                   i.host_set_globals
+                   (* caml_realloc_global: the host copied the global data
+                      to a bigger block. *)
+                   [ globals <-- i.host_result ]
               @@ elif
                    i.host_retry
                    (* Run the C_CALL again with more heap reserved, which

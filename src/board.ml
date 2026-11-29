@@ -13,7 +13,8 @@
    'G'  start the core
    'K'  finish a host call with result [data]; with [address] 1, raise the
         exception [data] instead; with [address] 2, run the call again with
-        [data] heap words reserved
+        [data] heap words reserved; with [address] 3, don't finish but set
+        the core's global data pointer to [data] (caml_realloc_global)
    'M'  read data word [address]                  -> 4 bytes
    'B'  read [data] data words from [address]     -> 4 bytes each (1..65535)
    'S'  status                                      -> 38 bytes:
@@ -24,6 +25,9 @@
         heap words reserved for the current host call
    'P'  ping                                        -> "ZINC"
    'X'  reset the core, whatever it is doing (memory is left alone)
+   'Y'  bulk code write: [data] words (1..65535) from [address] follow, 4 bytes
+        each, big-endian, with no packet framing
+   'Z'  the same for data
    'W'  write DDR2 controller register [address] (a byte address) -> "k"
    'Q'  read DDR2 controller register [address]                  -> 4 bytes
 
@@ -74,6 +78,7 @@ end
 module State = struct
   type t =
     | Receive
+    | Bulk
     | Command
     | Peek_address
     | Peek_data
@@ -169,6 +174,16 @@ let create_with
   let core_reset = Variable.wire ~default:gnd in
   let code_we = Variable.wire ~default:gnd in
   let data_we = Variable.wire ~default:gnd in
+  let host_set_globals = Variable.wire ~default:gnd in
+  (* Bulk writes: the next address, words still to come, the word being
+     assembled (bytes so far) and whether it waits to be written. *)
+  let bulk_code = reg 1 in
+  let bulk_addr = reg 32 in
+  let bulk_left = reg 16 in
+  let bulk_word = reg 32 in
+  let bulk_bytes = reg 2 in
+  let bulk_pending = reg 1 in
+  let bulk_data = reg 32 in
   let peek_re = Variable.wire ~default:gnd in
   let csr_start = Variable.wire ~default:gnd in
   let send = Variable.wire ~default:gnd in
@@ -187,16 +202,17 @@ let create_with
       ; init_env = init_env.value
       ; init_globals = init_globals.value
       ; load_code_we = code_we.value
-      ; load_code_addr = sel_bottom address Layout.code_bits
-      ; load_code_data = data
+      ; load_code_addr = sel_bottom (mux2 bulk_pending.value bulk_addr.value address) Layout.code_bits
+      ; load_code_data = mux2 bulk_pending.value bulk_data.value data
       ; load_data_we = data_we.value
-      ; load_data_addr = sel_bottom address Layout.data_bits
-      ; load_data_data = data
+      ; load_data_addr = sel_bottom (mux2 bulk_pending.value bulk_addr.value address) Layout.data_bits
+      ; load_data_data = mux2 bulk_pending.value bulk_data.value data
       ; peek_re = peek_re.value
       ; peek_addr = peek_addr.value
       ; mem_ready = dram.mem_ready
       ; mem_rvalid = dram.mem_rvalid
       ; mem_rdata = dram.mem_rdata
+      ; host_set_globals = host_set_globals.value
       ; host_continue = host_continue.value
       ; host_result = data
       ; host_heap = host_heap.value
@@ -226,8 +242,33 @@ let create_with
         [ when_ core.running [ cycles <-- cycles.value +:. 1 ]
         ; when_ core.at_instruction [ steps <-- steps.value +:. 1 ]
         ]
+    ; (* A bulk word is written as soon as memory is free; the next one is
+         20 us of UART away. *)
+      when_
+        (bulk_pending.value &: ~:(machine.busy))
+        [ if_ bulk_code.value [ code_we <-- vdd ] [ data_we <-- vdd ]
+        ; bulk_pending <--. 0
+        ; bulk_addr <-- bulk_addr.value +:. 1
+        ]
     ; sm.switch
-        [ ( Receive
+        [ ( Bulk
+          , [ idle <-- idle.value +:. 1
+            ; when_ (idle.value ==:. timeout) [ received <--. 0; idle <--. 0; sm.set_next Receive ]
+            ; when_
+                rx.valid
+                [ bulk_word <-- sel_bottom bulk_word.value 24 @: rx.data
+                ; bulk_bytes <-- bulk_bytes.value +:. 1
+                ; idle <--. 0
+                ; when_
+                    (bulk_bytes.value ==:. 3)
+                    [ bulk_data <-- sel_bottom bulk_word.value 24 @: rx.data
+                    ; bulk_pending <--. 1
+                    ; bulk_left <-- bulk_left.value -:. 1
+                    ; when_ (bulk_left.value ==:. 1) [ received <--. 0; sm.set_next Receive ]
+                    ]
+                ]
+            ] )
+        ; ( Receive
           , [ idle <-- idle.value +:. 1
             ; when_ (idle.value ==:. timeout) [ received <--. 0; idle <--. 0 ]
             ; when_
@@ -243,6 +284,22 @@ let create_with
                 command
                 [ char 'C', [ code_we <-- vdd ] @ done_
                 ; char 'D', [ data_we <-- vdd ] @ done_
+                ; ( char 'Y'
+                  , [ bulk_code <--. 1
+                    ; bulk_addr <-- address
+                    ; bulk_left <-- sel_bottom data 16
+                    ; bulk_bytes <--. 0
+                    ; idle <--. 0
+                    ; if_ (sel_bottom data 16 ==:. 0) done_ [ sm.set_next Bulk ]
+                    ] )
+                ; ( char 'Z'
+                  , [ bulk_code <--. 0
+                    ; bulk_addr <-- address
+                    ; bulk_left <-- sel_bottom data 16
+                    ; bulk_bytes <--. 0
+                    ; idle <--. 0
+                    ; if_ (sel_bottom data 16 ==:. 0) done_ [ sm.set_next Bulk ]
+                    ] )
                 ; ( char 'R'
                   , [ switch
                         (sel_bottom address 3)
@@ -262,6 +319,7 @@ let create_with
                         [ of_int ~width:2 0, [ host_continue <-- vdd ]
                         ; of_int ~width:2 1, [ host_raise <-- vdd ]
                         ; of_int ~width:2 2, [ host_retry <-- vdd ]
+                        ; of_int ~width:2 3, [ host_set_globals <-- vdd ]
                         ]
                     ]
                     @ done_ )
@@ -314,7 +372,7 @@ let create_with
             ; (* Unknown command: drop it. *)
               when_
                 (List.fold
-                   [ 'C'; 'D'; 'R'; 'G'; 'K'; 'M'; 'B'; 'S'; 'P'; 'X'; 'W'; 'Q' ]
+                   [ 'C'; 'D'; 'R'; 'G'; 'K'; 'M'; 'B'; 'S'; 'P'; 'X'; 'W'; 'Q'; 'Y'; 'Z' ]
                    ~init:vdd
                    ~f:(fun acc c -> acc &: (command <>: char c)))
                 done_
