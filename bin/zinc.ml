@@ -130,6 +130,14 @@ let run byte globals =
 
     let host_calls = ref 0 in
     let system = unix_system () in
+    (* The program sees our environment variables (OCAMLLIB, say). *)
+    let environment =
+      { Host_calls.board_environment with
+        getenv =
+          Array.to_list (Unix.environment ())
+          |> List.filter_map ~f:(String.lsplit2 ~on:'=')
+      }
+    in
     Host_calls.State.reset ();
     link.send Protocol.go;
     (* Run until the core stops, or the program calls exit. *)
@@ -161,6 +169,7 @@ let run byte globals =
         let result, heap =
           try
           Host_calls.handle
+            ~environment
             ~system
             ~image
             ~memory

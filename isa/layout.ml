@@ -146,6 +146,11 @@ let custom_channel = val_int (Char.to_int 'c') (* field 1: the fd, as an int *)
    elements packed little-endian into the following words. *)
 let custom_bigarray = val_int (Char.to_int 'b')
 let custom_mutex = val_int (Char.to_int 'm')
+
+(* A view of part of a bigarray (Bigarray.Array1.sub), an ordinary block
+   (tag 0, so the collector follows [parent]):
+   [custom_bigarray_view; kind; layout; length; parent; byte offset]. *)
+let custom_bigarray_view = val_int (Char.to_int 'v')
 let infix_tag = 249
 
 (* Make_closinfo(arity, delta) for 32-bit, from runtime/caml/mlvalues.h. *)

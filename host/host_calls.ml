@@ -629,8 +629,16 @@ module Bigarray = struct
   let length c ba = int (field c ba 3)
   let data_word = 4
 
+  (* A view's underlying bigarray and the byte offset into it. *)
+  let rec resolve c ba ~ofs =
+    if field c ba 0 = Layout.custom_bigarray_view
+    then resolve c (field c ba 4) ~ofs:(ofs + int (field c ba 5))
+    else ba, ofs
+  ;;
+
   (* Read [n] bytes at byte offset [ofs] of the data, little-endian. *)
   let read c ba ~ofs ~n =
+    let ba, ofs = resolve c ba ~ofs in
     List.fold (List.init n ~f:Fn.id) ~init:0L ~f:(fun acc k ->
       let byte_ofs = ofs + k in
       let w = field c ba (data_word + (byte_ofs / 4)) in
@@ -640,6 +648,7 @@ module Bigarray = struct
   ;;
 
   let write c ba ~ofs ~n x =
+    let ba, ofs = resolve c ba ~ofs in
     for k = 0 to n - 1 do
       let byte_ofs = ofs + k in
       let i = data_word + (byte_ofs / 4) in
@@ -989,6 +998,9 @@ let run_more ~(output : output) ~environment ~system ~(image : Image.t) c name a
     let argv = alloc c ~tag:0 [ exe ] in
     return (alloc c ~tag:0 [ exe; argv ])
   | "caml_sys_modify_argv" -> return unit
+  (* Where the standard library is: OCAMLLIB, if set, overrides this. *)
+  | "caml_sys_const_standard_library_default" -> return (string c "/usr/local/lib/ocaml")
+  | "caml_sys_get_stdlib_dirs" -> return (alloc c ~tag:0 [ arg 0; none ])
   (* Input channels *)
   | "caml_ml_open_descriptor_in_with_flags" | "caml_ml_open_descriptor_out_with_flags" ->
     return (channel c ~fd:(iarg 0))
@@ -1108,8 +1120,23 @@ let run_more ~(output : output) ~environment ~system ~(image : Image.t) c name a
        bytes...], packed little-endian like opcodes. *)
     let prog = arg 0 in
     let bytes = int (field c prog 3) in
-    let words = Array.init (bytes / 4) ~f:(fun k -> field c prog (4 + k)) in
+    let words =
+      Array.init (bytes / 4) ~f:(fun k ->
+        Int64.to_int_trunc (Bigarray.read c prog ~ofs:(4 * k) ~n:4))
+    in
     let words = Array.append words [| Opcode.to_int RETURN; 1 |] in
+    if not (String.is_empty (Option.value (Stdlib.Sys.getenv_opt "ZINC_DEBUG_REIFY") ~default:""))
+    then
+      Stdio.eprintf
+        "[reify] %d bytes: %s\n%!"
+        bytes
+        (String.concat
+           ~sep:" "
+           (Array.to_list
+              (Array.map words ~f:(fun w ->
+                 match Opcode.of_int w with
+                 | Some op when w < 200 -> Printf.sprintf "%d(%s)" w (Opcode.to_string op)
+                 | _ -> Int.to_string w))));
     let code, found = Image.renumber_primitives words image.primitives in
     let base = Option.value !State.code_top ~default:(Array.length image.code) in
     if base + Array.length code > image.layout.code_words
@@ -1237,6 +1264,15 @@ let run_more ~(output : output) ~environment ~system ~(image : Image.t) c name a
   | "caml_xdg_defaults" -> return (val_int 0)
   | "caml_ml_runtime_events_are_active" -> return (bool false)
   | "caml_set_parser_trace" -> return (bool false)
+  | "caml_zstd_initialize" -> return (bool false) (* no compressed marshalling *)
+  | "caml_restore_raw_backtrace" -> return unit (* we keep no backtraces *)
+  | "caml_raw_backtrace_length" -> return (val_int 0)
+  | "caml_convert_raw_backtrace" -> return (Layout.atom 0)
+  | "caml_get_current_callstack" -> return (Layout.atom 0)
+  | "caml_reset_afl_instrumentation" -> return unit
+  | "caml_ml_runtime_events_start" | "caml_ml_runtime_events_pause"
+  | "caml_ml_runtime_events_resume" -> return unit
+  | "caml_sys_system_command" -> return (val_int 127)
   (* ocamlyacc and ocamllex's automata *)
   | "caml_parse_engine" ->
     let m = { Engines.read_word = c.memory.read_word; write_word = c.memory.write_word } in
@@ -1652,6 +1688,27 @@ let run ~(output : output) ~environment ?(system = no_system) ?image c name (arg
       Bigarray.write c dst ~ofs:k ~n:1 (Bigarray.read c src ~ofs:k ~n:1)
     done;
     return unit
+  | "caml_ba_sub" ->
+    (* A view sharing the data (blits through it must land). *)
+    let ba = arg 0 in
+    let kind = Bigarray.kind c ba in
+    let ofs = Bigarray.index c ba (iarg 1)
+    and len = iarg 2 in
+    if ofs < 0 || len < 0 || ofs + len > Bigarray.length c ba
+    then Raise (invalid_argument c "Bigarray.Array1.sub: bad sub-array")
+    else (
+      let parent, byte_ofs = Bigarray.resolve c ba ~ofs:(ofs * Bigarray.element_bytes kind) in
+      return
+        (alloc
+           c
+           ~tag:0
+           [ Layout.custom_bigarray_view
+           ; val_int kind
+           ; val_int (Bigarray.layout c ba)
+           ; val_int len
+           ; parent
+           ; val_int byte_ofs
+           ]))
   | "caml_ba_fill" ->
     let ba = arg 0 in
     for i = 0 to Bigarray.length c ba - 1 do
@@ -1792,7 +1849,9 @@ let run ~(output : output) ~environment ?(system = no_system) ?image c name (arg
   | _ ->
     (match
        Option.bind image ~f:(fun image ->
-         run_more ~output ~environment ~system ~image c name args)
+         (* The host's file system fails as OCaml's does: Sys_error. *)
+         try run_more ~output ~environment ~system ~image c name args with
+         | Stdlib.Sys_error msg -> Some (Raise (sys_error c msg)))
      with
      | Some r -> r
      | None -> raise (Unsupported name))
