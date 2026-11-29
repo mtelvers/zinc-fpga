@@ -24,6 +24,13 @@
         heap words reserved for the current host call
    'P'  ping                                        -> "ZINC"
    'X'  reset the core, whatever it is doing (memory is left alone)
+   'W'  write DDR2 controller register [address] (a byte address) -> "k"
+   'Q'  read DDR2 controller register [address]                  -> 4 bytes
+
+   Status flags bit 7: the board has DDR2 (code and data are cached in front
+   of it; the host must initialise it with 'W' and 'Q' first); bit 6: the
+   DDR2 is initialised. Each command waits for the memory to be idle (a
+   cache miss can hold it for a while).
 
    Replies are big-endian too. Memory can only be written or read while the
    core is stopped. If a packet stops part-way (no byte for [timeout] cycles),
@@ -70,6 +77,7 @@ module State = struct
     | Command
     | Peek_address
     | Peek_data
+    | Register
     | Respond
     | Respond_wait
   [@@deriving compare, enumerate, sexp_of]
@@ -77,7 +85,56 @@ end
 
 let response_bytes = 38
 
-let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
+(* What the board exchanges with a DDR2 bridge (Dram_bridge), if it has one:
+   the caches' backing memory, and register accesses for the host. *)
+module To_dram = struct
+  type 'a t =
+    { mem_valid : 'a
+    ; mem_we : 'a
+    ; mem_addr : 'a [@bits 32]
+    ; mem_wdata : 'a [@bits 64]
+    ; csr_start : 'a
+    ; csr_we : 'a
+    ; csr_addr : 'a [@bits 32]
+    ; csr_wdata : 'a [@bits 32]
+    }
+  [@@deriving hardcaml]
+end
+
+module From_dram = struct
+  type 'a t =
+    { mem_ready : 'a
+    ; mem_rvalid : 'a
+    ; mem_rdata : 'a [@bits 64]
+    ; csr_done : 'a
+    ; csr_rdata : 'a [@bits 32]
+    ; init_done : 'a (* synchronised to the board's clock *)
+    }
+  [@@deriving hardcaml]
+end
+
+(* No DDR2: register accesses complete at once and read 0. *)
+let no_dram =
+  { From_dram.mem_ready = gnd
+  ; mem_rvalid = gnd
+  ; mem_rdata = zero 64
+  ; csr_done = vdd
+  ; csr_rdata = zero 32
+  ; init_done = gnd
+  }
+;;
+
+let create_with
+  ?(clocks_per_bit = 868)
+  ?(timeout = 10_000_000)
+  ~layout
+  ~memory
+  ?dram
+  (i : _ I.t)
+  : _ O.t * _ To_dram.t
+  =
+  let has_dram = Option.is_some dram in
+  let dram = Option.value dram ~default:no_dram in
   let open Always in
   (* The reset button (and, on the FPGA, the MMCM's LOCKED) is asynchronous
      to the clock. Synchronise it through two registers before it becomes
@@ -112,13 +169,17 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
   let core_reset = Variable.wire ~default:gnd in
   let code_we = Variable.wire ~default:gnd in
   let data_we = Variable.wire ~default:gnd in
+  let peek_re = Variable.wire ~default:gnd in
+  let csr_start = Variable.wire ~default:gnd in
   let send = Variable.wire ~default:gnd in
   let command = sel_top packet.value 8 in
   let address = packet.value.:[63, 32] in
   let data = packet.value.:[31, 0] in
-  let core =
-    Core.create
-      { Core.I.clock = i.clock
+  let machine =
+    Machine.create
+      ~layout
+      ~memory
+      { Machine.I.clock = i.clock
       ; clear = reset |: core_reset.value
       ; start = start.value
       ; init_sp = init_sp.value
@@ -131,7 +192,11 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
       ; load_data_we = data_we.value
       ; load_data_addr = sel_bottom address Layout.data_bits
       ; load_data_data = data
+      ; peek_re = peek_re.value
       ; peek_addr = peek_addr.value
+      ; mem_ready = dram.mem_ready
+      ; mem_rvalid = dram.mem_rvalid
+      ; mem_rdata = dram.mem_rdata
       ; host_continue = host_continue.value
       ; host_result = data
       ; host_heap = host_heap.value
@@ -139,6 +204,7 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
       ; host_retry = host_retry.value
       }
   in
+  let core = machine.core in
   let tx = Uart.Tx.create ~clocks_per_bit spec ~send:send.value ~data:(sel_top response.value 8) in
   let steps = reg 32 in
   let cycles = reg 32 in
@@ -173,7 +239,7 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
                 ]
             ] )
         ; ( Command
-          , [ switch
+          , [ when_ ~:(machine.busy) [ switch
                 command
                 [ char 'C', [ code_we <-- vdd ] @ done_
                 ; char 'D', [ data_we <-- vdd ] @ done_
@@ -219,7 +285,8 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
                     @ reply
                         ~bytes:38
                         (concat_msb
-                           [ zero 2
+                           [ of_bool has_dram
+                           ; dram.init_done
                            ; core.host_call
                            ; core.out_of_memory
                            ; core.uncaught
@@ -238,6 +305,8 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
                            ; core.host_reserved
                            ]) )
                 ; char 'X', [ core_reset <-- vdd ] @ done_
+                ; char 'W', [ csr_start <-- vdd; received <--. 0; sm.set_next Register ]
+                ; char 'Q', [ csr_start <-- vdd; received <--. 0; sm.set_next Register ]
                 ; ( char 'P'
                   , [ received <--. 0 ]
                     @ reply ~bytes:4 (concat_msb (List.map [ 'Z'; 'I'; 'N'; 'C' ] ~f:char)) )
@@ -245,14 +314,23 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
             ; (* Unknown command: drop it. *)
               when_
                 (List.fold
-                   [ 'C'; 'D'; 'R'; 'G'; 'K'; 'M'; 'B'; 'S'; 'P'; 'X' ]
+                   [ 'C'; 'D'; 'R'; 'G'; 'K'; 'M'; 'B'; 'S'; 'P'; 'X'; 'W'; 'Q' ]
                    ~init:vdd
                    ~f:(fun acc c -> acc &: (command <>: char c)))
                 done_
+            ] ] )
+        ; ( Register
+          , [ when_
+                dram.csr_done
+                [ if_
+                    (command ==: char 'W')
+                    (reply ~bytes:1 (char 'k'))
+                    (reply ~bytes:4 dram.csr_rdata)
+                ]
             ] )
         ; (* The peek address goes to the RAM this cycle; data is ready next. *)
-          Peek_address, [ sm.set_next Peek_data ]
-        ; Peek_data, reply ~bytes:4 core.peek_data
+          Peek_address, [ peek_re <-- vdd; sm.set_next Peek_data ]
+        ; Peek_data, [ when_ ~:(machine.busy) (reply ~bytes:4 machine.peek_data) ]
         ; ( Respond
           , [ if_
                 (to_send.value ==:. 0)
@@ -278,20 +356,42 @@ let create ?(clocks_per_bit = 868) ?(timeout = 10_000_000) (i : _ I.t) : _ O.t =
   let shown = mux2 display_set.value display.value steps.value in
   let seven = Seven_seg.create spec shown in
   let segment n = seven.seg.:(n) in
-  { O.led =
-      concat_msb
-        [ core.opcode; zero 4; core.uncaught; core.unimplemented; core.halted; core.running ]
-  ; uart_tx = tx.tx
-  ; an = seven.an
-  ; ca = segment 0
-  ; cb = segment 1
-  ; cc = segment 2
-  ; cd = segment 3
-  ; ce = segment 4
-  ; cf = segment 5
-  ; cg = segment 6
-  ; dp = vdd
-  }
+  ( { O.led =
+        concat_msb
+          [ core.opcode
+          ; zero 2
+          ; dram.init_done
+          ; machine.busy
+          ; core.uncaught
+          ; core.unimplemented
+          ; core.halted
+          ; core.running
+          ]
+    ; uart_tx = tx.tx
+    ; an = seven.an
+    ; ca = segment 0
+    ; cb = segment 1
+    ; cc = segment 2
+    ; cd = segment 3
+    ; ce = segment 4
+    ; cf = segment 5
+    ; cg = segment 6
+    ; dp = vdd
+    }
+  , { To_dram.mem_valid = machine.mem_valid
+    ; mem_we = machine.mem_we
+    ; mem_addr = machine.mem_addr
+    ; mem_wdata = machine.mem_wdata
+    ; csr_start = csr_start.value
+    ; csr_we = command ==: char 'W'
+    ; csr_addr = address
+    ; csr_wdata = data
+    } )
+;;
+
+(* The block RAM board. *)
+let create ?clocks_per_bit ?timeout (i : _ I.t) : _ O.t =
+  fst (create_with ?clocks_per_bit ?timeout ~layout:Layout.bram ~memory:Machine.Bram i)
 ;;
 
 (* The design as it goes on the FPGA: the logic above, clocked at 50 MHz from

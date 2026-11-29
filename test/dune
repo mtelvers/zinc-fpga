@@ -8,4 +8,4 @@
    programs/gcstress.byte
    ../tools/i686/ocamlrund))
  (preprocess
-  (pps ppx_jane ppx_expect)))
+  (pps ppx_hardcaml ppx_jane ppx_expect)))

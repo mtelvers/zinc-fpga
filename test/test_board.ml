@@ -10,20 +10,96 @@ module Sim = Cyclesim.With_interface (Board.I) (Board.O)
 
 let clocks_per_bit = 4
 
+(* The board with DDR2-style memory: tiny caches (16 lines each) in front of a
+   backing memory simulated here, which answers after a few cycles. *)
+module Cached_board = struct
+  module I = struct
+    type 'a t =
+      { board : 'a Board.I.t
+      ; dram : 'a Board.From_dram.t
+      }
+    [@@deriving hardcaml]
+  end
+
+  module O = struct
+    type 'a t =
+      { board : 'a Board.O.t
+      ; dram : 'a Board.To_dram.t
+      }
+    [@@deriving hardcaml]
+  end
+
+  let create (i : _ I.t) : _ O.t =
+    let board, dram =
+      Board.create_with
+        ~clocks_per_bit
+        ~layout:Zinc_isa.Layout.bram
+        ~memory:(Machine.Cached { code_index_bits = 4; data_index_bits = 4 })
+        ~dram:i.dram
+        i.board
+    in
+    { O.board; dram }
+  ;;
+end
+
+module Cached_sim = Cyclesim.With_interface (Cached_board.I) (Cached_board.O)
+
+(* The board's UART pins and a function that advances it one cycle. *)
+let simulated_board ~cached =
+  if not cached
+  then (
+    let sim = Sim.create (Board.create ~clocks_per_bit) in
+    let i = Cyclesim.inputs sim
+    and o = Cyclesim.outputs sim in
+    i.cpu_resetn, i.uart_rx, o.uart_tx, fun () -> Cyclesim.cycle sim)
+  else (
+    let sim = Cached_sim.create Cached_board.create in
+    let i = Cyclesim.inputs sim
+    and o = Cyclesim.outputs sim in
+    let backing = Hashtbl.create (module Int) in
+    let get a = Option.value (Hashtbl.find backing a) ~default:0 in
+    let latency = 3 in
+    let state = ref `Idle in
+    let to_bits v = Bits.of_int ~width:32 v in
+    i.dram.csr_done := Bits.vdd;
+    let cycle () =
+      i.dram.mem_ready := Bits.gnd;
+      i.dram.mem_rvalid := Bits.gnd;
+      (match !state with
+       | `Idle -> if Bits.to_bool !(o.dram.mem_valid) then state := `Accepting latency
+       | `Accepting n when n > 0 -> state := `Accepting (n - 1)
+       | `Accepting _ ->
+         i.dram.mem_ready := Bits.vdd;
+         let word = 2 * Bits.to_int !(o.dram.mem_addr) in
+         if Bits.to_bool !(o.dram.mem_we)
+         then (
+           let d = !(o.dram.mem_wdata) in
+           Hashtbl.set backing ~key:word ~data:(Bits.to_int (Bits.select d 31 0));
+           Hashtbl.set backing ~key:(word + 1) ~data:(Bits.to_int (Bits.select d 63 32));
+           state := `Idle)
+         else state := `Responding (latency, word)
+       | `Responding (n, word) when n > 0 -> state := `Responding (n - 1, word)
+       | `Responding (_, word) ->
+         i.dram.mem_rvalid := Bits.vdd;
+         i.dram.mem_rdata := Bits.concat_msb [ to_bits (get (word + 1)); to_bits (get word) ];
+         state := `Idle);
+      Cyclesim.cycle sim
+    in
+    i.board.cpu_resetn, i.board.uart_rx, o.board.uart_tx, cycle)
+;;
+
 (* A [Protocol.link] that bit-bangs the simulated UART. *)
-let simulated_link () =
-  let sim = Sim.create (Board.create ~clocks_per_bit) in
-  let i = Cyclesim.inputs sim in
-  let o = Cyclesim.outputs sim in
-  i.cpu_resetn := Bits.vdd;
-  i.uart_rx := Bits.vdd;
+let simulated_link ?(cached = false) () =
+  let cpu_resetn, uart_rx, uart_tx, step = simulated_board ~cached in
+  cpu_resetn := Bits.vdd;
+  uart_rx := Bits.vdd;
   let received = Queue.create () in
   (* Decode the board's transmit line as the simulation runs. *)
   let rx_count = ref 0 (* cycles into the current byte, 0 = idle *) in
   let rx_byte = ref 0 in
   let cycle () =
-    Cyclesim.cycle sim;
-    let line = Bits.to_int !(o.uart_tx) in
+    step ();
+    let line = Bits.to_int !uart_tx in
     if !rx_count = 0
     then (if line = 0 then rx_count := 1)
     else (
@@ -41,7 +117,7 @@ let simulated_link () =
           rx_count := 0)))
   in
   let send_bit b =
-    i.uart_rx := Bits.of_bool b;
+    uart_rx := Bits.of_bool b;
     for _ = 1 to clocks_per_bit do
       cycle ()
     done
@@ -83,9 +159,9 @@ let%expect_test "load, run and read back arith over the UART" =
   Stdio.print_s [%sexp (Heap.global ~read_word ~globals:status.globals 12 : Heap.value)];
   [%expect {|
     ((running false) (halted true) (unimplemented false) (uncaught false)
-     (out_of_memory false) (host_call false) (opcode 143) (pc 12) (accu 1)
-     (steps 10) (cycles 35) (collections 0) (globals 1036) (sp 32760) (heap 370)
-     (host_reserved 256))
+     (out_of_memory false) (host_call false) (dram_ready false) (has_dram false)
+     (opcode 143) (pc 12) (accu 1) (steps 10) (cycles 35) (collections 0)
+     (globals 1036) (sp 32760) (heap 370) (host_reserved 256))
     (Block (tag 0) (fields ((Int 7))))
     |}]
 ;;
@@ -153,6 +229,37 @@ let%expect_test "stack overflow raises Stack_overflow instead of corrupting memo
     , (status.uncaught : bool)
     , (Heap.global ~read_word ~globals:status.globals 12 : Heap.value)];
   [%expect {|
+    (true false
+     (Block (tag 0)
+      (fields ((Block (tag 247) (fields ((Code 2) (Int 2)))) (Int -1) (Int 100)))))
+    |}]
+;;
+
+let%expect_test "with caches: load, run and read back over the UART" =
+  (* At 4 clocks per bit a packet takes 360 cycles, far longer than a miss,
+     so this mostly checks that peeks wait for misses and that loading goes
+     through the caches. *)
+  let link = simulated_link ~cached:true () in
+  let image = Image.create (Bytecode_exe.read "programs/hello.byte") in
+  Protocol.load link image;
+  let base = Zinc_isa.Layout.word_of_pointer image.globals - 1 in
+  let block = Protocol.peek_block link base ~count:6 in
+  let expected =
+    Array.init 6 ~f:(fun n ->
+      List.Assoc.find image.data (base + n) ~equal:Int.equal |> Option.value ~default:(-1))
+  in
+  Stdio.printf "loaded data reads back: %b\n" (Array.equal Int.equal block expected);
+  let image = Image.create (Bytecode_exe.read "programs/overflow_test.byte") in
+  Protocol.load link image;
+  let status = Protocol.run link in
+  let read_word = Protocol.peek link in
+  Stdio.print_s
+    [%sexp
+      (status.halted : bool)
+    , (status.uncaught : bool)
+    , (Heap.global ~read_word ~globals:status.globals 12 : Heap.value)];
+  [%expect {|
+    loaded data reads back: true
     (true false
      (Block (tag 0)
       (fields ((Block (tag 247) (fields ((Code 2) (Int 2)))) (Int -1) (Int 100)))))

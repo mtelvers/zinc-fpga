@@ -14,6 +14,7 @@ type t =
   ; heap : int (* first free heap word *)
   ; globals : int (* value: pointer to the global data block *)
   ; env : int (* value: initial environment, Atom(0) *)
+  ; layout : Layout.t
   }
 
 (* Pack bytes into little-endian 32-bit words. *)
@@ -71,7 +72,7 @@ let renumber_primitives code primitives =
   code, List.rev !found
 ;;
 
-let create (exe : Bytecode_exe.t) =
+let create ?(layout = Layout.bram) (exe : Bytecode_exe.t) =
   let data = ref [] in
   let heap = ref Layout.heap_start in
   let store word v = data := (word, v land Layout.mask32) :: !data in
@@ -80,7 +81,7 @@ let create (exe : Bytecode_exe.t) =
     let h = !heap in
     store h (Layout.header ~size ~tag);
     heap := h + 1 + size;
-    if !heap > Layout.heap_start + Layout.semispace_words
+    if !heap > Layout.heap_start + Layout.semispace_words layout
     then failwith "image: global data doesn't fit in a semispace";
     h + 1
   in
@@ -97,9 +98,9 @@ let create (exe : Bytecode_exe.t) =
     store (r + Layout.record_sp) r;
     store (r + Layout.record_live) live
   in
-  record Layout.main_record ~live:1;
-  for k = 0 to Layout.fiber_slots - 1 do
-    record (Layout.fiber_record k) ~live:0
+  record (Layout.main_record layout) ~live:1;
+  for k = 0 to layout.fiber_slots - 1 do
+    record (Layout.fiber_record layout k) ~live:0
   done;
   (* Values already copied, so that sharing (and any cycles) are preserved. *)
   let seen = ref [] in
@@ -176,13 +177,13 @@ let create (exe : Bytecode_exe.t) =
     v
   in
   let globals = copy (Bytecode_exe.data exe) in
-  if Array.length (Bytecode_exe.code exe) > Layout.code_words
+  if Array.length (Bytecode_exe.code exe) > layout.code_words
   then
     failwith
       (Printf.sprintf
          "image: %d words of code don't fit in code memory (%d words)"
          (Array.length (Bytecode_exe.code exe))
-         Layout.code_words);
+         layout.code_words);
   let code, primitive_at =
     renumber_primitives
       (Bytecode_exe.code exe)
@@ -194,5 +195,6 @@ let create (exe : Bytecode_exe.t) =
   ; heap = !heap
   ; globals
   ; env = Layout.atom 0
+  ; layout
   }
 ;;

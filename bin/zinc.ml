@@ -40,9 +40,17 @@ end
 let debug = match Sys.getenv "ZINC_DEBUG" with None | Some "" -> false | Some _ -> true
 
 let run byte globals =
-  let image = Image.create (Bytecode_exe.read byte) in
   with_board (fun link timeout ->
     connect link;
+    (* A DDR2 board has the big layout, and its memory needs initialising
+       once after power-on (or after loading its bitstream). *)
+    let board = Protocol.status link in
+    let layout = if board.has_dram then Layout.ddr else Layout.bram in
+    if board.has_dram && not board.dram_ready
+    then (
+      Stdio.eprintf "[zinc] initialising the DDR2\n%!";
+      Ddr_init.run ~verbose:false ~sleep_ms:(fun n -> Unix.sleepf (Float.of_int n /. 1000.)) link);
+    let image = Image.create ~layout (Bytecode_exe.read byte) in
     link.send Protocol.reset_core;
     let t0 = Unix.gettimeofday () in
     Protocol.load link image;
@@ -69,7 +77,7 @@ let run byte globals =
       then (
         Int.incr host_calls;
         (* A fresh cache for each call: the core changes memory in between. *)
-        let read_word, write_word = Protocol.cached_memory link in
+        let read_word, write_word = Protocol.cached_memory ~layout:image.layout link in
         if debug
         then
           Stdio.eprintf
@@ -142,7 +150,7 @@ let run byte globals =
             2)
           else if s.uncaught
           then (
-            let read_word, write_word = Protocol.cached_memory link in
+            let read_word, write_word = Protocol.cached_memory ~layout:image.layout link in
             let exn =
               Host_calls.format_exception
                 ~memory:{ Host_calls.read_word; write_word }

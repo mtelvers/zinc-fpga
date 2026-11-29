@@ -28,12 +28,11 @@ open! Base
 
 let word_bits = 32
 let pointer_of_word w = w * 4
-(* 128 of the XC7A100T's 135 RAMB36s: 96 for code, enough for Printf (51K
-   words) and Hashtbl (66K), and 32 for data. *)
-let code_bits = 17
-let code_words = 96 * 1024 (* 384 KB of bytecode *)
-let data_bits = 15
-let data_words = 1 lsl data_bits (* 32K words (128 KB) of stack + heap *)
+(* Address widths, the same whatever the memory: code word addresses
+   (1M words, 4 MiB) and data word addresses (16M words, 64 MiB). How much
+   of each exists depends on the board ([t] below). *)
+let code_bits = 20
+let data_bits = 24
 (* Word 0 holds the domain-local storage root (Domain.DLS), a GC root that
    the host reads and writes for caml_domain_dls_get/set. *)
 let dls_word = 0
@@ -54,18 +53,48 @@ let record_handle_effect = 2
 let record_parent = 3
 let record_sp = 4
 let record_live = 5
-let stack_top = data_words - record_words
-let stack_words = 8192 (* 32 KB *)
-let fiber_slots = 8
-let fiber_words = 512
-let fiber_base = stack_top - stack_words
-let main_stack_words = stack_words - (fiber_slots * fiber_words)
+
+(* The sizes of a memory layout. *)
+type t =
+  { code_words : int
+  ; data_words : int (* stack + heap *)
+  ; stack_words : int (* main stack and fibers *)
+  ; fiber_slots : int
+  ; fiber_words : int
+  }
+[@@deriving sexp_of]
+
+(* Block RAM only: 128 of the XC7A100T's 135 RAMB36s, 96 for code (enough
+   for Printf, 51K words, and Hashtbl, 66K) and 32 for data. *)
+let bram =
+  { code_words = 96 * 1024
+  ; data_words = 32 * 1024
+  ; stack_words = 8192
+  ; fiber_slots = 8
+  ; fiber_words = 512
+  }
+;;
+
+(* DDR2 behind caches: all of the address space, with a 1 MiB main stack
+   and 64 fibers of 16 KiB. *)
+let ddr =
+  { code_words = 1 lsl code_bits
+  ; data_words = 1 lsl data_bits
+  ; stack_words = (256 * 1024) + (64 * 4096)
+  ; fiber_slots = 64
+  ; fiber_words = 4096
+  }
+;;
+
+let stack_top t = t.data_words - record_words
+let fiber_base t = stack_top t - t.stack_words
+let main_stack_words t = t.stack_words - (t.fiber_slots * t.fiber_words)
 
 (* The record of fiber slot [k], and of the main stack. *)
-let fiber_record k = fiber_base + ((k + 1) * fiber_words) - record_words
-let main_record = stack_top
+let fiber_record t k = fiber_base t + ((k + 1) * t.fiber_words) - record_words
+let main_record t = stack_top t
 let stack_handle ~record = pointer_of_word record + 1
-let semispace_words = (fiber_base - heap_start) / 2
+let semispace_words t = (fiber_base t - heap_start) / 2
 
 (* Colour bits 3 in a header mark a block the collector has already moved;
    field 0 then holds its new address. Our headers otherwise have colour 0. *)

@@ -12,7 +12,7 @@ open Hardcaml
 open Zinc_isa
 open Zinc_fpga
 open Zinc_host
-module Sim = Cyclesim.With_interface (Core.I) (Core.O)
+module Sim = Cyclesim.With_interface (Machine.I) (Machine.O)
 
 type outcome =
   | Matched of { steps : int }
@@ -53,8 +53,27 @@ type t =
   ; globals : int
   }
 
-let run ?(max_cycles = 1_000_000) ?semispace_words ?environment ~byte ~trace () =
-  let image = Image.create (Bytecode_exe.read byte) in
+(* The memory to simulate: block RAM, or caches in front of a backing memory
+   that answers after [latency] cycles. *)
+type memory =
+  | Bram
+  | Cached of
+      { code_index_bits : int
+      ; data_index_bits : int
+      ; latency : int
+      }
+
+let run
+  ?(max_cycles = 1_000_000)
+  ?(layout = Layout.bram)
+  ?semispace_words
+  ?(memory = Bram)
+  ?environment
+  ~byte
+  ~trace
+  ()
+  =
+  let image = Image.create ~layout (Bytecode_exe.read byte) in
   (* Steps outside the program are the runtime's own code: raise_unhandled_effect
      (ACC 0; RAISE), which the core does directly. *)
   let reference =
@@ -62,24 +81,106 @@ let run ?(max_cycles = 1_000_000) ?semispace_words ?environment ~byte ~trace () 
     |> List.filter ~f:(fun (r : Trace.step) -> r.pc < Array.length image.code)
     |> Array.of_list
   in
-  let sim = Sim.create ~config:Cyclesim.Config.trace_all (Core.create ?semispace_words) in
-  let memory name = Option.value_exn (Cyclesim.lookup_mem_by_name sim name) in
-  let code_mem = memory "code" in
-  let data_mem = memory "data" in
+  let machine_memory =
+    match memory with
+    | Bram -> Machine.Bram
+    | Cached { code_index_bits; data_index_bits; latency = _ } ->
+      Machine.Cached { code_index_bits; data_index_bits }
+  in
+  let sim =
+    Sim.create
+      ~config:Cyclesim.Config.trace_all
+      (Machine.create ~layout ?semispace_words ~memory:machine_memory)
+  in
+  let lookup name = Option.value_exn (Cyclesim.lookup_mem_by_name sim name) in
   let to_bits v = Bits.of_int ~width:32 (v land Layout.mask32) in
-  Array.iteri image.code ~f:(fun address v ->
-    Cyclesim.Memory.of_bits code_mem ~address (to_bits v));
-  List.iter image.data ~f:(fun (address, v) ->
-    Cyclesim.Memory.of_bits data_mem ~address (to_bits v));
-  let read_word address = Bits.to_int (Cyclesim.Memory.to_bits data_mem ~address) in
+  let mem_get m address = Bits.to_int (Cyclesim.Memory.to_bits m ~address) in
+  let mem_set m address v = Cyclesim.Memory.of_bits m ~address (to_bits v) in
+  (* [read_word] and [write_word]: data memory as the core sees it. With
+     caches, a word lives in the data cache if its line is there (and maybe
+     dirty), else in the backing memory; writes go to both. *)
+  let read_word, write_word, service_backing =
+    match memory with
+    | Bram ->
+      let code_mem = lookup "code"
+      and data_mem = lookup "data" in
+      Array.iteri image.code ~f:(fun address v -> mem_set code_mem address v);
+      List.iter image.data ~f:(fun (address, v) -> mem_set data_mem address v);
+      mem_get data_mem, mem_set data_mem, fun () -> ()
+    | Cached { data_index_bits; latency; _ } ->
+      (* Sparse: the address space is 17M words. *)
+      let backing = Hashtbl.create (module Int) in
+      let get a = Option.value (Hashtbl.find backing a) ~default:0 in
+      let set a v = Hashtbl.set backing ~key:a ~data:(v land Layout.mask32) in
+      Array.iteri image.code ~f:(fun pc v -> set (Memory.code_base_word + pc) v);
+      List.iter image.data ~f:(fun (address, v) -> set address v);
+      let data = lookup "dcache_data"
+      and tags = lookup "dcache_tag" in
+      let tag_bits = Layout.data_bits - Cache.offset_bits - data_index_bits in
+      let slots = Cache.line_words lsl data_index_bits in
+      let cached address =
+        let line = (address lsr Cache.offset_bits) land ((1 lsl data_index_bits) - 1) in
+        let entry = mem_get tags line in
+        if entry lsr tag_bits = 1
+           && entry land ((1 lsl tag_bits) - 1)
+              = address lsr (Cache.offset_bits + data_index_bits)
+        then Some (address land (slots - 1))
+        else None
+      in
+      let o = Cyclesim.outputs sim in
+      let read address =
+        if Bits.to_bool !(o.pending_we) && Bits.to_int !(o.pending_addr) = address
+        then Bits.to_int !(o.pending_data)
+        else (
+        match cached address with
+        | Some slot -> mem_get data slot
+        | None -> get address)
+      in
+      let write address v =
+        set address v;
+        Option.iter (cached address) ~f:(fun slot -> mem_set data slot v)
+      in
+      (* The backing memory: accept a request [latency] cycles after it
+         appears, and answer a read [latency] cycles after that. *)
+      let i = Cyclesim.inputs sim
+      and o = Cyclesim.outputs sim in
+      let state = ref `Idle in
+      let service () =
+        i.mem_ready := Bits.gnd;
+        i.mem_rvalid := Bits.gnd;
+        match !state with
+        | `Idle -> if Bits.to_bool !(o.mem_valid) then state := `Accepting latency
+        | `Accepting n when n > 0 -> state := `Accepting (n - 1)
+        | `Accepting _ ->
+          i.mem_ready := Bits.vdd;
+          let word = 2 * Bits.to_int !(o.mem_addr) in
+          if Bits.to_bool !(o.mem_we)
+          then (
+            let d = !(o.mem_wdata) in
+            set word (Bits.to_int (Bits.select d 31 0));
+            set (word + 1) (Bits.to_int (Bits.select d 63 32));
+            state := `Idle)
+          else state := `Responding (latency, word)
+        | `Responding (n, word) when n > 0 -> state := `Responding (n - 1, word)
+        | `Responding (_, word) ->
+          i.mem_rvalid := Bits.vdd;
+          i.mem_rdata := Bits.concat_msb [ to_bits (get (word + 1)); to_bits (get word) ];
+          state := `Idle
+      in
+      read, write, service
+  in
   let i = Cyclesim.inputs sim in
-  let o = Cyclesim.outputs sim in
-  i.init_sp := to_bits Layout.stack_top;
+  let o = (Cyclesim.outputs sim).core in
+  let cycle () =
+    service_backing ();
+    Cyclesim.cycle sim
+  in
+  i.init_sp := to_bits (Layout.stack_top layout);
   i.init_heap := to_bits image.heap;
   i.init_env := to_bits image.env;
   i.init_globals := to_bits image.globals;
   i.start := Bits.vdd;
-  Cyclesim.cycle sim;
+  cycle ();
   i.start := Bits.gnd;
   let get s = Bits.to_int !s in
   let output = Buffer.create 64 in
@@ -88,10 +189,7 @@ let run ?(max_cycles = 1_000_000) ?semispace_words ?environment ~byte ~trace () 
     { Host_calls.write = (fun ~fd:_ s -> Buffer.add_string output s); flush = (fun ~fd:_ -> ()) }
   in
   let memory =
-    { Host_calls.read_word
-    ; write_word =
-        (fun address v -> Cyclesim.Memory.of_bits data_mem ~address (to_bits v))
-    }
+    { Host_calls.read_word; write_word }
   in
   (* Run the C primitive the core is waiting on, then let it continue. *)
   let host_call () =
@@ -123,7 +221,7 @@ let run ?(max_cycles = 1_000_000) ?semispace_words ?environment ~byte ~trace () 
       i.host_result := to_bits value;
       i.host_heap := to_bits heap;
       signal := Bits.vdd;
-      Cyclesim.cycle sim;
+      cycle ();
       signal := Bits.gnd;
       None
   in
@@ -135,7 +233,7 @@ let run ?(max_cycles = 1_000_000) ?semispace_words ?environment ~byte ~trace () 
     then Code (Layout.pc_of_code_pointer v)
     else (
       let word = Layout.word_of_pointer v in
-      if word < 1 || word >= Layout.data_words
+      if word < 1 || word >= layout.data_words
       then Other (Printf.sprintf "pointer 0x%x outside data memory" v)
       else (
         let h = read_word (word - 1) in
@@ -172,8 +270,10 @@ let run ?(max_cycles = 1_000_000) ?semispace_words ?environment ~byte ~trace () 
     v land 3 = 1
     &&
     let word = Layout.word_of_pointer v in
-    word = Layout.main_record
-    || List.exists (List.init Layout.fiber_slots ~f:Layout.fiber_record) ~f:(Int.equal word)
+    word = Layout.main_record layout
+    || List.exists
+         (List.init layout.fiber_slots ~f:(Layout.fiber_record layout))
+         ~f:(Int.equal word)
   in
   let stack_handle_matches (expected : Trace.Value.t) v =
     is_stack_handle v
@@ -285,10 +385,10 @@ let run ?(max_cycles = 1_000_000) ?semispace_words ?environment ~byte ~trace () 
         match check (steps + 1) reference.(steps) with
         | Some failure -> cycles, failure
         | None ->
-          Cyclesim.cycle sim;
+          cycle ();
           loop ~cycles:(cycles + 1) ~steps:(steps + 1))
     else (
-      Cyclesim.cycle sim;
+      cycle ();
       loop ~cycles:(cycles + 1) ~steps)
   in
   let cycles, outcome = loop ~cycles:0 ~steps:0 in

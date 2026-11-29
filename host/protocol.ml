@@ -95,13 +95,13 @@ let peek_block link address ~count =
 (* Memory for one host call: reads fetch [chunk] words at a time and are
    cached; writes go straight to the board and update the cache. Valid only
    while the core is stopped. *)
-let cached_memory ?(chunk = 32) link =
+let cached_memory ?(chunk = 32) ~(layout : Layout.t) link =
   let cache = Hashtbl.create (module Int) in
   let read_word address =
     match Hashtbl.find cache address with
     | Some w -> w
     | None ->
-      let count = Int.min chunk (Layout.data_words - address) in
+      let count = Int.min chunk (layout.data_words - address) in
       Array.iteri (peek_block link address ~count) ~f:(fun n w ->
         Hashtbl.set cache ~key:(address + n) ~data:w);
       Hashtbl.find_exn cache address
@@ -120,6 +120,8 @@ type status =
   ; uncaught : bool
   ; out_of_memory : bool
   ; host_call : bool
+  ; dram_ready : bool (* the DDR2 is initialised *)
+  ; has_dram : bool (* the board's memory is DDR2 behind caches *)
   ; opcode : int
   ; pc : int
   ; accu : int
@@ -142,6 +144,8 @@ let status link =
   ; uncaught = flags land 8 <> 0
   ; out_of_memory = flags land 16 <> 0
   ; host_call = flags land 32 <> 0
+  ; dram_ready = flags land 64 <> 0
+  ; has_dram = flags land 128 <> 0
   ; opcode = Char.to_int r.[1]
   ; pc = get_be32 r 2
   ; accu = get_be32 r 6
@@ -163,7 +167,7 @@ let load link (image : Image.t) =
   in
   let data = List.map image.data ~f:(fun (address, w) -> write_data ~address w) in
   let registers =
-    [ set Sp Layout.stack_top
+    [ set Sp (Layout.stack_top image.layout)
     ; set Heap image.heap
     ; set Env image.env
     ; set Globals image.globals

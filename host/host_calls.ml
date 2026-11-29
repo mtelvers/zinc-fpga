@@ -56,6 +56,7 @@ type call =
   ; mutable heap : int
   ; limit : int
   ; globals : int
+  ; layout : Layout.t
   }
 
 let alloc c ~tag fields =
@@ -806,7 +807,9 @@ let run ~(output : output) ~environment c name (args : int list) =
   (* Effects *)
   | "caml_alloc_stack" ->
     (match
-       List.find (List.init Layout.fiber_slots ~f:Layout.fiber_record) ~f:(fun r ->
+       List.find
+         (List.init c.layout.fiber_slots ~f:(Layout.fiber_record c.layout))
+         ~f:(fun r ->
          c.memory.read_word (r + Layout.record_live) = 0)
      with
      | None -> Raise (predefined c 0) (* Out_of_memory *)
@@ -1357,7 +1360,7 @@ let handle
     | Some name -> name
     | None -> failwith (Printf.sprintf "host call at pc %d: no primitive recorded" pc)
   in
-  let c = { memory; start = heap; heap; limit = heap + reserved; globals } in
+  let c = { memory; start = heap; heap; limit = heap + reserved; globals; layout = image.Image.layout } in
   let effect_call () =
     match Opcode.of_int image.Image.code.(pc) with
     | Some PERFORM -> Some (fun () -> Raise (unhandled_effect c accu))
@@ -1393,7 +1396,7 @@ let handle
    arguments ("_" for anything else). Match_failure, Assert_failure and
    Undefined_recursive_module (global slots 7, 10, 11) show their tuple. *)
 let format_exception ~(memory : memory) ~globals exn =
-  let c = { memory; start = 0; heap = 0; limit = 0; globals } in
+  let c = { memory; start = 0; heap = 0; limit = 0; globals; layout = Layout.bram } in
   let name constructor = string_value c (field c constructor 0) in
   if tag c exn <> 0
   then name exn

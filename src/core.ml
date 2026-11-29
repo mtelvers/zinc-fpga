@@ -57,13 +57,9 @@ module I = struct
     ; init_heap : 'a [@bits 32] (* word address *)
     ; init_env : 'a [@bits 32] (* value *)
     ; init_globals : 'a [@bits 32] (* value *)
-    ; load_code_we : 'a
-    ; load_code_addr : 'a [@bits Layout.code_bits]
-    ; load_code_data : 'a [@bits 32]
-    ; load_data_we : 'a
-    ; load_data_addr : 'a [@bits Layout.data_bits]
-    ; load_data_data : 'a [@bits 32]
-    ; peek_addr : 'a [@bits Layout.data_bits] (* read data memory while stopped *)
+    ; code_q : 'a [@bits 32] (* code[code_raddr] of the previous cycle *)
+    ; data_q : 'a [@bits 32] (* data[data_raddr] of the previous cycle *)
+    ; stall : 'a (* memory isn't ready: hold every register *)
     ; host_continue : 'a (* finish a host call ... *)
     ; host_result : 'a [@bits 32] (* ... with this result in accu *)
     ; host_heap : 'a [@bits 32] (* ... and this heap pointer *)
@@ -92,7 +88,11 @@ module O = struct
     ; stack_high : 'a [@bits 32] (* the current stack's high end (its record) *)
     ; env : 'a [@bits 32]
     ; opcode : 'a [@bits 8]
-    ; peek_data : 'a [@bits 32] (* data[peek_addr], one cycle later *)
+    ; code_raddr : 'a [@bits 32] (* word addresses; all ones: no read *)
+    ; data_raddr : 'a [@bits 32]
+    ; data_we : 'a
+    ; data_waddr : 'a [@bits 32]
+    ; data_wdata : 'a [@bits 32]
     }
   [@@deriving hardcaml]
 end
@@ -330,37 +330,48 @@ let infix_tag = of_int ~width:w Layout.infix_tag
 (* The lowest sp an instruction may start with: the bottom of the stack plus
    room for the largest single push (RESTART re-pushing its arguments). A
    fiber's stack, much smaller, keeps less in reserve. *)
-let main_limit = Layout.stack_top - Layout.main_stack_words + 256
+let main_limit (l : Layout.t) = Layout.stack_top l - Layout.main_stack_words l + 256
 let fiber_margin = 64
-let limit_of r =
+
+let limit_of (l : Layout.t) r =
   mux2
-    (r ==:. Layout.main_record)
-    (of_int ~width:w main_limit)
-    (r +:. (Layout.record_words - Layout.fiber_words + fiber_margin))
+    (r ==:. Layout.main_record l)
+    (of_int ~width:w (main_limit l))
+    (r +:. (Layout.record_words - l.fiber_words + fiber_margin))
 ;;
 
 let stack_handle r = pointer r +:. 1
 
 (* The record of fiber slot [s], or of the main stack for s = fiber_slots. *)
-let record_of_slot s =
-  let log2 = Int.ceil_log2 Layout.fiber_words in
-  assert (1 lsl log2 = Layout.fiber_words);
+let record_of_slot (l : Layout.t) s =
+  let log2 = Int.ceil_log2 l.fiber_words in
+  assert (1 lsl log2 = l.fiber_words);
   mux2
-    (s ==:. Layout.fiber_slots)
-    (of_int ~width:w Layout.main_record)
-    (of_int ~width:w (Layout.fiber_base - Layout.record_words) +: sll (s +:. 1) log2)
+    (s ==:. l.fiber_slots)
+    (of_int ~width:w (Layout.main_record l))
+    (of_int ~width:w (Layout.fiber_base l - Layout.record_words) +: sll (s +:. 1) log2)
 ;;
 
 (* Heap words a host call may allocate. *)
 let host_reserve = 256
 
-let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
-  assert ((2 * semispace_words) + Layout.heap_start <= Layout.fiber_base);
+let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layout) (i : _ I.t)
+  : _ O.t
+  =
+  let l = layout in
+  assert ((2 * semispace_words) + Layout.heap_start <= Layout.fiber_base l);
+  let limit_of = limit_of l
+  and record_of_slot = record_of_slot l
+  and main_limit = main_limit l in
   let open Always in
   let spec = Reg_spec.create ~clock:i.clock ~clear:i.clear () in
-  let sm = State_machine.create (module State) spec in
-  let reg () = Variable.reg spec ~width:w in
-  let flag () = Variable.reg spec ~width:1 in
+  (* While the memory stalls, nothing changes: every register keeps its
+     value and the same requests go out again until they're served. *)
+  let enable = ~:(i.stall) in
+  let sm = State_machine.create ~enable (module State) spec in
+  let vreg ~width = Variable.reg ~enable spec ~width in
+  let reg () = vreg ~width:w in
+  let flag () = vreg ~width:1 in
   let pc = reg () in
   let accu = reg () in
   let sp = reg () in
@@ -368,7 +379,7 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
   let extra_args = reg () in
   let heap = reg () in
   let globals = reg () in
-  let opcode = Variable.reg spec ~width:8 in
+  let opcode = vreg ~width:8 in
   let unimplemented = flag () in
   let uncaught = flag () in
   (* The current exception handler as an offset (in words, <= 0) from the top
@@ -392,7 +403,7 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
   let m_mi = reg () in
   let fx_old = reg () in
   let fx_parent = reg () in
-  let fx_kind = Variable.reg spec ~width:2 in
+  let fx_kind = vreg ~width:2 in
   let fx_cont = reg () in
   let fx_fn = reg () in
   let fx_arg = reg () in
@@ -414,7 +425,7 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
   let div_d = reg () in
   let div_q = reg () in
   let div_r = reg () in
-  let div_count = Variable.reg spec ~width:6 in
+  let div_count = vreg ~width:6 in
   let div_negative_q = flag () in
   let div_negative_r = flag () in
   let div_mod = flag () in
@@ -422,8 +433,8 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
   let switch_nint = reg () in
   let switch_index = reg () in
   (* Byte access: which byte of the word (little-endian), and the value. *)
-  let byte_lane = Variable.reg spec ~width:2 in
-  let byte_value = Variable.reg spec ~width:8 in
+  let byte_lane = vreg ~width:2 in
+  let byte_value = vreg ~width:8 in
   let load_byte = flag () in
   let raise_after_load = flag () in
   (* Garbage collector. The current semispace is [from_lo, from_hi); the other
@@ -439,7 +450,7 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
   let fwd_offset = reg () in
   let fwd_header = reg () in
   let fwd_new = reg () in
-  let gc_ret = Variable.reg spec ~width:3 in
+  let gc_ret = vreg ~width:3 in
   let gc_index = reg () in
   let gc_end = reg () in
   let gc_slot = reg () in
@@ -480,7 +491,7 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
   let h_darr = flag () in
   let mix_d = reg () in
   let mix_p = reg () in
-  let mix_ret = Variable.reg spec ~width:4 in
+  let mix_ret = vreg ~width:4 in
   (* Flat float blocks: the block, the element being copied and the count,
      and the boxed float it comes from (or, for GETFLOATFIELD and
      SETFLOATFIELD, the flat field's address). *)
@@ -505,7 +516,7 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
   let c_hi1 = reg () in
   let c_lo2 = reg () in
   let c_int64 = flag () in
-  let c_kind = Variable.reg spec ~width:3 in
+  let c_kind = vreg ~width:3 in
   let c_res = reg () in
   let c_unordered = flag () in
   let fb_blk = reg () in
@@ -545,65 +556,22 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
   let copy_pending = flag () in
   let wr_addr = Array.init 4 ~f:(fun _ -> reg ()) in
   let wr_val = Array.init 4 ~f:(fun _ -> reg ()) in
-  let wr_count = Variable.reg spec ~width:3 in
-  let wr_index = Variable.reg spec ~width:3 in
-  let after = Variable.reg spec ~width:3 in
+  let wr_count = vreg ~width:3 in
+  let wr_index = vreg ~width:3 in
+  let after = vreg ~width:3 in
   let jump_closure = reg () in
-  (* Memory ports, driven from the state machine below. *)
+  (* Memory ports, driven from the state machine below. An address of all
+     ones means no read this cycle. *)
   let wire width = Variable.wire ~default:(zero width) in
-  let code_raddr = wire w in
-  let data_raddr = wire w in
+  let no_read = ones w in
+  let code_raddr = Variable.wire ~default:no_read in
+  let data_raddr = Variable.wire ~default:no_read in
   let data_we = Variable.wire ~default:gnd in
   let data_waddr = wire w in
   let data_wdata = wire w in
-  let code_q =
-    (Ram.create
-       ~name:"code"
-       ~collision_mode:Read_before_write
-       ~size:Layout.code_words
-       ~write_ports:
-         [| { write_clock = i.clock
-            ; write_address = i.load_code_addr
-            ; write_enable = i.load_code_we
-            ; write_data = i.load_code_data
-            }
-         |]
-       ~read_ports:
-         [| { read_clock = i.clock
-            ; read_address = sel_bottom code_raddr.value Layout.code_bits
-            ; read_enable = vdd
-            }
-         |]
-       ()).(0)
-  in
-  (* Memory belongs to the host (loading, peeking, host calls) unless the core
-     is running. *)
   let running = ~:(sm.is Idle) &: ~:(sm.is Halted) &: ~:(sm.is Host_call) in
-  let data_q =
-    (Ram.create
-       ~name:"data"
-       ~collision_mode:Read_before_write
-       ~size:Layout.data_words
-       ~write_ports:
-         [| { write_clock = i.clock
-            ; write_address =
-                mux2
-                  running
-                  (sel_bottom data_waddr.value Layout.data_bits)
-                  i.load_data_addr
-            ; write_enable = mux2 running data_we.value i.load_data_we
-            ; write_data = mux2 running data_wdata.value i.load_data_data
-            }
-         |]
-       ~read_ports:
-         [| { read_clock = i.clock
-            ; read_address =
-                mux2 running (sel_bottom data_raddr.value Layout.data_bits) i.peek_addr
-            ; read_enable = vdd
-            }
-         |]
-       ()).(0)
-  in
+  let code_q = i.code_q in
+  let data_q = i.data_q in
   (* Operand and stack top, valid in [Execute]. *)
   let arg = code_q in
   let stk = data_q in
@@ -1316,7 +1284,7 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
     ; unimplemented <--. 0
     ; uncaught <--. 0
     ; trap_off <--. 1
-    ; cur_rec <--. Layout.main_record
+    ; cur_rec <--. Layout.main_record l
     ; cur_limit <--. main_limit
     ; fx_raise <--. 0
     ; fx_unhandled <--. 0
@@ -1514,7 +1482,7 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
           , [ if_
                 (trap_off.value >+ zero w)
                 [ if_
-                    (cur_rec.value ==:. Layout.main_record)
+                    (cur_rec.value ==:. Layout.main_record l)
                     [ uncaught <--. 1; sm.set_next Halted ]
                     (* Out of a fiber: to the parent's handle_exn. *)
                     [ fx_old <-- cur_rec.value
@@ -1908,10 +1876,10 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
           ( Gc_slot
           , let r = record_of_slot gc_slot.value in
             [ if_
-                (gc_slot.value ==:. Layout.fiber_slots + 1)
+                (gc_slot.value ==:. l.fiber_slots + 1)
                 [ gc_index <--. 0; gc_end <--. 2; sm.set_next Gc_stack_read ]
               @@ elif
-                   (gc_slot.value ==:. Layout.fiber_slots + 2)
+                   (gc_slot.value ==:. l.fiber_slots + 2)
                    [ scan <-- to_lo.value; sm.set_next Scan_header ]
                    [ data_raddr <-- r +:. Layout.record_live
                    ; gc_end <-- r +:. 3
@@ -2622,13 +2590,17 @@ let create ?(semispace_words = Layout.semispace_words) (i : _ I.t) : _ O.t =
   ; host_call = sm.is Host_call
   ; heap = heap.value
   ; host_reserved = host_need.value
-  ; at_instruction = sm.is Fetch
+  ; at_instruction = sm.is Fetch &: enable
   ; pc = pc.value
   ; accu = accu.value
   ; sp = sp.value
   ; stack_high = cur_rec.value
   ; env = env.value
   ; opcode = opcode.value
-  ; peek_data = data_q
+  ; code_raddr = code_raddr.value
+  ; data_raddr = data_raddr.value
+  ; data_we = data_we.value &: enable
+  ; data_waddr = data_waddr.value
+  ; data_wdata = data_wdata.value
   }
 ;;
