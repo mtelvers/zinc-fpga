@@ -1,6 +1,6 @@
 (* From the core's clock domain to LiteDRAM's (fpga/zinc_ddr_top.v): one
-   request at a time, either a 64-bit beat on the controller's native port
-   (the caches' backing memory) or a 32-bit access to its control registers
+   request at a time, either a cache line (8 words: four 64-bit beats on the
+   controller's native port) or a 32-bit access to its control registers
    (the host's DDR2 initialisation and read leveling).
 
    The two sides hand over with toggles through two-flop synchronisers: the
@@ -21,8 +21,8 @@ module I = struct
       (* The caches' backing port (Memory.O / Machine.O). *)
     ; mem_valid : 'a
     ; mem_we : 'a
-    ; mem_addr : 'a [@bits 32] (* 64-bit beats *)
-    ; mem_wdata : 'a [@bits 64]
+    ; mem_addr : 'a [@bits 32] (* 8-word lines *)
+    ; mem_wdata : 'a [@bits 256]
       (* A control register access from the host: [csr_start] for one cycle. *)
     ; csr_start : 'a
     ; csr_we : 'a
@@ -43,7 +43,7 @@ module O = struct
   type 'a t =
     { mem_ready : 'a
     ; mem_rvalid : 'a
-    ; mem_rdata : 'a [@bits 64]
+    ; mem_rdata : 'a [@bits 256]
     ; csr_done : 'a (* for one cycle; [csr_rdata] holds a read's value *)
     ; csr_rdata : 'a [@bits 32]
       (* To LiteDRAM. *)
@@ -94,15 +94,34 @@ let create (i : _ I.t) : _ O.t =
   let is_csr = Variable.reg spec ~width:1 in
   let we = Variable.reg spec ~width:1 in
   let addr = Variable.reg spec ~width:32 in
-  let wdata = Variable.reg spec ~width:64 in
+  let wdata = Variable.reg spec ~width:256 in
   let ack_seen = Variable.reg spec ~width:1 in
   let csr_done = Variable.wire ~default:gnd in
   (* DRAM side: the answer. *)
   let dsm = State_machine.create (module Dram_state) dspec in
   let ack = Variable.reg dspec ~width:1 in
   let req_seen = Variable.reg dspec ~width:1 in
-  let answer = Variable.reg dspec ~width:64 in
+  let answer = Variable.reg dspec ~width:256 in
+  (* Beats: commands issued, data beats done (written or read). *)
+  let cmd_k = Variable.reg dspec ~width:3 in
+  let data_k = Variable.reg dspec ~width:3 in
   let ack_synced = sync spec ack.value in
+  let reading = dsm.is Read_data |: (dsm.is Command &: ~:(we.value)) in
+  let read_beat =
+    when_
+      (reading &: i.rdata_valid)
+      [ answer
+        <-- mux
+              data_k.value
+              (List.init 4 ~f:(fun n ->
+                 let pieces =
+                   List.init 4 ~f:(fun b ->
+                     if b = n then i.rdata_data else answer.value.:[(64 * b) + 63, 64 * b])
+                 in
+                 concat_lsb pieces))
+      ; data_k <-- data_k.value +:. 1
+      ]
+  in
   let req_synced = sync dspec req.value in
   compile
     [ csm.switch
@@ -112,7 +131,7 @@ let create (i : _ I.t) : _ O.t =
                 [ is_csr <--. 1
                 ; we <-- i.csr_we
                 ; addr <-- i.csr_addr
-                ; wdata <-- uresize i.csr_wdata 64
+                ; wdata <-- uresize i.csr_wdata 256
                 ; req <-- ~:(req.value)
                 ; csm.set_next Waiting
                 ]
@@ -142,24 +161,44 @@ let create (i : _ I.t) : _ O.t =
           , [ when_
                 (req_synced <>: req_seen.value)
                 [ req_seen <-- req_synced
+                ; cmd_k <--. 0
+                ; data_k <--. 0
                 ; if_ is_csr.value [ dsm.set_next Register ] [ dsm.set_next Command ]
                 ]
             ] )
-        ; ( Command
+        ; (* A write: command then data, four times. A read: four commands
+             back to back, collecting the data as it comes. *)
+          ( Command
           , [ when_
                 i.cmd_ready
-                [ if_ we.value [ dsm.set_next Write_data ] [ dsm.set_next Read_data ] ]
+                [ cmd_k <-- cmd_k.value +:. 1
+                ; if_
+                    we.value
+                    [ dsm.set_next Write_data ]
+                    [ when_ (cmd_k.value ==:. 3) [ dsm.set_next Read_data ] ]
+                ]
+            ; read_beat
             ] )
-        ; Write_data, [ when_ i.wdata_ready [ ack <-- ~:(ack.value); dsm.set_next Idle ] ]
-        ; ( Read_data
+        ; ( Write_data
           , [ when_
-                i.rdata_valid
-                [ answer <-- i.rdata_data; ack <-- ~:(ack.value); dsm.set_next Idle ]
+                i.wdata_ready
+                [ data_k <-- data_k.value +:. 1
+                ; if_
+                    (data_k.value ==:. 3)
+                    [ ack <-- ~:(ack.value); dsm.set_next Idle ]
+                    [ dsm.set_next Command ]
+                ]
+            ] )
+        ; ( Read_data
+          , [ read_beat
+            ; when_
+                ((data_k.value ==:. 3) &: i.rdata_valid)
+                [ ack <-- ~:(ack.value); dsm.set_next Idle ]
             ] )
         ; ( Register
           , [ when_
                 i.wb_ack
-                [ answer <-- uresize i.wb_dat_r 64; ack <-- ~:(ack.value); dsm.set_next Idle ]
+                [ answer <-- uresize i.wb_dat_r 256; ack <-- ~:(ack.value); dsm.set_next Idle ]
             ] )
         ]
     ];
@@ -171,11 +210,11 @@ let create (i : _ I.t) : _ O.t =
   ; csr_rdata = sel_bottom answer.value 32
   ; cmd_valid = dsm.is Command
   ; cmd_we = we.value
-  ; cmd_addr = sel_bottom addr.value 24
+  ; cmd_addr = sel_bottom (sll addr.value 2 +: uresize cmd_k.value 32) 24
   ; wdata_valid = dsm.is Write_data
   ; wdata_we = ones 8
-  ; wdata_data = wdata.value
-  ; rdata_ready = dsm.is Read_data
+  ; wdata_data = mux data_k.value (List.init 4 ~f:(fun b -> wdata.value.:[(64 * b) + 63, 64 * b]))
+  ; rdata_ready = reading
   ; wb_adr = sel_bottom (srl addr.value 2) 30
   ; wb_dat_w = sel_bottom wdata.value 32
   ; wb_cyc = in_register

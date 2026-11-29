@@ -23,10 +23,10 @@
    Reading before writing keeps the block RAM's read-before-write meaning
    for a read and a write of the same word in the same cycle.
 
-   The backing memory is reached through a request port in 64-bit beats
-   (two words, low word first), shaped like LiteDRAM's native port: a
-   request is held until [mem_ready]; a read's data comes later with
-   [mem_rvalid]. Only one request is ever outstanding. *)
+   The backing memory is reached through a request port a whole line at a
+   time (256 bits, word 0 lowest): a request is held until [mem_ready]; a
+   read's data comes later with [mem_rvalid]. Only one request is ever
+   outstanding. *)
 
 open! Base
 open Hardcaml
@@ -34,7 +34,6 @@ open Signal
 
 let line_words = 8
 let offset_bits = 3
-let beats = line_words / 2
 
 module I = struct
   type 'a t =
@@ -48,7 +47,7 @@ module I = struct
     ; wdata : 'a [@bits 32]
     ; mem_ready : 'a
     ; mem_rvalid : 'a
-    ; mem_rdata : 'a [@bits 64]
+    ; mem_rdata : 'a [@bits 256]
     }
   [@@deriving hardcaml]
 end
@@ -59,8 +58,8 @@ module O = struct
     ; stall : 'a
     ; mem_valid : 'a
     ; mem_we : 'a
-    ; mem_addr : 'a [@bits 32] (* beat address: word address / 2 *)
-    ; mem_wdata : 'a [@bits 64]
+    ; mem_addr : 'a [@bits 32] (* line address: word address / 8 *)
+    ; mem_wdata : 'a [@bits 256]
     ; pending_we : 'a (* for simulation: a write being committed this cycle *)
     ; pending_addr : 'a [@bits 32]
     ; pending_data : 'a [@bits 32]
@@ -77,13 +76,11 @@ module State = struct
     | Write_check (* the write's line, again *)
     | Commit
     | Victim (* allocation: the line's current tag and dirty bit *)
-    | Evict_lo
-    | Evict_hi
-    | Evict_capture
+    | Evict_read
     | Evict_send
     | Fill_request
     | Fill_wait
-    | Fill_write_hi
+    | Fill_write
     | Fill_done
   [@@deriving compare, enumerate, sexp_of]
 end
@@ -112,9 +109,9 @@ let create ~name ~addr_bits ~index_bits (i : _ I.t) : _ O.t =
   let alloc_addr = reg 32 in
   let alloc_for_write = reg 1 in
   let victim_tag = reg tag_bits in
-  let beat = reg 2 in
-  let lo = reg 32 in
-  let hi = reg 32 in
+  (* The line being written back or read in, and a word counter. *)
+  let line_buf = Array.init line_words ~f:(fun _ -> reg 32) in
+  let k = reg 4 in
   let hold = reg 32 in
   let fwd_valid = reg 1 in
   let fwd_data = reg 32 in
@@ -135,7 +132,7 @@ let create ~name ~addr_bits ~index_bits (i : _ I.t) : _ O.t =
   let mem_valid = wire 1 in
   let mem_we = wire 1 in
   let mem_addr = wire 32 in
-  let mem_wdata = wire 64 in
+  let mem_wdata = wire 256 in
   let data_q =
     (Ram.create
        ~name:(name ^ "_data")
@@ -210,8 +207,8 @@ let create ~name ~addr_bits ~index_bits (i : _ I.t) : _ O.t =
     ; sm.set_next Victim
     ]
   in
-  let line_base a = a.:[addr_bits - 1, offset_bits] @: zero offset_bits in
-  let beat_addr line_word = uresize (srl line_word 1) 32 in
+  let line_addr word = uresize (srl word offset_bits) 32 in
+  let buf_word n = mux (sel_bottom n 3) (Array.to_list (Array.map line_buf ~f:(fun r -> r.value))) in
   (* Word [k] (0-7) of the line being allocated, in the data RAM. *)
   let line_slot k = index alloc_addr.value @: k in
   compile
@@ -272,57 +269,49 @@ let create ~name ~addr_bits ~index_bits (i : _ I.t) : _ O.t =
         ; ( Victim
           , let entry = tag_q.(0) in
             [ victim_tag <-- tag_field entry
-            ; beat <--. 0
-            ; if_ (msb entry &: dirty) [ sm.set_next Evict_lo ] [ sm.set_next Fill_request ]
+            ; k <--. 0
+            ; if_ (msb entry &: dirty) [ sm.set_next Evict_read ] [ sm.set_next Fill_request ]
             ] )
-        ; (* Write the dirty line back, a beat (two words) at a time: read
-             the even word, then the odd one, capturing each a cycle later. *)
-          ( Evict_lo
-          , [ data_raddr <-- line_slot (beat.value @: gnd); sm.set_next Evict_hi ] )
-        ; ( Evict_hi
-          , [ data_raddr <-- line_slot (beat.value @: vdd)
-            ; lo <-- data_q
-            ; sm.set_next Evict_capture
+        ; (* Write the dirty line back: read its 8 words (each arrives a cycle
+             after its address), then send them in one request. *)
+          ( Evict_read
+          , [ when_ (k.value <:. line_words) [ data_raddr <-- line_slot (sel_bottom k.value 3) ]
+            ; when_
+                (k.value >:. 0)
+                (Array.to_list
+                   (Array.mapi line_buf ~f:(fun n r ->
+                      when_ (k.value ==:. n + 1) [ r <-- data_q ])))
+            ; k <-- k.value +:. 1
+            ; when_ (k.value ==:. line_words) [ sm.set_next Evict_send ]
             ] )
-        ; Evict_capture, [ hi <-- data_q; sm.set_next Evict_send ]
         ; ( Evict_send
           , let line = victim_tag.value @: index alloc_addr.value @: zero offset_bits in
             [ mem_valid <-- vdd
             ; mem_we <-- vdd
-            ; mem_addr <-- beat_addr (uresize line 32 +: uresize (beat.value @: gnd) 32)
-            ; mem_wdata <-- hi.value @: lo.value
-            ; when_
-                i.mem_ready
-                [ beat <-- beat.value +:. 1
-                ; if_
-                    (beat.value ==:. beats - 1)
-                    [ beat <--. 0; sm.set_next Fill_request ]
-                    [ sm.set_next Evict_lo ]
-                ]
+            ; mem_addr <-- line_addr (uresize line 32)
+            ; mem_wdata <-- concat_lsb (Array.to_list (Array.map line_buf ~f:(fun r -> r.value)))
+            ; when_ i.mem_ready [ sm.set_next Fill_request ]
             ] )
-        ; (* Read the line in, a beat at a time. *)
+        ; (* Read the line in with one request, then write its 8 words. *)
           ( Fill_request
           , [ mem_valid <-- vdd
-            ; mem_addr
-              <-- beat_addr (uresize (line_base alloc_addr.value) 32 +: uresize (beat.value @: gnd) 32)
+            ; mem_addr <-- line_addr (uresize alloc_addr.value 32)
             ; when_ i.mem_ready [ sm.set_next Fill_wait ]
             ] )
         ; ( Fill_wait
           , [ when_
                 i.mem_rvalid
-                [ hi <-- i.mem_rdata.:[63, 32]
-                ; data_we <-- vdd
-                ; data_waddr <-- line_slot (beat.value @: gnd)
-                ; data_wdata <-- i.mem_rdata.:[31, 0]
-                ; sm.set_next Fill_write_hi
-                ]
+                (Array.to_list
+                   (Array.mapi line_buf ~f:(fun n r ->
+                      r <-- i.mem_rdata.:[(32 * n) + 31, 32 * n]))
+                 @ [ k <--. 0; sm.set_next Fill_write ])
             ] )
-        ; ( Fill_write_hi
+        ; ( Fill_write
           , [ data_we <-- vdd
-            ; data_waddr <-- line_slot (beat.value @: vdd)
-            ; data_wdata <-- hi.value
-            ; beat <-- beat.value +:. 1
-            ; if_ (beat.value ==:. beats - 1) [ sm.set_next Fill_done ] [ sm.set_next Fill_request ]
+            ; data_waddr <-- line_slot (sel_bottom k.value 3)
+            ; data_wdata <-- buf_word k.value
+            ; k <-- k.value +:. 1
+            ; when_ (k.value ==:. line_words - 1) [ sm.set_next Fill_done ]
             ] )
         ; ( Fill_done
           , [ tag_we <-- vdd

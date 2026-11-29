@@ -70,18 +70,23 @@ let simulated_board ~cached =
        | `Accepting n when n > 0 -> state := `Accepting (n - 1)
        | `Accepting _ ->
          i.dram.mem_ready := Bits.vdd;
-         let word = 2 * Bits.to_int !(o.dram.mem_addr) in
+         let word = Cache.line_words * Bits.to_int !(o.dram.mem_addr) in
          if Bits.to_bool !(o.dram.mem_we)
          then (
            let d = !(o.dram.mem_wdata) in
-           Hashtbl.set backing ~key:word ~data:(Bits.to_int (Bits.select d 31 0));
-           Hashtbl.set backing ~key:(word + 1) ~data:(Bits.to_int (Bits.select d 63 32));
+           for n = 0 to Cache.line_words - 1 do
+             Hashtbl.set
+               backing
+               ~key:(word + n)
+               ~data:(Bits.to_int (Bits.select d ((32 * n) + 31) (32 * n)))
+           done;
            state := `Idle)
          else state := `Responding (latency, word)
        | `Responding (n, word) when n > 0 -> state := `Responding (n - 1, word)
        | `Responding (_, word) ->
          i.dram.mem_rvalid := Bits.vdd;
-         i.dram.mem_rdata := Bits.concat_msb [ to_bits (get (word + 1)); to_bits (get word) ];
+         i.dram.mem_rdata
+         := Bits.concat_lsb (List.init Cache.line_words ~f:(fun n -> to_bits (get (word + n))));
          state := `Idle);
       Cyclesim.cycle sim
     in
@@ -161,7 +166,7 @@ let%expect_test "load, run and read back arith over the UART" =
     ((running false) (halted true) (unimplemented false) (uncaught false)
      (out_of_memory false) (host_call false) (dram_ready false) (has_dram false)
      (opcode 143) (pc 12) (accu 1) (steps 10) (cycles 35) (collections 0)
-     (globals 1036) (sp 32760) (heap 370) (host_reserved 256))
+     (globals 1040) (sp 32760) (heap 371) (host_reserved 256))
     (Block (tag 0) (fields ((Int 7))))
     |}]
 ;;
@@ -174,7 +179,7 @@ let%expect_test "block read returns the same words as single peeks" =
   let block = Protocol.peek_block link base ~count:6 in
   let single = Array.init 6 ~f:(fun n -> Protocol.peek link (base + n)) in
   Stdio.print_s [%sexp (Array.equal Int.equal block single : bool), (block : int array)];
-  [%expect {| (true (13312 1092 1124 1152 1176 1212)) |}]
+  [%expect {| (true (13312 1096 1128 1156 1180 1216)) |}]
 ;;
 
 let%expect_test "a program can start after the last one exited during a host call" =

@@ -1935,12 +1935,15 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
             ] )
         ; (* Roots: every live stack, from its sp to its record's three
              handlers (slots 0 .. fiber_slots, the last being the main
-             stack); then words 0 and 1, the DLS and named values. *)
+             stack); then words 0 to 2: the DLS, named values and host root. *)
           ( Gc_slot
           , let r = record_of_slot gc_slot.value in
             [ if_
                 (gc_slot.value ==:. l.fiber_slots + 1)
-                [ gc_index <--. 0; gc_end <--. 2; sm.set_next Gc_stack_read ]
+                [ gc_index <--. 0
+                ; gc_end <--. Layout.host_root_word + 1
+                ; sm.set_next Gc_stack_read
+                ]
               @@ elif
                    (gc_slot.value ==:. l.fiber_slots + 2)
                    [ scan <-- to_lo.value; sm.set_next Scan_header ]

@@ -92,6 +92,7 @@ let create ?(layout = Layout.bram) (exe : Bytecode_exe.t) =
   done;
   store Layout.dls_word Layout.val_unit;
   store Layout.named_values_word (Layout.val_int 0);
+  store Layout.host_root_word (Layout.val_int 0);
   (* Stack records: the main stack's is in use and has no parent; the fiber
      slots are free. *)
   let record r ~live =

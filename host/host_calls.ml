@@ -1083,9 +1083,9 @@ let run_more ~(output : output) ~environment ~system ~(image : Image.t) c name a
     return (val_int (Intern.read_header s ~pos:(iarg 1)).data_len)
   (* The toplevel's view of itself *)
   | "caml_dynlink_get_bytecode_sections"
-    when Option.is_some (named_value c "zinc:bytecode_sections") ->
+    when not (Layout.is_int (c.memory.read_word Layout.host_root_word)) ->
     (* Built once (it never changes), and kept where the collector looks. *)
-    return (Option.value_exn (named_value c "zinc:bytecode_sections"))
+    return (c.memory.read_word Layout.host_root_word)
   | "caml_dynlink_get_bytecode_sections" ->
     let section n =
       match List.Assoc.find image.exe.sections n ~equal:String.equal with
@@ -1102,9 +1102,7 @@ let run_more ~(output : output) ~environment ~system ~(image : Image.t) c name a
     in
     let prims = list (Array.to_list image.primitives) in
     let sections = alloc c ~tag:0 [ symb; crcs; prims; val_int 0 ] in
-    let pair = alloc c ~tag:0 [ string c "zinc:bytecode_sections"; sections ] in
-    let cell = alloc c ~tag:0 [ pair; c.memory.read_word Layout.named_values_word ] in
-    c.memory.write_word Layout.named_values_word cell;
+    c.memory.write_word Layout.host_root_word sections;
     return sections
   | "caml_get_global_data" -> return c.globals
   | "caml_realloc_global" ->

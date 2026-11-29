@@ -100,7 +100,7 @@ module To_dram = struct
     { mem_valid : 'a
     ; mem_we : 'a
     ; mem_addr : 'a [@bits 32]
-    ; mem_wdata : 'a [@bits 64]
+    ; mem_wdata : 'a [@bits 256]
     ; csr_start : 'a
     ; csr_we : 'a
     ; csr_addr : 'a [@bits 32]
@@ -113,7 +113,7 @@ module From_dram = struct
   type 'a t =
     { mem_ready : 'a
     ; mem_rvalid : 'a
-    ; mem_rdata : 'a [@bits 64]
+    ; mem_rdata : 'a [@bits 256]
     ; csr_done : 'a
     ; csr_rdata : 'a [@bits 32]
     ; init_done : 'a (* synchronised to the board's clock *)
@@ -125,7 +125,7 @@ end
 let no_dram =
   { From_dram.mem_ready = gnd
   ; mem_rvalid = gnd
-  ; mem_rdata = zero 64
+  ; mem_rdata = zero 256
   ; csr_done = vdd
   ; csr_rdata = zero 32
   ; init_done = gnd

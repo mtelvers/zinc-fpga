@@ -50,7 +50,7 @@ module O = struct
   [@@deriving hardcaml]
 end
 
-let memory = Machine.Cached { code_index_bits = 12; data_index_bits = 12 }
+let memory = Machine.Cached { code_index_bits = 12; data_index_bits = 13 }
 
 let create (i : _ I.t) : _ O.t =
   let clocking = Clocking.mhz_50 i.clock in

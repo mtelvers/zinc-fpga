@@ -156,18 +156,20 @@ let run
         | `Accepting n when n > 0 -> state := `Accepting (n - 1)
         | `Accepting _ ->
           i.mem_ready := Bits.vdd;
-          let word = 2 * Bits.to_int !(o.mem_addr) in
+          let word = Cache.line_words * Bits.to_int !(o.mem_addr) in
           if Bits.to_bool !(o.mem_we)
           then (
             let d = !(o.mem_wdata) in
-            set word (Bits.to_int (Bits.select d 31 0));
-            set (word + 1) (Bits.to_int (Bits.select d 63 32));
+            for n = 0 to Cache.line_words - 1 do
+              set (word + n) (Bits.to_int (Bits.select d ((32 * n) + 31) (32 * n)))
+            done;
             state := `Idle)
           else state := `Responding (latency, word)
         | `Responding (n, word) when n > 0 -> state := `Responding (n - 1, word)
         | `Responding (_, word) ->
           i.mem_rvalid := Bits.vdd;
-          i.mem_rdata := Bits.concat_msb [ to_bits (get (word + 1)); to_bits (get word) ];
+          i.mem_rdata
+          := Bits.concat_lsb (List.init Cache.line_words ~f:(fun n -> to_bits (get (word + n))));
           state := `Idle
       in
       (* Code: the same, for the code cache. *)

@@ -40,7 +40,11 @@ let dls_word = 0
 (* Word 1 holds the named values (caml_register_named_value), another GC
    root: a list of (name, value) pairs that the host maintains. *)
 let named_values_word = 1
-let atom_base = 2
+
+(* Word 2 is a root for the host's own use: the toplevel's bytecode sections,
+   built once (caml_dynlink_get_bytecode_sections). *)
+let host_root_word = 2
+let atom_base = 3
 let heap_start = atom_base + 256
 
 (* A stack record: the effect handlers (GC roots), the parent stack's handle

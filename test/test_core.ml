@@ -71,9 +71,9 @@ let%expect_test "funs: multi-argument, partial and higher-order application" =
     ((Matched (steps 1150)) (t.cycles 4429))
     (Block (tag 0)
      (fields
-      ((Pointer 1476) (Int 6) (Pointer 1488) (Int 10) (Pointer 1500) (Int 42)
-       (Pointer 1524) (Pointer 1536) (Int 15) (Pointer 1552) (Int 5050)
-       (Pointer 1564) (Int 21) (Pointer 1576) (Int 102))))
+      ((Pointer 1480) (Int 6) (Pointer 1492) (Int 10) (Pointer 1504) (Int 42)
+       (Pointer 1528) (Pointer 1540) (Int 15) (Pointer 1556) (Int 5050)
+       (Pointer 1568) (Int 21) (Pointer 1580) (Int 102))))
     |}]
 ;;
 
@@ -92,7 +92,7 @@ let%expect_test "mutual: mutually recursive functions (instructions-only trace)"
   [%expect {|
     ((Matched (steps 176)) (t.cycles 732))
     (Block (tag 0)
-     (fields ((Pointer 1476) (Pointer 1488) (Int 1) (Int 1) (Int 0))))
+     (fields ((Pointer 1480) (Pointer 1492) (Int 1) (Int 1) (Int 0))))
     |}]
 ;;
 
@@ -103,8 +103,8 @@ let%expect_test "exn: raise, handlers, unwinding, Division_by_zero; div and mod"
     ((Matched (steps 246)) (t.cycles 1225))
     (Block (tag 0)
      (fields
-      ((Pointer 1508) (Pointer 1520) (Pointer 1532) (Int 11) (Int 1)
-       (Pointer 1560) (Int 100) (Int 7) (Int 99) (Int 14) (Int -14) (Int 2)
+      ((Pointer 1512) (Pointer 1524) (Pointer 1536) (Int 11) (Int 1)
+       (Pointer 1564) (Int 100) (Int 7) (Int 99) (Int 14) (Int -14) (Int 2)
        (Int -2) (Int 2))))
     |}]
 ;;
@@ -114,7 +114,7 @@ let%expect_test "switch: pattern matching on constructors and integers" =
   Stdio.print_s [%sexp (Lockstep.main_module t ~depth:1 () : Heap.value)];
   [%expect {|
     ((Matched (steps 102)) (t.cycles 466))
-    (Block (tag 0) (fields ((Pointer 1516) (Int 50) (Pointer 1528) (Int 135))))
+    (Block (tag 0) (fields ((Pointer 1520) (Int 50) (Pointer 1532) (Int 135))))
     |}]
 ;;
 
@@ -234,7 +234,7 @@ let%expect_test "hash_test: caml_hash in hardware" =
   let t = run "hash_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 19143)) (t.cycles 327692))
+    ((Matched (steps 19143)) (t.cycles 327708))
     output: "129913994 883721435 911466517 600019664 208076259 0 721651713 856662637 767105082 65890154 335633756 640011927 723237272 256347020 256347020 819188451 841516429 841516429 602560251 94337138 1014741498 282433907 468619635 129913994 771557183 54494416 678737325 742229647 719568011 1043574520 1058613066 181395 1043574520 77309637 1176184 828515708 77309637 182325193 \n958285513 958285513 332890686 \n126479342 1014741498\n", host calls: 183
     |}]
 ;;
@@ -256,7 +256,7 @@ let%expect_test "effects_test: OCaml 5 effect handlers on fibers" =
     t.host_calls
     t.collections;
   [%expect {|
-    ((Matched (steps 47091)) (t.cycles 521371))
+    ((Matched (steps 47091)) (t.cycles 521403))
     output: "counter: 15\nreturned 9\nraised Effects_test.Boom(7)\nreturned 99\nnested: 12\ndiscontinue: 42\nunhandled Get\nreturned 5\nalready resumed\nshallow: 16\ngenerated: 51200\nfibers: 1275\n", host calls: 356, collections: 8
     |}]
 ;;
@@ -281,7 +281,7 @@ let%expect_test "calc_test: ocamlyacc and ocamllex automata (host primitives), f
   in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 16204)) (t.cycles 225446))
+    ((Matched (steps 16204)) (t.cycles 142229))
     output: "7 9 -2 \n42 80 0 \nparse error\n5 \n", host calls: 294
     |}]
 ;;

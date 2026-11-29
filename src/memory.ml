@@ -5,7 +5,8 @@
 
    [create]: block RAM, which never stalls. [create_cached]: caches in block
    RAM in front of a larger backing memory (the DDR2) reached through a
-   request port, which stall the core on a miss. *)
+   request port a line (8 words) at a time, which stall the core on a
+   miss. *)
 
 open! Base
 open Hardcaml
@@ -30,7 +31,7 @@ module I = struct
     ; peek_addr : 'a [@bits Layout.data_bits]
     ; mem_ready : 'a
     ; mem_rvalid : 'a
-    ; mem_rdata : 'a [@bits 64]
+    ; mem_rdata : 'a [@bits 256]
     }
   [@@deriving hardcaml]
 end
@@ -42,8 +43,8 @@ module O = struct
     ; stall : 'a
     ; mem_valid : 'a
     ; mem_we : 'a
-    ; mem_addr : 'a [@bits 32] (* 64-bit beats *)
-    ; mem_wdata : 'a [@bits 64]
+    ; mem_addr : 'a [@bits 32] (* 8-word lines *)
+    ; mem_wdata : 'a [@bits 256]
     ; pending_we : 'a (* for simulation: a data write landing this cycle *)
     ; pending_addr : 'a [@bits 32]
     ; pending_data : 'a [@bits 32]
@@ -106,7 +107,7 @@ let create ~(layout : Layout.t) (i : _ I.t) : _ O.t =
   ; mem_valid = gnd
   ; mem_we = gnd
   ; mem_addr = zero 32
-  ; mem_wdata = zero 64
+  ; mem_wdata = zero 256
   ; pending_we = gnd
   ; pending_addr = zero 32
   ; pending_data = zero 32
@@ -205,7 +206,7 @@ let create_cached ~clear ~code_index_bits ~data_index_bits (i : _ I.t) : _ O.t =
   ; mem_valid = requesting
   ; mem_we = pick (fun c -> c.mem_we)
   ; mem_addr =
-      mux2 chosen (code.mem_addr +:. (code_base_word / 2)) data.mem_addr
+      mux2 chosen (code.mem_addr +:. (code_base_word / Cache.line_words)) data.mem_addr
   ; mem_wdata = pick (fun c -> c.mem_wdata)
   ; pending_we = data.pending_we
   ; pending_addr = data.pending_addr

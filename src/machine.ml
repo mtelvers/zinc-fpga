@@ -25,7 +25,7 @@ module I = struct
     ; peek_addr : 'a [@bits Layout.data_bits]
     ; mem_ready : 'a (* the backing memory, when cached *)
     ; mem_rvalid : 'a
-    ; mem_rdata : 'a [@bits 64]
+    ; mem_rdata : 'a [@bits 256]
     ; host_continue : 'a
     ; host_result : 'a [@bits 32]
     ; host_heap : 'a [@bits 32]
@@ -44,7 +44,7 @@ module O = struct
     ; mem_valid : 'a
     ; mem_we : 'a
     ; mem_addr : 'a [@bits 32]
-    ; mem_wdata : 'a [@bits 64]
+    ; mem_wdata : 'a [@bits 256]
     ; pending_we : 'a (* for simulation: a cached data write landing now *)
     ; pending_addr : 'a [@bits 32]
     ; pending_data : 'a [@bits 32]
