@@ -132,12 +132,14 @@ let run byte globals =
     (* ZINC_PROFILE=1: where the time goes, by primitive. *)
     let profile = Hashtbl.create (module String) in
     let core_time = ref 0. in
+    let core_cycles = ref 0 in
+    let last_cycles = ref 0 in
     let resumed = ref (Unix.gettimeofday ()) in
     let profile_core dt = core_time := !core_time +. dt in
-    let profile_call name dt =
+    let profile_call name dt bytes =
       Hashtbl.update profile name ~f:(function
-        | None -> 1, dt
-        | Some (n, t) -> n + 1, t +. dt)
+        | None -> 1, dt, bytes
+        | Some (n, t, b) -> n + 1, t +. dt, b + bytes)
     in
     let system = unix_system () in
     (* The program sees our environment variables (OCAMLLIB, say). *)
@@ -159,6 +161,8 @@ let run byte globals =
       link.send (packet ^ Protocol.await_packet);
       next ()
     and wait (s : Protocol.status) stack =
+      core_cycles := !core_cycles + ((s.cycles - !last_cycles) land 0xFFFF_FFFF);
+      last_cycles := s.cycles;
       if s.host_call
       then (
         Int.incr host_calls;
@@ -170,6 +174,7 @@ let run byte globals =
             link
         in
         let call_start = Unix.gettimeofday () in
+        let sent_before = !Serial.bytes_sent in
         profile_core (call_start -. !resumed);
         if debug
         then
@@ -215,7 +220,8 @@ let run byte globals =
         host_memory.flush ();
         profile_call
           (Option.value (Host_calls.primitive_name image s.pc) ~default:"?")
-          (Unix.gettimeofday () -. call_start);
+          (Unix.gettimeofday () -. call_start)
+          (!Serial.bytes_sent - sent_before);
         resumed := Unix.gettimeofday ();
         match result with
         | Return result -> resume (Protocol.host_continue ~result ~heap)
@@ -292,12 +298,21 @@ let run byte globals =
     let report () =
       if Option.is_some (Sys.getenv "ZINC_PROFILE")
       then (
-        Stdio.eprintf "[zinc] core and waiting: %.1fs\n" !core_time;
+        Stdio.eprintf
+          "[zinc] core and waiting: %.1fs, of which running: %.1fs (%d cycles)\n"
+          !core_time
+          (Float.of_int !core_cycles /. 50e6)
+          !core_cycles;
+        Stdio.eprintf
+          "[zinc] serial: %d bytes sent, %d received\n"
+          !Serial.bytes_sent
+          !Serial.bytes_received;
         Hashtbl.to_alist profile
-        |> List.sort ~compare:(fun (_, (_, a)) (_, (_, b)) -> Float.compare b a)
+        |> List.sort ~compare:(fun (_, (_, a, ba)) (_, (_, b, bb)) ->
+          Float.compare (b +. (Float.of_int bb /. 2e5)) (a +. (Float.of_int ba /. 2e5)))
         |> (fun l -> List.take l 15)
-        |> List.iter ~f:(fun (name, (n, t)) ->
-          Stdio.eprintf "[zinc] %8.2fs %7d  %s\n" t n name))
+        |> List.iter ~f:(fun (name, (n, t, bytes)) ->
+          Stdio.eprintf "[zinc] %8.2fs %7d calls %10d bytes sent  %s\n" t n bytes name))
     in
     match next () with
     | s, exit_code ->

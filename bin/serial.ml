@@ -13,6 +13,10 @@ let default_serial =
 
 (* A [Protocol.link] over a child process's stdin and stdout, with a timeout
    on every read so a silent board is an error rather than a hang. *)
+(* Traffic, for ZINC_PROFILE. *)
+let bytes_sent = ref 0
+let bytes_received = ref 0
+
 let serial_link command =
   let timeout = ref 5.0 in
   let to_child_r, to_child_w = Unix.pipe ~cloexec:true () in
@@ -23,6 +27,7 @@ let serial_link command =
   Unix.close to_child_r;
   Unix.close from_child_w;
   let send s =
+    bytes_sent := !bytes_sent + String.length s;
     let b = Bytes.of_string s in
     let rec loop pos =
       if pos < Bytes.length b
@@ -31,6 +36,7 @@ let serial_link command =
     loop 0
   in
   let receive n =
+    bytes_received := !bytes_received + n;
     let b = Bytes.create n in
     let rec loop pos =
       if pos < n
