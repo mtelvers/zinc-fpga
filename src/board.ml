@@ -150,7 +150,23 @@ let create_with
     reg free (reg free ~:(i.cpu_resetn))
   in
   let spec = Reg_spec.create ~clock:i.clock ~clear:reset () in
-  let rx = Uart.Rx.create ~clocks_per_bit spec i.uart_rx in
+  let uart = Uart.Rx.create ~clocks_per_bit spec i.uart_rx in
+  (* Bytes wait in a FIFO until the state machine takes them, so that none
+     is lost while a command waits for memory (a cache miss on the DDR2 can
+     take as long as a byte on the line). *)
+  let rx_take = Variable.wire ~default:gnd in
+  let rx_fifo =
+    Fifo.create
+      ~showahead:true
+      ~capacity:32
+      ~clock:i.clock
+      ~clear:reset
+      ~wr:uart.valid
+      ~d:uart.data
+      ~rd:rx_take.value
+      ()
+  in
+  let rx = { Uart.Rx.valid = ~:(rx_fifo.empty); data = rx_fifo.q } in
   let sm = State_machine.create (module State) spec in
   let reg width = Variable.reg spec ~width in
   let packet = reg 72 in
@@ -256,7 +272,8 @@ let create_with
             ; when_ (idle.value ==:. timeout) [ received <--. 0; idle <--. 0; sm.set_next Receive ]
             ; when_
                 rx.valid
-                [ bulk_word <-- sel_bottom bulk_word.value 24 @: rx.data
+                [ rx_take <-- vdd
+                ; bulk_word <-- sel_bottom bulk_word.value 24 @: rx.data
                 ; bulk_bytes <-- bulk_bytes.value +:. 1
                 ; idle <--. 0
                 ; when_
@@ -273,7 +290,8 @@ let create_with
             ; when_ (idle.value ==:. timeout) [ received <--. 0; idle <--. 0 ]
             ; when_
                 rx.valid
-                [ packet <-- sel_bottom packet.value 64 @: rx.data
+                [ rx_take <-- vdd
+                ; packet <-- sel_bottom packet.value 64 @: rx.data
                 ; received <-- received.value +:. 1
                 ; idle <--. 0
                 ; when_ (received.value ==:. 8) [ sm.set_next Command ]

@@ -51,6 +51,9 @@ type t =
   ; host_calls : int
   ; read_word : int -> int
   ; globals : int
+  ; heap : int (* when the core stopped *)
+  ; sp : int
+  ; host_reserved : int
   }
 
 (* The memory to simulate: block RAM, or caches in front of a backing memory
@@ -99,14 +102,14 @@ let run
   (* [read_word] and [write_word]: data memory as the core sees it. With
      caches, a word lives in the data cache if its line is there (and maybe
      dirty), else in the backing memory; writes go to both. *)
-  let read_word, write_word, service_backing =
+  let read_word, write_word, write_code, service_backing =
     match memory with
     | Bram ->
       let code_mem = lookup "code"
       and data_mem = lookup "data" in
       Array.iteri image.code ~f:(fun address v -> mem_set code_mem address v);
       List.iter image.data ~f:(fun (address, v) -> mem_set data_mem address v);
-      mem_get data_mem, mem_set data_mem, fun () -> ()
+      mem_get data_mem, mem_set data_mem, mem_set code_mem, fun () -> ()
     | Cached { data_index_bits; latency; _ } ->
       (* Sparse: the address space is 17M words. *)
       let backing = Hashtbl.create (module Int) in
@@ -167,7 +170,25 @@ let run
           i.mem_rdata := Bits.concat_msb [ to_bits (get (word + 1)); to_bits (get word) ];
           state := `Idle
       in
-      read, write, service
+      (* Code: the same, for the code cache. *)
+      let code_data = lookup "ccache_data"
+      and code_tags = lookup "ccache_tag" in
+      let code_index_bits =
+        match memory with
+        | Cached { code_index_bits; _ } -> code_index_bits
+        | Bram -> assert false
+      in
+      let code_tag_bits = Layout.code_bits - Cache.offset_bits - code_index_bits in
+      let write_code address v =
+        set (Memory.code_base_word + address) v;
+        let line = (address lsr Cache.offset_bits) land ((1 lsl code_index_bits) - 1) in
+        let entry = mem_get code_tags line in
+        if entry lsr code_tag_bits = 1
+           && entry land ((1 lsl code_tag_bits) - 1)
+              = address lsr (Cache.offset_bits + code_index_bits)
+        then mem_set code_data (address land ((Cache.line_words lsl code_index_bits) - 1)) v
+      in
+      read, write, write_code, service
   in
   let i = Cyclesim.inputs sim in
   let o = (Cyclesim.outputs sim).core in
@@ -189,7 +210,7 @@ let run
     { Host_calls.write = (fun ~fd:_ s -> Buffer.add_string output s); flush = (fun ~fd:_ -> ()) }
   in
   let memory =
-    { Host_calls.read_word; write_word }
+    { Host_calls.read_word; write_word; write_code }
   in
   (* Run the C primitive the core is waiting on, then let it continue. *)
   let host_call () =
@@ -210,12 +231,18 @@ let run
     in
     match result with
     | Exit code -> Some code
-    | Return _ | Raise _ | Retry _ ->
+    | Return _ | Raise _ | Retry _ | Set_globals _ ->
       let value, signal =
         match result with
         | Return v -> v, i.host_continue
         | Raise exn -> exn, i.host_raise
         | Retry words -> words, i.host_retry
+        | Set_globals globals ->
+          i.host_result := to_bits globals;
+          i.host_set_globals := Bits.vdd;
+          cycle ();
+          i.host_set_globals := Bits.gnd;
+          Layout.val_unit, i.host_continue
         | Exit _ -> assert false
       in
       i.host_result := to_bits value;
@@ -410,6 +437,9 @@ let run
   ; host_calls = !host_calls
   ; read_word
   ; globals = get o.globals
+  ; heap = get o.heap
+  ; sp = get o.sp
+  ; host_reserved = get o.host_reserved
   }
 ;;
 

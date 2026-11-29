@@ -29,6 +29,66 @@ let connect link =
   attempt 3
 ;;
 
+(* The host's file system for the program. ZINC_PATH_MAP=FROM=TO rewrites
+   paths starting with FROM (e.g. where the toplevel was built to find its
+   standard library) to start with TO instead. *)
+let unix_system () =
+  let map_path =
+    match Option.bind (Sys.getenv "ZINC_PATH_MAP") ~f:(String.lsplit2 ~on:'=') with
+    | None -> Fn.id
+    | Some (from, into) ->
+      fun p ->
+        (match String.chop_prefix p ~prefix:from with
+         | Some rest -> into ^ rest
+         | None -> p)
+  in
+  let fds = Hashtbl.create (module Int) in
+  Hashtbl.set fds ~key:0 ~data:Unix.stdin;
+  Hashtbl.set fds ~key:1 ~data:Unix.stdout;
+  Hashtbl.set fds ~key:2 ~data:Unix.stderr;
+  let next = ref 3 in
+  let fd n = Hashtbl.find_exn fds n in
+  let flag = function
+    | "rdonly" -> Some Unix.O_RDONLY
+    | "wronly" -> Some Unix.O_WRONLY
+    | "append" -> Some Unix.O_APPEND
+    | "creat" -> Some Unix.O_CREAT
+    | "trunc" -> Some Unix.O_TRUNC
+    | "excl" -> Some Unix.O_EXCL
+    | "nonblock" -> Some Unix.O_NONBLOCK
+    | _ -> None
+  in
+  { Host_calls.open_file =
+      (fun path ~flags ->
+        let path = map_path path in
+        match Unix.openfile path (List.filter_map flags ~f:flag) 0o644 with
+        | d ->
+          let n = !next in
+          Int.incr next;
+          Hashtbl.set fds ~key:n ~data:d;
+          Ok n
+        | exception Unix.Unix_error (e, _, _) -> Error (path ^ ": " ^ Unix.error_message e))
+  ; read =
+      (fun ~fd:n ~len ->
+        if n = 0 then Stdio.Out_channel.flush Stdio.stdout;
+        let b = Bytes.create len in
+        let got = try Unix.read (fd n) b 0 len with Unix.Unix_error _ -> 0 in
+        Bytes.To_string.sub b ~pos:0 ~len:got)
+  ; seek = (fun ~fd:n pos -> ignore (Unix.lseek (fd n) pos Unix.SEEK_SET : int))
+  ; size = (fun ~fd:n -> (Unix.fstat (fd n)).st_size)
+  ; close =
+      (fun ~fd:n ->
+        Option.iter (Hashtbl.find fds n) ~f:Unix.close;
+        Hashtbl.remove fds n)
+  ; file_exists = (fun p -> Stdlib.Sys.file_exists (map_path p))
+  ; is_directory = (fun p -> Stdlib.Sys.is_directory (map_path p))
+  ; read_directory = (fun p -> Array.to_list (Stdlib.Sys.readdir (map_path p)))
+  ; getcwd = Unix.getcwd
+  ; time = Unix.gettimeofday
+  ; isatty = (fun ~fd:n -> Unix.isatty (fd n))
+  }
+;;
+
 (* Exit statuses for what the core can't do yet (the program's own statuses
    and 2 for an uncaught exception pass through unchanged). *)
 module Exit_status = struct
@@ -69,6 +129,8 @@ let run byte globals =
     in
 
     let host_calls = ref 0 in
+    let system = unix_system () in
+    Host_calls.State.reset ();
     link.send Protocol.go;
     (* Run until the core stops, or the program calls exit. *)
     let rec wait () =
@@ -77,7 +139,7 @@ let run byte globals =
       then (
         Int.incr host_calls;
         (* A fresh cache for each call: the core changes memory in between. *)
-        let read_word, write_word = Protocol.cached_memory ~layout:image.layout link in
+        let host_memory = Protocol.cached_memory ~layout:image.layout link in
         if debug
         then
           Stdio.eprintf
@@ -90,10 +152,16 @@ let run byte globals =
             s.sp
             s.heap
             s.host_reserved;
-        let memory = { Host_calls.read_word; write_word } in
+        let memory =
+          { Host_calls.read_word = host_memory.read_word
+          ; write_word = host_memory.write_word
+          ; write_code = host_memory.write_code
+          }
+        in
         let result, heap =
           try
           Host_calls.handle
+            ~system
             ~image
             ~memory
             ~output
@@ -112,6 +180,7 @@ let run byte globals =
               (Sexp.to_string_hum [%sexp (s : Protocol.status)]);
             raise (Failure msg)
         in
+        host_memory.flush ();
         match result with
         | Return result ->
           link.send (Protocol.host_continue ~result ~heap);
@@ -121,6 +190,11 @@ let run byte globals =
           wait ()
         | Retry words ->
           link.send (Protocol.host_retry ~words);
+          wait ()
+        | Set_globals globals ->
+          link.send
+            (Protocol.set_globals globals
+             ^ Protocol.host_continue ~result:Zinc_isa.Layout.val_unit ~heap);
           wait ()
         | Exit code -> s, Some code)
       else if s.running
@@ -150,10 +224,12 @@ let run byte globals =
             2)
           else if s.uncaught
           then (
-            let read_word, write_word = Protocol.cached_memory ~layout:image.layout link in
+            let { Protocol.read_word; write_word; write_code; flush = _ } =
+              Protocol.cached_memory ~layout:image.layout link
+            in
             let exn =
               Host_calls.format_exception
-                ~memory:{ Host_calls.read_word; write_word }
+                ~memory:{ Host_calls.read_word; write_word; write_code }
                 ~globals:s.globals
                 s.accu
             in

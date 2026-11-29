@@ -12,9 +12,11 @@ let environment name =
   }
 ;;
 
-let run name =
+let run ?layout ?memory name =
   let t =
     Lockstep.run
+      ?layout
+      ?memory
       ~environment:(environment name)
       ~byte:("programs/" ^ name ^ ".byte")
       ~trace:("programs/" ^ name ^ ".trace")
@@ -265,5 +267,21 @@ let%expect_test "objects_test: method lookup and object ids" =
   [%expect {|
     ((Matched (steps 19791)) (t.cycles 87084))
     output: "counter: 7\nreveal: 701\ntotal area: 21\nsquare of area 0 (really 9)\ncircle of area 0\nblob of area 0\nlen2: 25\ndistinct ids\ncopy: 8\noriginal: 7\n", host calls: 247
+    |}]
+;;
+
+let%expect_test "calc_test: ocamlyacc and ocamllex automata (host primitives), from DDR2" =
+  (* Its module initialisers leave more live data than the block RAM's
+     semispaces hold, so this runs with the DDR2 layout behind caches. *)
+  let t =
+    run
+      ~layout:Zinc_isa.Layout.ddr
+      ~memory:(Cached { code_index_bits = 10; data_index_bits = 10; latency = 4 })
+      "calc_test"
+  in
+  Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
+  [%expect {|
+    ((Matched (steps 16204)) (t.cycles 224904))
+    output: "7 9 -2 \n42 80 0 \nparse error\n5 \n", host calls: 363
     |}]
 ;;

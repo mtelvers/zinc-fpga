@@ -22,6 +22,7 @@ open Zinc_isa
 type memory =
   { read_word : int -> int
   ; write_word : int -> int -> unit
+  ; write_code : int -> int -> unit (* code word address, word *)
   }
 
 (* Where program output goes. *)
@@ -47,6 +48,9 @@ type result =
   | Raise of int (* an exception value *)
   | Retry of int (* run again with this many heap words reserved *)
   | Exit of int (* caml_sys_exit: the program is finished *)
+  | Set_globals of int
+    (* caml_realloc_global: point the core at this global data block, then
+       return () *)
 
 exception Need of int
 
@@ -789,7 +793,471 @@ let continuation_use c cont =
   v
 ;;
 
-let run ~(output : output) ~environment c name (args : int list) =
+
+(* The host's file system and clock, for programs that use them (the
+   toplevel reads .cmi files and stdin). *)
+type system =
+  { open_file : string -> flags:string list -> (int, string) Result.t
+    (* flags: "rdonly", "wronly", "append", "creat", "trunc", "excl", ... *)
+  ; read : fd:int -> len:int -> string (* "" at end of file *)
+  ; seek : fd:int -> int -> unit
+  ; size : fd:int -> int
+  ; close : fd:int -> unit
+  ; file_exists : string -> bool
+  ; is_directory : string -> bool
+  ; read_directory : string -> string list
+  ; getcwd : unit -> string
+  ; time : unit -> float
+  ; isatty : fd:int -> bool
+  }
+
+let no_system =
+  { open_file = (fun path ~flags:_ -> Error (path ^ ": No such file or directory"))
+  ; read = (fun ~fd:_ ~len:_ -> "")
+  ; seek = (fun ~fd:_ _ -> ())
+  ; size = (fun ~fd:_ -> 0)
+  ; close = (fun ~fd:_ -> ())
+  ; file_exists = (fun _ -> false)
+  ; is_directory = (fun _ -> false)
+  ; read_directory = (fun _ -> [])
+  ; getcwd = (fun () -> "/")
+  ; time = (fun () -> 0.)
+  ; isatty = (fun ~fd:_ -> false)
+  }
+;;
+
+(* What lasts from one host call to the next: input channel buffers (by
+   fd), and the code the toplevel compiles at run time (where the next
+   piece goes, and the primitives its C_CALLs name). *)
+module State = struct
+  type input =
+    { mutable buf : string
+    ; mutable pos : int
+    ; mutable offset : int (* file position just after [buf] *)
+    }
+
+  let inputs : (int, input) Hashtbl.t = Hashtbl.create (module Int)
+  let code_top : int option ref = ref None
+  let primitives_at : (int, string) Hashtbl.t = Hashtbl.create (module Int)
+  let code : (int, int) Hashtbl.t = Hashtbl.create (module Int) (* pc -> word *)
+  let next_oid = ref (1 lsl 28)
+
+  let reset () =
+    Hashtbl.clear inputs;
+    code_top := None;
+    Hashtbl.clear primitives_at;
+    Hashtbl.clear code;
+    next_oid := 1 lsl 28
+  ;;
+end
+
+let sys_error c msg =
+  let msg = string c msg in
+  alloc c ~tag:0 [ predefined c 1; msg ]
+;;
+
+let end_of_file c = predefined c 4
+
+(* Byte [i] of a string or bytes block. *)
+let set_byte c v i b =
+  let w = word_of v + (i / 4) in
+  let shift = 8 * (i % 4) in
+  let old = c.memory.read_word w in
+  c.memory.write_word w (old land lnot (0xFF lsl shift) lor ((b land 0xFF) lsl shift))
+;;
+
+let input_state fd =
+  Hashtbl.find_or_add State.inputs fd ~default:(fun () ->
+    { State.buf = ""; pos = 0; offset = 0 })
+;;
+
+let available (st : State.input) = String.length st.buf - st.pos
+
+(* Read more into the buffer: how many bytes arrived (0 at end of file). *)
+let fill system fd (st : State.input) =
+  let more = system.read ~fd ~len:65536 in
+  st.buf <- String.drop_prefix st.buf st.pos ^ more;
+  st.pos <- 0;
+  st.offset <- st.offset + String.length more;
+  String.length more
+;;
+
+(* Make sure [n] bytes are buffered, if the file has them. *)
+let rec ensure system fd st n = if available st < n && fill system fd st > 0 then ensure system fd st n
+
+(* The heap allocator for Intern: blocks with () fields, within the call's
+   reservation (asking for a bigger one if need be). *)
+let intern_heap c =
+  { Intern.alloc_block =
+      (fun ~tag ~size ->
+        if c.heap + 1 + size > c.limit then raise (Need (c.heap + 1 + size - c.start));
+        let block = c.heap in
+        c.memory.write_word block (Layout.header ~size ~tag);
+        for n = 1 to size do
+          c.memory.write_word (block + n) unit
+        done;
+        c.heap <- block + 1 + size;
+        Layout.pointer ~word:(block + 1))
+  ; set_field = (fun v n x -> set_field c v n x)
+  ; set_word = (fun w x -> c.memory.write_word w (x land Layout.mask32))
+  ; fresh_oid =
+      (fun () ->
+        let id = !State.next_oid in
+        Int.incr State.next_oid;
+        val_int id)
+  }
+;;
+
+(* Unmarshal the object at [pos] of [s]. *)
+let intern c s ~pos =
+  let h = Intern.read_header s ~pos in
+  (* Ask for the whole reservation up front rather than failing part-way. *)
+  if c.heap + h.words + 16 > c.limit then raise (Need (c.heap + h.words + 16 - c.start));
+  fst (Intern.input (intern_heap c) s ~pos)
+;;
+
+(* Weak arrays and ephemerons hold their keys and data strongly here (the
+   collector never clears them, which is allowed). Layout as the runtime's:
+   [link; data; key 0; key 1; ...]; an empty slot holds [ephe_none]. *)
+let ephe_none = Layout.atom 251
+let ephe_first_key = 2
+
+let ephe_get c e i =
+  let v = field c e i in
+  if v = ephe_none then none else some c v
+;;
+
+let public_method c obj tag =
+  let meths = field c obj 0 in
+  let li = ref 3
+  and hi = ref (field c meths 0) in
+  let signed v = Layout.int_of_value v * 2 + 1 in
+  ignore signed;
+  let as_int v = if v land 0x8000_0000 <> 0 then v - (1 lsl 32) else v in
+  while !li < !hi do
+    let mi = ((!li + !hi) lsr 1) lor 1 in
+    if as_int tag < as_int (field c meths mi) then hi := mi - 2 else li := mi
+  done;
+  field c meths (!li - 1)
+;;
+
+(* Primitives for the toplevel and the compiler libraries, which the
+   programs in the test suite don't use. *)
+let run_more ~(output : output) ~environment ~system ~(image : Image.t) c name args =
+  ignore output;
+  let arg n = List.nth_exn args n in
+  let iarg n = int (arg n) in
+  let return v = Some (Return v) in
+  let chan_fd n = channel_fd c (arg n) in
+  match name with
+  (* Files *)
+  | "caml_sys_open" ->
+    let path = string_value c (arg 0) in
+    let names =
+      [| "rdonly"; "wronly"; "append"; "creat"; "trunc"; "excl"; "binary"; "text"; "nonblock" |]
+    in
+    let rec flags l = if Layout.is_int l then [] else names.(int (field c l 0)) :: flags (field c l 1) in
+    (match system.open_file path ~flags:(flags (arg 1)) with
+     | Ok fd -> return (val_int fd)
+     | Error msg -> Some (Raise (sys_error c msg)))
+  | "caml_sys_close" ->
+    system.close ~fd:(iarg 0);
+    Hashtbl.remove State.inputs (iarg 0);
+    return unit
+  | "caml_sys_file_exists" -> return (bool (system.file_exists (string_value c (arg 0))))
+  | "caml_sys_is_directory" ->
+    let path = string_value c (arg 0) in
+    if system.file_exists path
+    then return (bool (system.is_directory path))
+    else Some (Raise (sys_error c (path ^ ": No such file or directory")))
+  | "caml_sys_is_regular_file" ->
+    let path = string_value c (arg 0) in
+    return (bool (system.file_exists path && not (system.is_directory path)))
+  | "caml_sys_read_directory" ->
+    let entries = system.read_directory (string_value c (arg 0)) in
+    let strings = List.map entries ~f:(string c) in
+    return (if List.is_empty strings then Layout.atom 0 else alloc c ~tag:0 strings)
+  | "caml_sys_getcwd" -> return (string c (system.getcwd ()))
+  | "caml_sys_time" | "caml_sys_time_include_children" -> return (float c (system.time ()))
+  | "caml_sys_isatty" -> return (bool (system.isatty ~fd:(chan_fd 0)))
+  | "caml_sys_getenv_opt" | "caml_sys_unsafe_getenv" ->
+    (match List.Assoc.find environment.getenv (string_value c (arg 0)) ~equal:String.equal with
+     | Some v -> if String.equal name "caml_sys_getenv_opt" then return (some c (string c v)) else return (string c v)
+     | None -> if String.equal name "caml_sys_getenv_opt" then return none else Some (Raise (not_found c)))
+  | "caml_sys_get_argv" ->
+    let exe = string c environment.executable_name in
+    let argv = alloc c ~tag:0 [ exe ] in
+    return (alloc c ~tag:0 [ exe; argv ])
+  | "caml_sys_modify_argv" -> return unit
+  (* Input channels *)
+  | "caml_ml_open_descriptor_in_with_flags" | "caml_ml_open_descriptor_out_with_flags" ->
+    return (channel c ~fd:(iarg 0))
+  | "caml_channel_descriptor" -> return (val_int (chan_fd 0))
+  | "caml_ml_set_binary_mode" | "caml_ml_set_channel_name" -> return unit
+  | "caml_ml_is_binary_mode" -> return (bool true)
+  | "caml_ml_close_channel" ->
+    let fd = chan_fd 0 in
+    if fd > 2 then system.close ~fd;
+    Hashtbl.remove State.inputs fd;
+    return unit
+  | "caml_ml_input" ->
+    let fd = chan_fd 0 in
+    let st = input_state fd in
+    if available st = 0 then ignore (fill system fd st : int);
+    let n = Int.min (iarg 3) (available st) in
+    for k = 0 to n - 1 do
+      set_byte c (arg 1) (iarg 2 + k) (Char.to_int st.buf.[st.pos + k])
+    done;
+    st.pos <- st.pos + n;
+    return (val_int n)
+  | "caml_ml_input_char" ->
+    let fd = chan_fd 0 in
+    let st = input_state fd in
+    ensure system fd st 1;
+    if available st = 0
+    then Some (Raise (end_of_file c))
+    else (
+      let ch = st.buf.[st.pos] in
+      st.pos <- st.pos + 1;
+      return (val_int (Char.to_int ch)))
+  | "caml_ml_input_int" ->
+    let fd = chan_fd 0 in
+    let st = input_state fd in
+    ensure system fd st 4;
+    if available st < 4
+    then Some (Raise (end_of_file c))
+    else (
+      let v = Intern.be st.buf st.pos 4 in
+      st.pos <- st.pos + 4;
+      return (val_int (if v land 0x8000_0000 <> 0 then v - (1 lsl 32) else v)))
+  | "caml_ml_input_scan_line" ->
+    let fd = chan_fd 0 in
+    let st = input_state fd in
+    let rec scan from =
+      match String.index_from st.buf from '\n' with
+      | Some i -> i - st.pos + 1
+      | None ->
+        let seen = available st in
+        if fill system fd st = 0 then -available st else scan (st.pos + seen)
+    in
+    return (val_int (if available st = 0 && fill system fd st = 0 then 0 else scan st.pos))
+  | "caml_ml_seek_in" | "caml_ml_seek_in_64" ->
+    let fd = chan_fd 0 in
+    let st = input_state fd in
+    let pos = if String.equal name "caml_ml_seek_in" then iarg 1 else Int64.to_int_exn (int64_value c (arg 1)) in
+    system.seek ~fd pos;
+    st.buf <- "";
+    st.pos <- 0;
+    st.offset <- pos;
+    return unit
+  | "caml_ml_pos_in" ->
+    let st = input_state (chan_fd 0) in
+    return (val_int (st.offset - available st))
+  | "caml_ml_channel_size" -> return (val_int (system.size ~fd:(chan_fd 0)))
+  | "caml_input_value" ->
+    let fd = chan_fd 0 in
+    let st = input_state fd in
+    ensure system fd st 32;
+    let h = Intern.read_header st.buf ~pos:st.pos in
+    ensure system fd st (h.header_len + h.data_len);
+    let v = intern c st.buf ~pos:st.pos in
+    st.pos <- st.pos + h.header_len + h.data_len;
+    return v
+  | "caml_input_value_from_bytes" ->
+    let s = string_value c (arg 0) in
+    return (intern c s ~pos:(iarg 1))
+  | "caml_marshal_data_size" ->
+    let s = string_value c (arg 0) in
+    return (val_int (Intern.read_header s ~pos:(iarg 1)).data_len)
+  (* The toplevel's view of itself *)
+  | "caml_dynlink_get_bytecode_sections" ->
+    let section n =
+      match List.Assoc.find image.exe.sections n ~equal:String.equal with
+      | Some s -> intern c s ~pos:0
+      | None -> unit
+    in
+    let symb = section "SYMB" in
+    let crcs = section "CRCS" in
+    let rec list = function
+      | [] -> val_int 0
+      | x :: rest ->
+        let tail = list rest in
+        alloc c ~tag:0 [ string c x; tail ]
+    in
+    let prims = list (Array.to_list image.primitives) in
+    return (alloc c ~tag:0 [ symb; crcs; prims; val_int 0 ])
+  | "caml_get_global_data" -> return c.globals
+  | "caml_realloc_global" ->
+    let old = c.globals in
+    let actual = size c old in
+    let requested = iarg 0 in
+    if requested < actual
+    then return unit
+    else (
+      let n = (requested + 0x100) land lnot 0xFF in
+      let v = (intern_heap c).alloc_block ~tag:0 ~size:n in
+      for k = 0 to actual - 1 do
+        set_field c v k (field c old k)
+      done;
+      for k = actual to n - 1 do
+        set_field c v k (val_int 0)
+      done;
+      Some (Set_globals v))
+  | "caml_reify_bytecode" ->
+    (* The code, a char bigarray: [custom_bigarray; kind; layout; length;
+       bytes...], packed little-endian like opcodes. *)
+    let prog = arg 0 in
+    let bytes = int (field c prog 3) in
+    let words = Array.init (bytes / 4) ~f:(fun k -> field c prog (4 + k)) in
+    let words = Array.append words [| Opcode.to_int RETURN; 1 |] in
+    let code, found = Image.renumber_primitives words image.primitives in
+    let base = Option.value !State.code_top ~default:(Array.length image.code) in
+    if base + Array.length code > image.layout.code_words
+    then failwith "caml_reify_bytecode: out of code memory";
+    Array.iteri code ~f:(fun k w ->
+      c.memory.write_code (base + k) w;
+      Hashtbl.set State.code ~key:(base + k) ~data:words.(k));
+    List.iter found ~f:(fun (pc, name) ->
+      Hashtbl.set State.primitives_at ~key:(base + pc) ~data:name);
+    State.code_top := Some (base + Array.length code);
+    let closure =
+      alloc c ~tag:Layout.closure_tag [ Layout.code_pointer base; Layout.closinfo ~arity:0 ~delta:2 ]
+    in
+    let bytecode = alloc c ~tag:251 [ val_int base; val_int (Array.length code) ] in
+    return (alloc c ~tag:0 [ bytecode; closure ])
+  | "caml_static_release_bytecode" -> return unit
+  | "caml_dynlink_open_lib" | "caml_dynlink_lookup_symbol" | "caml_dynlink_add_primitive" ->
+    Some (Raise (failure c "dynamic loading of C libraries isn't supported"))
+  | "caml_dynlink_get_current_libs" -> return (Layout.atom 0)
+  | "caml_dynlink_close_lib" -> return unit
+  (* Domains and atomics: one domain *)
+  | "caml_domain_dls_compare_and_set" ->
+    if c.memory.read_word Layout.dls_word = arg 0
+    then (
+      c.memory.write_word Layout.dls_word (arg 1);
+      return (bool true))
+    else return (bool false)
+  | "caml_ml_domain_id" | "caml_ml_domain_index" -> return (val_int 0)
+  | "caml_recommended_domain_count" | "caml_domain_count" -> return (val_int 1)
+  | "caml_ml_domain_cpu_relax" -> return unit
+  | "caml_atomic_load" -> return (field c (arg 0) 0)
+  | "caml_atomic_exchange" ->
+    let old = field c (arg 0) 0 in
+    set_field c (arg 0) 0 (arg 1);
+    return old
+  | "caml_atomic_cas" ->
+    if field c (arg 0) 0 = arg 1
+    then (
+      set_field c (arg 0) 0 (arg 2);
+      return (bool true))
+    else return (bool false)
+  | "caml_atomic_fetch_add" ->
+    let old = field c (arg 0) 0 in
+    set_field c (arg 0) 0 (val_int (int old + iarg 1));
+    return old
+  | "caml_atomic_make_contended" -> return (alloc c ~tag:0 [ arg 0 ])
+  (* Weak arrays and ephemerons, held strongly *)
+  | "caml_weak_create" | "caml_ephe_create" ->
+    let n = iarg 0 in
+    return (alloc c ~tag:0 (unit :: ephe_none :: List.init n ~f:(fun _ -> ephe_none)))
+  | "caml_weak_set" | "caml_ephe_set_key" ->
+    let v =
+      if String.equal name "caml_ephe_set_key"
+      then arg 2
+      else if Layout.is_int (arg 2)
+      then ephe_none
+      else field c (arg 2) 0
+    in
+    set_field c (arg 0) (ephe_first_key + iarg 1) v;
+    return unit
+  | "caml_ephe_unset_key" ->
+    set_field c (arg 0) (ephe_first_key + iarg 1) ephe_none;
+    return unit
+  | "caml_weak_get" | "caml_weak_get_copy" | "caml_ephe_get_key" | "caml_ephe_get_key_copy" ->
+    return (ephe_get c (arg 0) (ephe_first_key + iarg 1))
+  | "caml_weak_check" | "caml_ephe_check_key" ->
+    return (bool (field c (arg 0) (ephe_first_key + iarg 1) <> ephe_none))
+  | "caml_weak_blit" | "caml_ephe_blit_key" ->
+    let len = iarg 4 in
+    let values = List.init len ~f:(fun k -> field c (arg 0) (ephe_first_key + iarg 1 + k)) in
+    List.iteri values ~f:(fun k v -> set_field c (arg 2) (ephe_first_key + iarg 3 + k) v);
+    return unit
+  | "caml_ephe_set_data" ->
+    set_field c (arg 0) 1 (arg 1);
+    return unit
+  | "caml_ephe_unset_data" ->
+    set_field c (arg 0) 1 ephe_none;
+    return unit
+  | "caml_ephe_get_data" | "caml_ephe_get_data_copy" -> return (ephe_get c (arg 0) 1)
+  | "caml_ephe_check_data" -> return (bool (field c (arg 0) 1 <> ephe_none))
+  | "caml_ephe_blit_data" ->
+    set_field c (arg 1) 1 (field c (arg 0) 1);
+    return unit
+  (* Finalisers never run: nothing is ever finalised early, which is allowed. *)
+  | "caml_final_register" | "caml_final_register_called_without_value" | "caml_final_release" ->
+    return unit
+  (* Lazy, Obj *)
+  | "caml_lazy_make_forward" -> return (alloc c ~tag:250 [ arg 0 ])
+  | "caml_lazy_read_result" ->
+    let v = arg 0 in
+    return (if is_block v && tag c v = 250 then field c v 0 else v)
+  | "caml_obj_raw_field" -> return (field c (arg 0) (iarg 1))
+  | "caml_obj_set_raw_field" ->
+    set_field c (arg 0) (iarg 1) (arg 2);
+    return unit
+  | "caml_obj_add_offset" -> return ((arg 0 + int (arg 1)) land Layout.mask32)
+  | "caml_obj_compare_and_swap" ->
+    if field c (arg 0) (iarg 1) = arg 2
+    then (
+      set_field c (arg 0) (iarg 1) (arg 3);
+      return (bool true))
+    else return (bool false)
+  | "caml_obj_is_shared" -> return (bool true)
+  | "caml_get_public_method" -> return (public_method c (arg 0) (arg 1))
+  | "caml_int_as_pointer" -> return ((arg 0 - 1) land Layout.mask32)
+  (* GC and runtime: little to say *)
+  | "caml_gc_get" ->
+    return (alloc c ~tag:0 (List.init 11 ~f:(fun _ -> val_int 0)))
+  | "caml_gc_set" | "caml_gc_tweak_set" | "caml_ml_gc_ramp_up" | "caml_ml_gc_ramp_down" -> return unit
+  | "caml_gc_stat" | "caml_gc_quick_stat" ->
+    return
+      (alloc c ~tag:0 (List.init 4 ~f:(fun _ -> float c 0.) @ List.init 13 ~f:(fun _ -> val_int 0)))
+  | "caml_gc_tweak_list_active" -> return (val_int 0)
+  | "caml_get_minor_free" -> return (val_int 0)
+  | "caml_memprof_start" | "caml_memprof_stop" | "caml_memprof_discard" -> return unit
+  | "caml_memprof_is_sampling" -> return (bool false)
+  | "caml_ml_runtime_warnings_enabled" -> return (bool false)
+  | "caml_ml_enable_runtime_warnings" -> return unit
+  | "caml_ml_debug_info_status" -> return (val_int 0)
+  | "caml_runtime_variant" -> return (string c "")
+  | "caml_runtime_parameters" -> return (string c "")
+  | "caml_install_signal_handler" -> return (val_int 0)
+  | "caml_sys_convert_signal_number" | "caml_sys_rev_convert_signal_number" -> return (arg 0)
+  | "caml_terminfo_rows" -> return (val_int 24)
+  | "caml_xdg_defaults" -> return (val_int 0)
+  | "caml_ml_runtime_events_are_active" -> return (bool false)
+  | "caml_set_parser_trace" -> return (bool false)
+  (* ocamlyacc and ocamllex's automata *)
+  | "caml_parse_engine" ->
+    let m = { Engines.read_word = c.memory.read_word; write_word = c.memory.write_word } in
+    return (Engines.parse_engine m ~tables:(arg 0) ~env:(arg 1) ~cmd:(iarg 2) ~arg:(arg 3))
+  | "caml_lex_engine" | "caml_new_lex_engine" ->
+    let m = { Engines.read_word = c.memory.read_word; write_word = c.memory.write_word } in
+    (match
+       Engines.lex_engine
+         m
+         ~new_:(String.equal name "caml_new_lex_engine")
+         ~tbl:(arg 0)
+         ~start_state:(iarg 1)
+         ~lexbuf:(arg 2)
+     with
+     | v -> return v
+     | exception Engines.Failure_lexing_empty_token ->
+       Some (Raise (failure c "lexing: empty token")))
+  | _ -> None
+;;
+
+let run ~(output : output) ~environment ?(system = no_system) ?image c name (args : int list) =
   let arg n = List.nth_exn args n in
   let iarg n = int (arg n) in
   let return v = Return v in
@@ -1321,19 +1789,32 @@ let run ~(output : output) ~environment c name (args : int list) =
   | "caml_sys_const_ostype_unix" -> return (bool true)
   | "caml_sys_const_ostype_win32" | "caml_sys_const_ostype_cygwin" -> return (bool false)
   | "caml_sys_io_buffer_size" -> return (val_int 65536)
-  | _ -> raise (Unsupported name)
+  | _ ->
+    (match
+       Option.bind image ~f:(fun image ->
+         run_more ~output ~environment ~system ~image c name args)
+     with
+     | Some r -> r
+     | None -> raise (Unsupported name))
 ;;
 
 (* The arguments of the C call at [pc]: accu, then the stack from [sp]. *)
+(* A code word: the image's, or code the toplevel compiled since. *)
+let code_at (image : Image.t) pc =
+  if pc < Array.length image.code
+  then image.code.(pc)
+  else Option.value (Hashtbl.find State.code pc) ~default:(-1)
+;;
+
 let arguments ~(image : Image.t) ~memory ~pc ~accu ~sp =
   let nargs =
-    match Opcode.of_int image.code.(pc) with
+    match Opcode.of_int (code_at image pc) with
     | Some C_CALL1 -> 1
     | Some C_CALL2 -> 2
     | Some C_CALL3 -> 3
     | Some C_CALL4 -> 4
     | Some C_CALL5 -> 5
-    | Some C_CALLN -> image.code.(pc + 1)
+    | Some C_CALLN -> code_at image (pc + 1)
     | _ -> failwith (Printf.sprintf "host call at pc %d: not a C_CALL" pc)
   in
   accu :: List.init (nargs - 1) ~f:(fun n -> memory.read_word (sp + n))
@@ -1344,6 +1825,7 @@ let arguments ~(image : Image.t) ~memory ~pc ~accu ~sp =
    pointer. *)
 let handle
   ?(environment = board_environment)
+  ?system
   ~image
   ~memory
   ~output
@@ -1358,11 +1840,12 @@ let handle
   let name () =
     match List.Assoc.find image.Image.primitive_at pc ~equal:Int.equal with
     | Some name -> name
+    | None when Hashtbl.mem State.primitives_at pc -> Hashtbl.find_exn State.primitives_at pc
     | None -> failwith (Printf.sprintf "host call at pc %d: no primitive recorded" pc)
   in
   let c = { memory; start = heap; heap; limit = heap + reserved; globals; layout = image.Image.layout } in
   let effect_call () =
-    match Opcode.of_int image.Image.code.(pc) with
+    match Opcode.of_int (code_at image pc) with
     | Some PERFORM -> Some (fun () -> Raise (unhandled_effect c accu))
     | Some (RESUME | RESUMETERM) ->
       Some (fun () -> Raise (named_exception c "Effect.Continuation_already_resumed"))
@@ -1384,7 +1867,8 @@ let handle
   let call () =
     match effect_call () with
     | Some f -> f ()
-    | None -> run ~output ~environment c (name ()) (arguments ~image ~memory ~pc ~accu ~sp)
+    | None ->
+      run ~output ~environment ?system ~image c (name ()) (arguments ~image ~memory ~pc ~accu ~sp)
   in
   match call () with
   | result -> result, c.heap

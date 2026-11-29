@@ -493,3 +493,24 @@
    (with-stdout-to
     %{targets}
     (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))
+
+(ocamllex calc_lexer)
+
+(ocamlyacc calc_parser)
+
+(rule
+ (targets calc_test.byte)
+ (deps calc_parser.mli calc_parser.ml calc_lexer.ml calc_test.ml)
+ (action
+  (run %{bin:ocamlc} calc_parser.mli calc_parser.ml calc_lexer.ml calc_test.ml -o %{targets})))
+
+(rule
+ (targets calc_test.trace)
+ (deps calc_test.byte)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   t=2,v=0
+   (with-stdout-to
+    %{targets}
+    (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))

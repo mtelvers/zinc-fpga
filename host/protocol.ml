@@ -98,8 +98,42 @@ let peek_block link address ~count =
 (* Memory for one host call: reads fetch [chunk] words at a time and are
    cached; writes go straight to the board and update the cache. Valid only
    while the core is stopped. *)
+(* Bulk writes: 'Y' (code) or 'Z' (data), then the words, 4 bytes each. *)
+let bulk_write ~code ~address words =
+  packet (if code then 'Y' else 'Z') ~address ~data:(Array.length words)
+  ^ String.concat (Array.to_list (Array.map words ~f:(fun w -> be32 (w land 0xFFFF_FFFF))))
+;;
+
+(* (address, word) pairs as bulk writes of consecutive runs. *)
+let bulk_writes ~code pairs =
+  let max_run = 65535 in
+  let rec runs acc = function
+    | [] -> List.rev acc
+    | (address, w) :: rest ->
+      let rec take n next acc_words = function
+        | (a, w) :: rest when a = next && n < max_run -> take (n + 1) (next + 1) (w :: acc_words) rest
+        | rest -> List.rev acc_words, rest
+      in
+      let words, rest = take 1 (address + 1) [ w ] rest in
+      runs (bulk_write ~code ~address (Array.of_list words) :: acc) rest
+  in
+  runs [] (List.sort pairs ~compare:(fun (a, _) (b, _) -> Int.compare a b))
+;;
+
+(* The memory a host call sees: [read_word], [write_word], [write_code] and
+   [flush], which sends the writes, as bulk runs. Call [flush] before the
+   core continues. *)
+type host_memory =
+  { read_word : int -> int
+  ; write_word : int -> int -> unit
+  ; write_code : int -> int -> unit
+  ; flush : unit -> unit
+  }
+
 let cached_memory ?(chunk = 32) ~(layout : Layout.t) link =
   let cache = Hashtbl.create (module Int) in
+  let data_writes = Queue.create ()
+  and code_writes = Queue.create () in
   let read_word address =
     match Hashtbl.find cache address with
     | Some w -> w
@@ -110,10 +144,24 @@ let cached_memory ?(chunk = 32) ~(layout : Layout.t) link =
       Hashtbl.find_exn cache address
   in
   let write_word address w =
-    link.send (packet 'D' ~address ~data:w);
+    Queue.enqueue data_writes (address, w land Layout.mask32);
     Hashtbl.set cache ~key:address ~data:(w land Layout.mask32)
   in
-  read_word, write_word
+  let write_code address w = Queue.enqueue code_writes (address, w land Layout.mask32) in
+  let flush () =
+    (* Later writes to the same word win: keep the last of each. *)
+    let last q =
+      let t = Hashtbl.create (module Int) in
+      Queue.iter q ~f:(fun (a, w) -> Hashtbl.set t ~key:a ~data:w);
+      Queue.clear q;
+      Hashtbl.to_alist t
+    in
+    let packets =
+      bulk_writes ~code:true (last code_writes) @ bulk_writes ~code:false (last data_writes)
+    in
+    if not (List.is_empty packets) then link.send (String.concat packets)
+  in
+  { read_word; write_word; write_code; flush }
 ;;
 
 type status =
@@ -164,28 +212,6 @@ let status link =
 
 (* Load an image into the board's memories and set the core's initial state.
    Packets are sent as one string so the link can stream them. *)
-(* Bulk writes: 'Y' (code) or 'Z' (data), then the words, 4 bytes each. *)
-let bulk_write ~code ~address words =
-  packet (if code then 'Y' else 'Z') ~address ~data:(Array.length words)
-  ^ String.concat (Array.to_list (Array.map words ~f:(fun w -> be32 (w land 0xFFFF_FFFF))))
-;;
-
-(* (address, word) pairs as bulk writes of consecutive runs. *)
-let bulk_writes ~code pairs =
-  let max_run = 65535 in
-  let rec runs acc = function
-    | [] -> List.rev acc
-    | (address, w) :: rest ->
-      let rec take n next acc_words = function
-        | (a, w) :: rest when a = next && n < max_run -> take (n + 1) (next + 1) (w :: acc_words) rest
-        | rest -> List.rev acc_words, rest
-      in
-      let words, rest = take 1 (address + 1) [ w ] rest in
-      runs (bulk_write ~code ~address (Array.of_list words) :: acc) rest
-  in
-  runs [] (List.sort pairs ~compare:(fun (a, _) (b, _) -> Int.compare a b))
-;;
-
 let load link (image : Image.t) =
   let code = bulk_writes ~code:true (List.mapi (Array.to_list image.code) ~f:(fun a w -> a, w)) in
   let data = bulk_writes ~code:false image.data in

@@ -15,6 +15,8 @@ type t =
   ; globals : int (* value: pointer to the global data block *)
   ; env : int (* value: initial environment, Atom(0) *)
   ; layout : Layout.t
+  ; primitives : string array (* the PRIM section: C_CALL operands index it *)
+  ; exe : Bytecode_exe.t
   }
 
 (* Pack bytes into little-endian 32-bit words. *)
@@ -196,5 +198,7 @@ let create ?(layout = Layout.bram) (exe : Bytecode_exe.t) =
   ; globals
   ; env = Layout.atom 0
   ; layout
+  ; primitives = Array.of_list (Bytecode_exe.primitives exe)
+  ; exe
   }
 ;;
