@@ -190,6 +190,15 @@ module State = struct
     | Prim_string_header
     | Prim_string_read
     | Prim_string_last
+    | Prim_byte_header
+    | Prim_byte_last
+    | Prim_byte_check
+    | Blit_dst
+    | Blit_dst_offset
+    | Blit_len
+    | Blit_loop
+    | Blit_src_word
+    | Blit_dst_word
     | Prim_array_get
     | Prim_array_set
     | Prim_array_set_value
@@ -437,6 +446,13 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   let byte_lane = vreg ~width:2 in
   let byte_value = vreg ~width:8 in
   let load_byte = flag () in
+  (* Bounds-checked byte access: a store rather than a load. *)
+  let prim_store = flag () in
+  (* caml_blit_string/bytes: byte addresses, bytes left, direction. *)
+  let bl_src = reg () in
+  let bl_dst = reg () in
+  let bl_len = reg () in
+  let bl_down = flag () in
   let raise_after_load = flag () in
   (* Garbage collector. The current semispace is [from_lo, from_hi); the other
      is [to_lo, to_hi), and they swap after each collection. [fv] is the value
@@ -949,7 +965,30 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                   @ [ oo_id <-- oo_id.value +:. 1 ]
                   @ next 2)
             @@ elif
-                 (arg ==:. Primitive.id Bytes_of_string)
+                 (arg ==:. Primitive.id Create_bytes)
+                 (* (n + 4) / 4 words; the last byte counts the padding. *)
+                 (let n = long_val accu.value in
+                  let words = srl (n +:. 4) 2 in
+                  let pad = sll words 2 -:. 1 -: n in
+                  let block = heap.value in
+                  [ if_
+                      (msb n |: (n >:. 0x3F_FFFF))
+                      (host_call ~nargs:(of_int ~width:w 1) ~length:2)
+                      (allocate
+                         ~words:(words +:. 1)
+                         (sequence
+                            ~writes:
+                              [ block, header ~size:words ~tag:(of_int ~width:w Layout.string_tag)
+                              ; block +: words, sll pad 24
+                              ]
+                            After.fetch
+                          @ [ accu <-- pointer (block +:. 1)
+                            ; heap <-- block +:. 1 +: words
+                            ; pc <-- pc.value +:. 2
+                            ]))
+                  ])
+            @@ elif
+                 (is_primitive arg Primitive.[ Bytes_of_string; String_of_bytes ])
                  [ data_raddr <-- word_of accu.value -:. 1; sm.set_next Copy_string ]
             @@ elif
                  (is_primitive arg Primitive.[ String_length; Bytes_length ])
@@ -974,6 +1013,13 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                     ; sm.set_next Cmp_item
                     ])
             @@ elif
+                 (is_primitive arg Primitive.[ String_get; Bytes_get ])
+                 [ prim_index <-- long_val stk
+                 ; prim_store <--. 0
+                 ; data_raddr <-- word_of accu.value -:. 1
+                 ; sm.set_next Prim_byte_header
+                 ]
+            @@ elif
                  (arg ==:. Primitive.id Int_compare)
                  ([ accu
                     <-- mux2
@@ -992,7 +1038,14 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
               ; data_raddr <-- word_of accu.value -:. 1
               ; sm.set_next Prim_array_set
               ]
-              (host_call ~nargs:(of_int ~width:w 3) ~length:2)
+            @@ elif
+                 (arg ==:. Primitive.id Bytes_set)
+                 [ prim_index <-- long_val stk
+                 ; prim_store <--. 1
+                 ; data_raddr <-- word_of accu.value -:. 1
+                 ; sm.set_next Prim_byte_header
+                 ]
+                 (host_call ~nargs:(of_int ~width:w 3) ~length:2)
           ] )
       ]
     ; [ ( op C_CALL4
@@ -1013,7 +1066,16 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                   ]))
               (host_call ~nargs:(of_int ~width:w 4) ~length:2)
           ] )
-      ; op C_CALL5, host_call ~nargs:(of_int ~width:w 5) ~length:2
+      ; ( op C_CALL5
+        , [ if_
+              (is_primitive arg Primitive.[ Blit_string; Blit_bytes ])
+              (* (src, srcoff, dst, dstoff, len): accu and sp[0..3]. *)
+              [ bl_src <-- accu.value +: long_val stk
+              ; data_raddr <-- sp.value +:. 1
+              ; sm.set_next Blit_dst
+              ]
+              (host_call ~nargs:(of_int ~width:w 5) ~length:2)
+          ] )
       ]
       (* Mutable fields, arrays and bytes *)
     ; List.init 4 ~f:(fun n ->
@@ -2004,6 +2066,91 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
             ; pc <-- pc.value +:. 2
             ; sm.set_next Fetch
             ] )
+        ; (* caml_string_get, caml_bytes_get and caml_bytes_set: the length
+             from the header and the last word, then the byte access of
+             GETSTRINGCHAR or SETBYTESCHAR. Out of range: the host raises. *)
+          ( Prim_byte_header
+          , let size = uresize (srl data_q 10) w in
+            [ data_raddr <-- word_of accu.value +: size -:. 1
+            ; c_s1 <-- size
+            ; sm.set_next Prim_byte_last
+            ] )
+        ; ( Prim_byte_last
+          , [ c_s2 <-- sll c_s1.value 2 -:. 1 -: uresize (sel_top data_q 8) w
+            ; sm.set_next Prim_byte_check
+            ] )
+        ; ( Prim_byte_check
+          , let address = accu.value +: prim_index.value in
+            [ if_
+                (prim_index.value <: c_s2.value)
+                [ if_
+                    prim_store.value
+                    [ mem_addr <-- word_of address
+                    ; byte_lane <-- sel_bottom address 2
+                    ; data_raddr <-- sp.value +:. 1
+                    ; sp <-- sp.value +:. 2
+                    ; accu <-- val_unit
+                    ; pc <-- pc.value +:. 2
+                    ; sm.set_next Setbyte_value
+                    ]
+                    (load_late (word_of address)
+                     @ [ byte_lane <-- sel_bottom address 2
+                       ; load_byte <--. 1
+                       ; sp <-- sp.value +:. 1
+                       ; pc <-- pc.value +:. 2
+                       ])
+                ]
+                [ if_
+                    prim_store.value
+                    (host_call ~nargs:(of_int ~width:w 3) ~length:2)
+                    (host_call ~nargs:(of_int ~width:w 2) ~length:2)
+                ]
+            ] )
+        ; (* caml_blit_string/bytes: the rest of the arguments, then a byte
+             at a time: read the source word, then the destination word,
+             and write it back with the byte replaced. *)
+          Blit_dst, [ data_raddr <-- sp.value +:. 2; bl_dst <-- data_q; sm.set_next Blit_dst_offset ]
+        ; ( Blit_dst_offset
+          , [ data_raddr <-- sp.value +:. 3
+            ; bl_dst <-- bl_dst.value +: long_val data_q
+            ; sm.set_next Blit_len
+            ] )
+        ; ( Blit_len
+          , let len = long_val data_q in
+            (* Overlapping with the destination above the source: copy from
+               the end, as memmove does. *)
+            let down = (bl_dst.value >: bl_src.value) &: (bl_dst.value <: bl_src.value +: len) in
+            [ bl_len <-- len
+            ; bl_down <-- down
+            ; when_
+                down
+                [ bl_src <-- bl_src.value +: len -:. 1; bl_dst <-- bl_dst.value +: len -:. 1 ]
+            ; sm.set_next Blit_loop
+            ] )
+        ; ( Blit_loop
+          , [ if_
+                (bl_len.value ==:. 0 |: msb bl_len.value)
+                ([ accu <-- val_unit; sp <-- sp.value +:. 4 ] @ next 2)
+                [ data_raddr <-- word_of bl_src.value; sm.set_next Blit_src_word ]
+            ] )
+        ; ( Blit_src_word
+          , [ byte_value <-- mux (sel_bottom bl_src.value 2) (split_lsb ~part_width:8 data_q)
+            ; data_raddr <-- word_of bl_dst.value
+            ; sm.set_next Blit_dst_word
+            ] )
+        ; ( Blit_dst_word
+          , let lane = sel_bottom bl_dst.value 2 in
+            let updated =
+              List.mapi (split_lsb ~part_width:8 data_q) ~f:(fun n b ->
+                mux2 (lane ==:. n) byte_value.value b)
+            in
+            let step r = mux2 bl_down.value (r -:. 1) (r +:. 1) in
+            write (word_of bl_dst.value) (concat_lsb updated)
+            @ [ bl_src <-- step bl_src.value
+              ; bl_dst <-- step bl_dst.value
+              ; bl_len <-- bl_len.value -:. 1
+              ; sm.set_next Blit_loop
+              ] )
         ; (* Generic array access, with the array's header in data_q. Float
              arrays (flat doubles) and out-of-range indices are left to the
              host, which boxes the float or raises Invalid_argument. *)

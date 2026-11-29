@@ -1082,6 +1082,10 @@ let run_more ~(output : output) ~environment ~system ~(image : Image.t) c name a
     let s = string_value c (arg 0) in
     return (val_int (Intern.read_header s ~pos:(iarg 1)).data_len)
   (* The toplevel's view of itself *)
+  | "caml_dynlink_get_bytecode_sections"
+    when Option.is_some (named_value c "zinc:bytecode_sections") ->
+    (* Built once (it never changes), and kept where the collector looks. *)
+    return (Option.value_exn (named_value c "zinc:bytecode_sections"))
   | "caml_dynlink_get_bytecode_sections" ->
     let section n =
       match List.Assoc.find image.exe.sections n ~equal:String.equal with
@@ -1097,7 +1101,11 @@ let run_more ~(output : output) ~environment ~system ~(image : Image.t) c name a
         alloc c ~tag:0 [ string c x; tail ]
     in
     let prims = list (Array.to_list image.primitives) in
-    return (alloc c ~tag:0 [ symb; crcs; prims; val_int 0 ])
+    let sections = alloc c ~tag:0 [ symb; crcs; prims; val_int 0 ] in
+    let pair = alloc c ~tag:0 [ string c "zinc:bytecode_sections"; sections ] in
+    let cell = alloc c ~tag:0 [ pair; c.memory.read_word Layout.named_values_word ] in
+    c.memory.write_word Layout.named_values_word cell;
+    return sections
   | "caml_get_global_data" -> return c.globals
   | "caml_realloc_global" ->
     let old = c.globals in
@@ -1858,6 +1866,13 @@ let run ~(output : output) ~environment ?(system = no_system) ?image c name (arg
 ;;
 
 (* The arguments of the C call at [pc]: accu, then the stack from [sp]. *)
+(* The primitive a C_CALL at [pc] calls, if any. *)
+let primitive_name (image : Image.t) pc =
+  match List.Assoc.find image.primitive_at pc ~equal:Int.equal with
+  | Some name -> Some name
+  | None -> Hashtbl.find State.primitives_at pc
+;;
+
 (* A code word: the image's, or code the toplevel compiled since. *)
 let code_at (image : Image.t) pc =
   if pc < Array.length image.code

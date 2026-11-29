@@ -129,6 +129,16 @@ let run byte globals =
     in
 
     let host_calls = ref 0 in
+    (* ZINC_PROFILE=1: where the time goes, by primitive. *)
+    let profile = Hashtbl.create (module String) in
+    let core_time = ref 0. in
+    let resumed = ref (Unix.gettimeofday ()) in
+    let profile_core dt = core_time := !core_time +. dt in
+    let profile_call name dt =
+      Hashtbl.update profile name ~f:(function
+        | None -> 1, dt
+        | Some (n, t) -> n + 1, t +. dt)
+    in
     let system = unix_system () in
     (* The program sees our environment variables (OCAMLLIB, say). *)
     let environment =
@@ -148,6 +158,8 @@ let run byte globals =
         Int.incr host_calls;
         (* A fresh cache for each call: the core changes memory in between. *)
         let host_memory = Protocol.cached_memory ~layout:image.layout link in
+        let call_start = Unix.gettimeofday () in
+        profile_core (call_start -. !resumed);
         if debug
         then
           Stdio.eprintf
@@ -190,6 +202,10 @@ let run byte globals =
             raise (Failure msg)
         in
         host_memory.flush ();
+        profile_call
+          (Option.value (Host_calls.primitive_name image s.pc) ~default:"?")
+          (Unix.gettimeofday () -. call_start);
+        resumed := Unix.gettimeofday ();
         match result with
         | Return result ->
           link.send (Protocol.host_continue ~result ~heap);
@@ -269,8 +285,20 @@ let run byte globals =
         | _ -> ());
       status
     in
+    let report () =
+      if Option.is_some (Sys.getenv "ZINC_PROFILE")
+      then (
+        Stdio.eprintf "[zinc] core and waiting: %.1fs\n" !core_time;
+        Hashtbl.to_alist profile
+        |> List.sort ~compare:(fun (_, (_, a)) (_, (_, b)) -> Float.compare b a)
+        |> (fun l -> List.take l 15)
+        |> List.iter ~f:(fun (name, (n, t)) ->
+          Stdio.eprintf "[zinc] %8.2fs %7d  %s\n" t n name))
+    in
     match wait () with
-    | s, exit_code -> finish s exit_code
+    | s, exit_code ->
+      report ();
+      finish s exit_code
     | exception Host_calls.Unsupported name ->
       Stdio.Out_channel.flush Stdio.stdout;
       Stdio.eprintf "[zinc] C primitive %s isn't supported\n" name;

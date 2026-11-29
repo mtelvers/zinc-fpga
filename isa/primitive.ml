@@ -36,6 +36,13 @@ type t =
   | String_greaterthan
   | String_greaterequal
   | Set_oo_id (* an object's id field, from the same counter *)
+  | String_get (* bounds-checked; out of range goes to the host, which raises *)
+  | Bytes_get
+  | Bytes_set
+  | String_of_bytes (* a copy, like Bytes_of_string *)
+  | Create_bytes (* uninitialised; a negative length goes to the host *)
+  | Blit_string (* byte by byte, backwards if the copy overlaps upwards *)
+  | Blit_bytes
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
@@ -67,6 +74,13 @@ let name = function
   | String_greaterthan -> "caml_string_greaterthan"
   | String_greaterequal -> "caml_string_greaterequal"
   | Set_oo_id -> "caml_set_oo_id"
+  | String_get -> "caml_string_get"
+  | Bytes_get -> "caml_bytes_get"
+  | Bytes_set -> "caml_bytes_set"
+  | String_of_bytes -> "caml_string_of_bytes"
+  | Create_bytes -> "caml_create_bytes"
+  | Blit_string -> "caml_blit_string"
+  | Blit_bytes -> "caml_blit_bytes"
 ;;
 
 let id t = Option.value_exn (List.findi all ~f:(fun _ p -> equal p t)) |> fst
