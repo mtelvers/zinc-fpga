@@ -130,8 +130,9 @@ type host_memory =
   ; flush : unit -> unit
   }
 
-let cached_memory ?(chunk = 32) ~(layout : Layout.t) link =
+let cached_memory ?(chunk = 32) ?(known = []) ~(layout : Layout.t) link =
   let cache = Hashtbl.create (module Int) in
+  List.iter known ~f:(fun (address, w) -> Hashtbl.set cache ~key:address ~data:w);
   let data_writes = Queue.create ()
   and code_writes = Queue.create () in
   let read_word address =
@@ -186,8 +187,7 @@ type status =
   }
 [@@deriving sexp_of]
 
-let status link =
-  let r = query link (packet 'S' ~address:0 ~data:0) ~bytes:38 in
+let parse_status r =
   let flags = Char.to_int r.[0] in
   { running = flags land 1 <> 0
   ; halted = flags land 2 <> 0
@@ -208,6 +208,18 @@ let status link =
   ; heap = get_be32 r 30
   ; host_reserved = get_be32 r 34
   }
+;;
+
+let status link = parse_status (query link (packet 'S' ~address:0 ~data:0) ~bytes:38)
+
+(* 'A': send with whatever lets the core go on (a continue packet, say). The
+   board answers when the core next stops, or after half a second: the
+   status, then the 4 words at sp. *)
+let await_packet = packet 'A' ~address:0 ~data:0
+
+let receive_await link =
+  let r = link.receive (38 + 16) in
+  parse_status r, Array.init 4 ~f:(fun n -> get_be32 r (38 + (4 * n)))
 ;;
 
 (* Load an image into the board's memories and set the core's initial state.

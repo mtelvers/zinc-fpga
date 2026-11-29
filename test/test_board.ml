@@ -265,3 +265,17 @@ let%expect_test "with caches: load, run and read back over the UART" =
       (fields ((Block (tag 247) (fields ((Code 2) (Int 2)))) (Int -1) (Int 100)))))
     |}]
 ;;
+
+let%expect_test "await: the status when the core stops, then the words at sp" =
+  let link = simulated_link () in
+  let image = Image.create (Bytecode_exe.read "programs/exit_test.byte") in
+  Protocol.load link image;
+  link.send (Protocol.go ^ Protocol.await_packet);
+  let s, stack = Protocol.receive_await link in
+  let peeked = Array.init 4 ~f:(fun n -> Protocol.peek link (s.sp + n)) in
+  Stdio.print_s
+    [%sexp
+      (s.host_call : bool)
+    , (Array.equal Int.equal stack peeked : bool)];
+  [%expect {| (true true) |}]
+;;

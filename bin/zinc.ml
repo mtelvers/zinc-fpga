@@ -149,15 +149,26 @@ let run byte globals =
       }
     in
     Host_calls.State.reset ();
-    link.send Protocol.go;
+    link.send (Protocol.go ^ Protocol.await_packet);
     (* Run until the core stops, or the program calls exit. *)
-    let rec wait () =
-      let s = Protocol.status link in
+    let rec next () =
+      let s, stack = Protocol.receive_await link in
+      wait s stack
+    (* Each answer goes with the next await. *)
+    and resume packet =
+      link.send (packet ^ Protocol.await_packet);
+      next ()
+    and wait (s : Protocol.status) stack =
       if s.host_call
       then (
         Int.incr host_calls;
         (* A fresh cache for each call: the core changes memory in between. *)
-        let host_memory = Protocol.cached_memory ~layout:image.layout link in
+        let host_memory =
+          Protocol.cached_memory
+            ~known:(List.init 4 ~f:(fun n -> s.sp + n, stack.(n)))
+            ~layout:image.layout
+            link
+        in
         let call_start = Unix.gettimeofday () in
         profile_core (call_start -. !resumed);
         if debug
@@ -207,23 +218,16 @@ let run byte globals =
           (Unix.gettimeofday () -. call_start);
         resumed := Unix.gettimeofday ();
         match result with
-        | Return result ->
-          link.send (Protocol.host_continue ~result ~heap);
-          wait ()
-        | Raise exn ->
-          link.send (Protocol.host_raise ~exn ~heap);
-          wait ()
-        | Retry words ->
-          link.send (Protocol.host_retry ~words);
-          wait ()
+        | Return result -> resume (Protocol.host_continue ~result ~heap)
+        | Raise exn -> resume (Protocol.host_raise ~exn ~heap)
+        | Retry words -> resume (Protocol.host_retry ~words)
         | Set_globals globals ->
-          link.send
+          resume
             (Protocol.set_globals globals
-             ^ Protocol.host_continue ~result:Zinc_isa.Layout.val_unit ~heap);
-          wait ()
+             ^ Protocol.host_continue ~result:Zinc_isa.Layout.val_unit ~heap)
         | Exit code -> s, Some code)
       else if s.running
-      then wait ()
+      then resume ""
       else s, None
     in
     let finish s exit_code =
@@ -295,7 +299,7 @@ let run byte globals =
         |> List.iter ~f:(fun (name, (n, t)) ->
           Stdio.eprintf "[zinc] %8.2fs %7d  %s\n" t n name))
     in
-    match wait () with
+    match next () with
     | s, exit_code ->
       report ();
       finish s exit_code

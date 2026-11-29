@@ -23,6 +23,8 @@
         instructions executed, cycles, garbage collections, the globals
         pointer (which the collector moves), sp, the heap pointer, and the
         heap words reserved for the current host call
+   'A'  await: the status once the core stops (or after 0.5 s), then the
+        4 words at sp                                  -> 38 + 16 bytes
    'P'  ping                                        -> "ZINC"
    'X'  reset the core, whatever it is doing (memory is left alone)
    'Y'  bulk code write: [data] words (1..65535) from [address] follow, 4 bytes
@@ -83,6 +85,7 @@ module State = struct
     | Peek_address
     | Peek_data
     | Register
+    | Await
     | Respond
     | Respond_wait
   [@@deriving compare, enumerate, sexp_of]
@@ -180,7 +183,8 @@ let create_with
   let display_set = reg 1 in
   let host_heap = reg 32 in
   let peek_addr = reg Layout.data_bits in
-  let peek_left = reg 16 in (* words still to send for 'M' or 'B' *)
+  let peek_left = reg 16 in
+  let await_count = reg 25 in (* words still to send for 'M' or 'B' *)
   let response = reg (8 * response_bytes) in
   let to_send = reg 6 in
   let start = Variable.wire ~default:gnd in
@@ -250,6 +254,28 @@ let create_with
     ]
   in
   let done_ = [ received <--. 0; sm.set_next Receive ] in
+  let status =
+    (concat_msb
+    [ of_bool has_dram
+    ; dram.init_done
+    ; core.host_call
+    ; core.out_of_memory
+    ; core.uncaught
+    ; core.unimplemented
+    ; core.halted
+    ; core.running
+    ; core.opcode
+    ; core.pc
+    ; core.accu
+    ; steps.value
+    ; cycles.value
+    ; core.collections
+    ; core.globals
+    ; core.sp
+    ; core.heap
+    ; core.host_reserved
+    ])
+  in
   compile
     [ (* Performance counters, cleared on start. *)
       if_
@@ -356,30 +382,9 @@ let create_with
                         [ sm.set_next Receive ]
                         [ sm.set_next Peek_address ]
                     ] )
-                ; ( char 'S'
-                  , [ received <--. 0 ]
-                    @ reply
-                        ~bytes:38
-                        (concat_msb
-                           [ of_bool has_dram
-                           ; dram.init_done
-                           ; core.host_call
-                           ; core.out_of_memory
-                           ; core.uncaught
-                           ; core.unimplemented
-                           ; core.halted
-                           ; core.running
-                           ; core.opcode
-                           ; core.pc
-                           ; core.accu
-                           ; steps.value
-                           ; cycles.value
-                           ; core.collections
-                           ; core.globals
-                           ; core.sp
-                           ; core.heap
-                           ; core.host_reserved
-                           ]) )
+                ; char 'S', [ received <--. 0 ] @ reply ~bytes:38 status
+                ; ( char 'A'
+                  , [ received <--. 0; await_count <--. 0; sm.set_next Await ] )
                 ; char 'X', [ core_reset <-- vdd ] @ done_
                 ; char 'W', [ csr_start <-- vdd; received <--. 0; sm.set_next Register ]
                 ; char 'Q', [ csr_start <-- vdd; received <--. 0; sm.set_next Register ]
@@ -390,11 +395,23 @@ let create_with
             ; (* Unknown command: drop it. *)
               when_
                 (List.fold
-                   [ 'C'; 'D'; 'R'; 'G'; 'K'; 'M'; 'B'; 'S'; 'P'; 'X'; 'W'; 'Q'; 'Y'; 'Z' ]
+                   [ 'C'; 'D'; 'R'; 'G'; 'K'; 'M'; 'B'; 'S'; 'P'; 'X'; 'W'; 'Q'; 'Y'; 'Z'; 'A' ]
                    ~init:vdd
                    ~f:(fun acc c -> acc &: (command <>: char c)))
                 done_
             ] ] )
+        ; (* 'A': the status once the core stops (or after a while, so the
+             host hears from us), then the 4 words at sp: the arguments of
+             most host calls. *)
+          ( Await
+          , [ await_count <-- await_count.value +:. 1
+            ; when_
+                ((~:(core.running) &: ~:(machine.busy)) |: (await_count.value ==:. 25_000_000))
+                (reply ~bytes:38 status
+                 @ [ peek_addr <-- sel_bottom (core.sp -:. 1) Layout.data_bits
+                   ; peek_left <--. 5
+                   ])
+            ] )
         ; ( Register
           , [ when_
                 dram.csr_done
