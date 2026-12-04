@@ -50,7 +50,10 @@ module O = struct
   [@@deriving hardcaml]
 end
 
-let memory = Machine.Cached { code_index_bits = 12; data_index_bits = 13 }
+(* 32K words each. A 64K-word data cache needs cascaded block RAMs, whose
+   slower output left 0.016 ns of slack at 50 MHz, for no visible gain:
+   the toplevel spends 1 s of a 31 s session in the core. *)
+let memory = Machine.Cached { code_index_bits = 12; data_index_bits = 12 }
 
 let create (i : _ I.t) : _ O.t =
   let clocking = Clocking.mhz_50 i.clock in

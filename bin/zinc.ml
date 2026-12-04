@@ -97,7 +97,15 @@ module Exit_status = struct
 end
 
 (* ZINC_DEBUG=1: log every host call. *)
-let debug = match Sys.getenv "ZINC_DEBUG" with None | Some "" -> false | Some _ -> true
+(* An environment variable that is set and not empty (zinc-pi.sh passes them
+   all through, empty if unset). *)
+let flag name =
+  match Sys.getenv name with
+  | None | Some "" -> false
+  | Some _ -> true
+;;
+
+let debug = flag "ZINC_DEBUG"
 
 let run byte globals =
   with_board (fun link timeout ->
@@ -296,7 +304,7 @@ let run byte globals =
       status
     in
     let report () =
-      if Option.is_some (Sys.getenv "ZINC_PROFILE")
+      if flag "ZINC_PROFILE"
       then (
         Stdio.eprintf
           "[zinc] core and waiting: %.1fs, of which running: %.1fs (%d cycles)\n"
