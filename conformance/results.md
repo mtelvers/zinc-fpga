@@ -1,12 +1,12 @@
 # Conformance results
 
-**156 of 215** runnable tests pass (215 selected from OCaml 5.5.2's test suite).
+**161 of 215** runnable tests pass (215 selected from OCaml 5.5.2's test suite).
 
 | Outcome | Tests |
 |---|---|
-| pass | 156 |
-| time limit | 23 |
-| missing primitive | 19 |
+| pass | 161 |
+| missing primitive | 20 |
+| time limit | 17 |
 | wrong result | 16 |
 | out of memory | 1 |
 
@@ -23,6 +23,7 @@
 | `caml_floatarray_make` | 1 |
 | `caml_output_value` | 1 |
 | `caml_obj_reachable_words` | 1 |
+| `caml_bytes_compare` | 1 |
 | `caml_bswap` | 1 |
 
 ## All tests
@@ -44,7 +45,7 @@
 | `basic/arrays` | pass |  |
 | `basic/bigints` | pass |  |
 | `basic/boxedints` | pass |  |
-| `basic/divint` | time limit |  |
+| `basic/divint` | pass |  |
 | `basic/equality` | wrong result | status 121, expected 0; stdout differs |
 | `basic/eval_order_1` | pass |  |
 | `basic/eval_order_2` | pass |  |
@@ -90,7 +91,7 @@
 | `effect-syntax/tutorial` | pass |  |
 | `effects/cmphash` | pass |  |
 | `effects/evenodd` | wrong result | status 2, expected 0; stdout differs; Fatal error: exception Out_of_memory |
-| `effects/manylive` | time limit |  |
+| `effects/manylive` | pass |  |
 | `effects/marshal` | missing primitive | caml_output_value_to_string |
 | `effects/overflow` | pass |  |
 | `effects/partial` | pass |  |
@@ -168,14 +169,14 @@
 | `lib-hashtbl/compatibility` | pass |  |
 | `lib-hashtbl/hfun` | pass |  |
 | `lib-hashtbl/htbl` | missing primitive | caml_string_hash |
-| `lib-int32/test` | time limit |  |
+| `lib-int32/test` | pass |  |
 | `lib-int64/issue9460` | pass |  |
-| `lib-int64/test` | time limit |  |
+| `lib-int64/test` | pass |  |
 | `lib-int/test` | pass |  |
 | `lib-list/test` | pass |  |
 | `lib-marshal/intern_final` | missing primitive | caml_output_value |
 | `lib-marshal/marshal_bigarray` | missing primitive | caml_output_value_to_string |
-| `lib-nativeint/test` | time limit |  |
+| `lib-nativeint/test` | pass |  |
 | `lib-obj/new_obj` | pass |  |
 | `lib-obj/reachable_words` | missing primitive | caml_obj_reachable_words |
 | `lib-obj/reachable_words_bug` | missing primitive | caml_output_value_to_string |
@@ -220,7 +221,7 @@
 | `misc/nucleic` | time limit |  |
 | `misc/sieve` | pass |  |
 | `misc/sort_sub` | time limit |  |
-| `misc/sorts` | time limit |  |
+| `misc/sorts` | missing primitive | caml_bytes_compare |
 | `misc/takc` | pass |  |
 | `misc/taku` | pass |  |
 | `ppx-attributes/warning` | pass |  |
