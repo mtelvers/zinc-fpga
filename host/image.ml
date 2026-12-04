@@ -44,7 +44,7 @@ let renumber_primitives code primitives =
     let name = primitives.(code.(at)) in
     found := (pc, name) :: !found;
     code.(at)
-    <- Option.value_map (Primitive.of_name name) ~default:Primitive.unsupported ~f:Primitive.id
+    <- Option.value (Primitive.id_of_name name) ~default:Primitive.unsupported
   in
   let rec walk pc =
     if pc < Array.length code

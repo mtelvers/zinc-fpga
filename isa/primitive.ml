@@ -84,5 +84,107 @@ let name = function
 ;;
 
 let id t = Option.value_exn (List.findi all ~f:(fun _ p -> equal p t)) |> fst
-let of_name n = List.find all ~f:(fun p -> String.equal (name p) n)
+
+(* Boxed integer operations (caml_int32_add, caml_int64_shift_left, ...),
+   in hardware too. Their ids are a block of 32 per kind from [boxed_base],
+   so that the core decodes kind and operation with shifts. *)
+module Boxed = struct
+  type kind =
+    | Int32
+    | Int64
+    | Nativeint
+  [@@deriving compare, enumerate, equal, sexp_of]
+
+  type op =
+    | Add
+    | Sub
+    | Mul
+    | Div
+    | Mod
+    | And
+    | Or
+    | Xor
+    | Shift_left
+    | Shift_right
+    | Shift_right_unsigned
+    | Neg
+    | Of_int (* tagged int in *)
+    | To_int (* tagged int out *)
+    | Compare (* tagged int out *)
+    | Of_int32 (* an int32 in *)
+    | To_int32 (* an int32 out *)
+    | Of_nativeint
+    | To_nativeint
+  [@@deriving compare, enumerate, equal, sexp_of]
+
+  let kind_index = function
+    | Int32 -> 0
+    | Int64 -> 1
+    | Nativeint -> 2
+  ;;
+
+  let op_index op = Option.value_exn (List.findi all_of_op ~f:(fun _ o -> equal_op o op)) |> fst
+
+  let kind_name = function
+    | Int32 -> "int32"
+    | Int64 -> "int64"
+    | Nativeint -> "nativeint"
+  ;;
+
+  let op_name = function
+    | Add -> "add"
+    | Sub -> "sub"
+    | Mul -> "mul"
+    | Div -> "div"
+    | Mod -> "mod"
+    | And -> "and"
+    | Or -> "or"
+    | Xor -> "xor"
+    | Shift_left -> "shift_left"
+    | Shift_right -> "shift_right"
+    | Shift_right_unsigned -> "shift_right_unsigned"
+    | Neg -> "neg"
+    | Of_int -> "of_int"
+    | To_int -> "to_int"
+    | Compare -> "compare"
+    | Of_int32 -> "of_int32"
+    | To_int32 -> "to_int32"
+    | Of_nativeint -> "of_nativeint"
+    | To_nativeint -> "to_nativeint"
+  ;;
+
+  let name kind op = "caml_" ^ kind_name kind ^ "_" ^ op_name op
+  let base = 256
+  let id kind op = base + (32 * kind_index kind) + op_index op
+
+  (* Operands: how many, and whether the first is a tagged int, an int32 or
+     a nativeint rather than this kind; whether the second is a tagged int
+     (a shift count). *)
+  let arity = function
+    | Add | Sub | Mul | Div | Mod | And | Or | Xor | Shift_left | Shift_right
+    | Shift_right_unsigned | Compare -> 2
+    | Neg | Of_int | To_int | Of_int32 | To_int32 | Of_nativeint | To_nativeint -> 1
+  ;;
+
+  let all = List.concat_map all_of_kind ~f:(fun k -> List.map all_of_op ~f:(fun o -> k, o))
+
+  let of_name n =
+    List.find all ~f:(fun (k, o) -> String.equal (name k o) n)
+    (* Only the conversions that exist. *)
+    |> Option.filter ~f:(fun (k, o) ->
+      match k, o with
+      | Int32, (Of_int32 | To_int32) -> false
+      | Nativeint, (Of_nativeint | To_nativeint) -> false
+      | Int32, (Of_nativeint | To_nativeint) -> false
+      | _ -> true)
+  ;;
+end
+
+(* The id the core knows a primitive by, if it implements it. *)
+let id_of_name n =
+  match List.find all ~f:(fun p -> String.equal (name p) n) with
+  | Some p -> Some (id p)
+  | None -> Option.map (Boxed.of_name n) ~f:(fun (k, o) -> Boxed.id k o)
+;;
+
 let unsupported = 0xFFFF

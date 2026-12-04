@@ -531,3 +531,20 @@
    (with-stdout-to
     %{targets}
     (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))
+
+(rule
+ (targets boxed_test.byte)
+ (deps boxed_test.ml)
+ (action
+  (run %{bin:ocamlc} %{deps} -o %{targets})))
+
+(rule
+ (targets boxed_test.trace)
+ (deps boxed_test.byte)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   t=2,v=0
+   (with-stdout-to
+    %{targets}
+    (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))

@@ -197,6 +197,15 @@ module State = struct
     | Blit_dst_offset
     | Blit_len
     | Blit_loop
+    | Box_a1
+    | Box_a2
+    | Box_b1
+    | Box_b2
+    | Box_compute
+    | Box_mul
+    | Box_div
+    | Box_div_done
+    | Box_result
     | Blit_src_word
     | Blit_dst_word
     | Prim_array_get
@@ -453,6 +462,27 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   let bl_dst = reg () in
   let bl_len = reg () in
   let bl_down = flag () in
+  (* Boxed integers (Primitive.Boxed): kind and operation, the second
+     operand's value, both operands as 64 bits (32-bit kinds sign-extended),
+     partial products, a 64-bit divider and the result. *)
+  let bx_kind = vreg ~width:2 in
+  let bx_op = vreg ~width:5 in
+  let bx_b = reg () in
+  let a_lo = reg ()
+  and a_hi = reg ()
+  and b_lo = reg ()
+  and b_hi = reg () in
+  let bx_p0 = vreg ~width:64 in
+  let bx_p1 = reg ()
+  and bx_p2 = reg () in
+  let bx_r = vreg ~width:64 in
+  let dv_n = vreg ~width:64
+  and dv_d = vreg ~width:64
+  and dv_q = vreg ~width:64
+  and dv_r = vreg ~width:64 in
+  let dv_count = vreg ~width:7 in
+  let dv_negq = flag ()
+  and dv_negr = flag () in
   let raise_after_load = flag () in
   (* Garbage collector. The current semispace is [from_lo, from_hi); the other
      is [to_lo, to_hi), and they swap after each collection. [fv] is the value
@@ -690,6 +720,49 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
         ; String_greaterequal, 6 ]
       ~init:(of_int ~width:4 7)
       ~f:(fun acc (p, k) -> mux2 (id ==:. Primitive.id p) (of_int ~width:4 k) acc)
+  in
+  (* Boxed integers: is [id] one, and the sequence that starts it. *)
+  let boxed_ids = 32 * List.length Primitive.Boxed.all_of_kind in
+  let is_boxed id = (id >=:. Primitive.Boxed.base) &: (id <:. Primitive.Boxed.base + boxed_ids) in
+  let box_op o = of_int ~width:5 (Primitive.Boxed.op_index o) in
+  let box_kind k = of_int ~width:2 (Primitive.Boxed.kind_index k) in
+  let op_is ops = List.fold ops ~init:gnd ~f:(fun acc o -> acc |: (bx_op.value ==: box_op o)) in
+  let kind64 = bx_kind.value ==: box_kind Int64 in
+  let sext x = mux2 (msb x) (ones w) (zero w) in
+  let binary = op_is Primitive.Boxed.[ Add; Sub; Mul; Div; Mod; And; Or; Xor; Shift_left; Shift_right; Shift_right_unsigned; Compare ] in
+  let shift = op_is Primitive.Boxed.[ Shift_left; Shift_right; Shift_right_unsigned ] in
+  (* The first operand is this kind's box, unless it's an int (of_int) or a
+     32-bit box (of_int32, of_nativeint). *)
+  let src64 = kind64 &: ~:(op_is Primitive.Boxed.[ Of_int32; Of_nativeint ]) in
+  let boxed_start id =
+    let k = id -:. Primitive.Boxed.base in
+    let op = sel_bottom k 5 in
+    [ bx_kind <-- k.:[6, 5]
+    ; bx_op <-- op
+    ; bx_b <-- stk
+    ; if_
+        (op ==: box_op Of_int)
+        [ a_lo <-- long_val accu.value
+        ; a_hi <-- sext (long_val accu.value)
+        ; sm.set_next Box_compute
+        ]
+        [ data_raddr <-- word_of accu.value +:. 1; sm.set_next Box_a1 ]
+    ]
+  in
+  (* After the first operand: the second, if any. *)
+  let box_after_a =
+    [ if_
+        binary
+        [ if_
+            shift
+            [ b_lo <-- long_val bx_b.value
+            ; b_hi <-- sext (long_val bx_b.value)
+            ; sm.set_next Box_compute
+            ]
+            [ data_raddr <-- word_of bx_b.value +:. 1; sm.set_next Box_b1 ]
+        ]
+        [ sm.set_next Box_compute ]
+    ]
   in
   (* Hand a C call with [nargs] arguments (accu and the stack) to the host. *)
   let host_call ~nargs ~length =
@@ -953,7 +1026,8 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
       ; op GETFIELD, load_late (word_of accu.value +: arg) @ [ pc <-- pc.value +:. 2 ]
       ; (* C primitives, renumbered by the host (see [Primitive]). *)
         ( op C_CALL1
-        , [ if_
+        , [ if_ (is_boxed arg) (boxed_start arg)
+            @@ elif
               (arg ==:. Primitive.id Ensure_stack_capacity)
               ([ accu <-- val_unit ] @ next 2)
             @@ elif
@@ -996,7 +1070,8 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                  (host_call ~nargs:(of_int ~width:w 1) ~length:2)
           ] )
       ; ( op C_CALL2
-        , [ if_
+        , [ if_ (is_boxed arg) (boxed_start arg)
+            @@ elif
               (is_primitive arg Primitive.[ Array_get; Array_unsafe_get; Array_get_addr ])
               [ prim_index <-- long_val stk
               ; data_raddr <-- word_of accu.value -:. 1
@@ -2069,6 +2144,141 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
             ; pc <-- pc.value +:. 2
             ; sm.set_next Fetch
             ] )
+        ; (* Boxed integers: the operands' words... *)
+          ( Box_a1
+          , [ a_lo <-- data_q
+            ; if_
+                src64
+                [ data_raddr <-- word_of accu.value +:. 2; sm.set_next Box_a2 ]
+                ([ a_hi <-- sext data_q ] @ box_after_a)
+            ] )
+        ; Box_a2, [ a_hi <-- data_q ] @ box_after_a
+        ; ( Box_b1
+          , [ b_lo <-- data_q
+            ; if_
+                kind64
+                [ data_raddr <-- word_of bx_b.value +:. 2; sm.set_next Box_b2 ]
+                [ b_hi <-- sext data_q; sm.set_next Box_compute ]
+            ] )
+        ; Box_b2, [ b_hi <-- data_q; sm.set_next Box_compute ]
+        ; (* ... the operation, in 64 bits ... *)
+          ( Box_compute
+          , let a = a_hi.value @: a_lo.value
+            and b = b_hi.value @: b_lo.value in
+            let count = mux2 kind64 (sel_bottom b_lo.value 6) (zero 1 @: sel_bottom b_lo.value 5) in
+            let shifted f x = log_shift f x count in
+            let result =
+              List.fold
+                Primitive.Boxed.
+                  [ Add, a +: b
+                  ; Sub, a -: b
+                  ; And, a &: b
+                  ; Or, a |: b
+                  ; Xor, a ^: b
+                  ; Neg, zero 64 -: a
+                  ; Shift_left, shifted sll a
+                  ; Shift_right, shifted sra a
+                  ; ( Shift_right_unsigned
+                    , shifted srl (mux2 kind64 a (zero w @: a_lo.value)) )
+                  ]
+                ~init:a (* of_int and the conversions: the value itself *)
+                ~f:(fun acc (o, v) -> mux2 (bx_op.value ==: box_op o) v acc)
+            in
+            let negative x = msb x in
+            let abs x = mux2 (negative x) (zero 64 -: x) x in
+            [ if_
+                (op_is [ Compare ])
+                ([ accu
+                   <-- mux2
+                         (a <+ b)
+                         (val_int (-1))
+                         (mux2 (a ==: b) (val_int 0) (val_int 1))
+                 ; sp <-- sp.value +:. 1
+                 ]
+                 @ next 2)
+              @@ elif (op_is [ To_int ]) ([ accu <-- val_long a_lo.value ] @ next 2)
+              @@ elif
+                   (op_is [ Mul ])
+                   [ bx_p0 <-- a_lo.value *: b_lo.value
+                   ; bx_p1 <-- sel_bottom (a_lo.value *: b_hi.value) w
+                   ; bx_p2 <-- sel_bottom (a_hi.value *: b_lo.value) w
+                   ; sm.set_next Box_mul
+                   ]
+              @@ elif
+                   (op_is [ Div; Mod ])
+                   [ if_
+                       (b ==:. 0)
+                       (* Division_by_zero: the host raises it. *)
+                       (host_call ~nargs:(of_int ~width:w 2) ~length:2)
+                       [ dv_n <-- abs a
+                       ; dv_d <-- abs b
+                       ; dv_q <--. 0
+                       ; dv_r <--. 0
+                       ; dv_count <--. 64
+                       ; dv_negq <-- (negative a ^: negative b)
+                       ; dv_negr <-- negative a
+                       ; sm.set_next Box_div
+                       ]
+                   ]
+                   [ bx_r <-- result; sm.set_next Box_result ]
+            ] )
+        ; ( Box_mul
+          , [ bx_r
+              <-- bx_p0.value +: (uresize (bx_p1.value +: bx_p2.value) 64 |> fun x -> sll x 32)
+            ; sm.set_next Box_result
+            ] )
+        ; ( Box_div
+          , (* As DIVINT, on 64-bit magnitudes. *)
+            let partial = sel_bottom dv_r.value 63 @: msb dv_n.value in
+            let fits = partial >=: dv_d.value in
+            [ dv_r <-- mux2 fits (partial -: dv_d.value) partial
+            ; dv_q <-- sel_bottom dv_q.value 63 @: fits
+            ; dv_n <-- sll dv_n.value 1
+            ; dv_count <-- dv_count.value -:. 1
+            ; when_ (dv_count.value ==:. 1) [ sm.set_next Box_div_done ]
+            ] )
+        ; ( Box_div_done
+          , let negate_if c v = mux2 c (zero 64 -: v) v in
+            [ bx_r
+              <-- mux2
+                    (op_is [ Mod ])
+                    (negate_if dv_negr.value dv_r.value)
+                    (negate_if dv_negq.value dv_q.value)
+            ; sm.set_next Box_result
+            ] )
+        ; (* ... and the result, boxed: [id; lo] or [id; lo; hi]. *)
+          ( Box_result
+          , let out_kind =
+              mux2
+                (op_is [ To_int32 ])
+                (box_kind Int32)
+                (mux2 (op_is [ To_nativeint ]) (box_kind Nativeint) bx_kind.value)
+            in
+            let out64 = out_kind ==: box_kind Int64 in
+            let size = mux2 out64 (of_int ~width:w 3) (of_int ~width:w 2) in
+            let id =
+              mux out_kind
+                (List.map
+                   [ Layout.custom_int32; Layout.custom_int64; Layout.custom_nativeint ]
+                   ~f:(of_int ~width:w))
+            in
+            let block = heap.value in
+            allocate
+              ~words:(size +:. 1)
+              (sequence
+                 ~writes:
+                   [ block, header ~size ~tag:(of_int ~width:w Layout.custom_tag)
+                   ; block +:. 1, id
+                   ; block +:. 2, sel_bottom bx_r.value w
+                   ; ( block +: mux2 out64 (of_int ~width:w 3) (of_int ~width:w 2)
+                     , mux2 out64 (sel_top bx_r.value w) (sel_bottom bx_r.value w) )
+                   ]
+                 After.fetch
+               @ [ accu <-- pointer (block +:. 1)
+                 ; heap <-- block +:. 1 +: size
+                 ; sp <-- mux2 binary (sp.value +:. 1) sp.value
+                 ; pc <-- pc.value +:. 2
+                 ]) )
         ; (* caml_string_get, caml_bytes_get and caml_bytes_set: the length
              from the header and the last word, then the byte access of
              GETSTRINGCHAR or SETBYTESCHAR. Out of range: the host raises. *)

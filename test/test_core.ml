@@ -198,8 +198,8 @@ let%expect_test "printf_test: Printf from the standard library" =
   let t = run "printf_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 3394)) (t.cycles 19121))
-    output: "fib 20 = 6765 (ok)\n", host calls: 39
+    ((Matched (steps 3394)) (t.cycles 19127))
+    output: "fib 20 = 6765 (ok)\n", host calls: 36
     |}]
 ;;
 
@@ -207,8 +207,8 @@ let%expect_test "lists_test: List, Array.sort, String" =
   let t = run "lists_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 47493)) (t.cycles 202581))
-    output: "1617001,2,39801\n", host calls: 40
+    ((Matched (steps 47493)) (t.cycles 202587))
+    output: "1617001,2,39801\n", host calls: 37
     |}]
 ;;
 
@@ -216,8 +216,8 @@ let%expect_test "hashtbl_test: Hashtbl and Buffer" =
   let t = run "hashtbl_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 27114)) (t.cycles 122696))
-    output: "752550100\n", host calls: 158
+    ((Matched (steps 27114)) (t.cycles 122735))
+    output: "752550100\n", host calls: 150
     |}]
 ;;
 
@@ -225,8 +225,8 @@ let%expect_test "prims_test: hardware primitives and their host fallbacks" =
   let t = run "prims_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 5267)) (t.cycles 26813))
-    output: "376 19 5.5 1,3,5,7,9 0 12\n", host calls: 62
+    ((Matched (steps 5267)) (t.cycles 26819))
+    output: "376 19 5.5 1,3,5,7,9 0 12\n", host calls: 59
     |}]
 ;;
 
@@ -234,8 +234,8 @@ let%expect_test "hash_test: caml_hash in hardware" =
   let t = run "hash_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 19143)) (t.cycles 327708))
-    output: "129913994 883721435 911466517 600019664 208076259 0 721651713 856662637 767105082 65890154 335633756 640011927 723237272 256347020 256347020 819188451 841516429 841516429 602560251 94337138 1014741498 282433907 468619635 129913994 771557183 54494416 678737325 742229647 719568011 1043574520 1058613066 181395 1043574520 77309637 1176184 828515708 77309637 182325193 \n958285513 958285513 332890686 \n126479342 1014741498\n", host calls: 183
+    ((Matched (steps 19143)) (t.cycles 327747))
+    output: "129913994 883721435 911466517 600019664 208076259 0 721651713 856662637 767105082 65890154 335633756 640011927 723237272 256347020 256347020 819188451 841516429 841516429 602560251 94337138 1014741498 282433907 468619635 129913994 771557183 54494416 678737325 742229647 719568011 1043574520 1058613066 181395 1043574520 77309637 1176184 828515708 77309637 182325193 \n958285513 958285513 332890686 \n126479342 1014741498\n", host calls: 175
     |}]
 ;;
 
@@ -243,8 +243,8 @@ let%expect_test "compare_test: caml_compare in hardware, with host fallbacks" =
   let t = run "compare_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 17238)) (t.cycles 83853))
-    output: "-1<0=-1<0=-1<1>-1<-1<1>0=-1<0=0>-1>1>1>1>-1<-1<-1<0=1>-1<1>0=1>-1<-1<0=-1<1>0=\nfalsefalsefalse falsefalsefalse falsefalsefalse falsefalsefalse falsefalsefalse truefalsetrue falsefalsetrue falsefalsetrue falsefalsefalse falsetruefalse truefalsetrue truefalsetrue falsefalsefalse falsetruefalse truefalsetrue truefalsetrue \n-1 true true 5\ncompare: functional value\n", host calls: 258
+    ((Matched (steps 17238)) (t.cycles 83859))
+    output: "-1<0=-1<0=-1<1>-1<-1<1>0=-1<0=0>-1>1>1>1>-1<-1<-1<0=1>-1<1>0=1>-1<-1<0=-1<1>0=\nfalsefalsefalse falsefalsefalse falsefalsefalse falsefalsefalse falsefalsefalse truefalsetrue falsefalsetrue falsefalsetrue falsefalsefalse falsetruefalse truefalsetrue truefalsetrue falsefalsefalse falsetruefalse truefalsetrue truefalsetrue \n-1 true true 5\ncompare: functional value\n", host calls: 255
     |}]
 ;;
 
@@ -256,8 +256,8 @@ let%expect_test "effects_test: OCaml 5 effect handlers on fibers" =
     t.host_calls
     t.collections;
   [%expect {|
-    ((Matched (steps 47091)) (t.cycles 521403))
-    output: "counter: 15\nreturned 9\nraised Effects_test.Boom(7)\nreturned 99\nnested: 12\ndiscontinue: 42\nunhandled Get\nreturned 5\nalready resumed\nshallow: 16\ngenerated: 51200\nfibers: 1275\n", host calls: 356, collections: 8
+    ((Matched (steps 47091)) (t.cycles 521409))
+    output: "counter: 15\nreturned 9\nraised Effects_test.Boom(7)\nreturned 99\nnested: 12\ndiscontinue: 42\nunhandled Get\nreturned 5\nalready resumed\nshallow: 16\ngenerated: 51200\nfibers: 1275\n", host calls: 353, collections: 8
     |}]
 ;;
 
@@ -281,8 +281,8 @@ let%expect_test "calc_test: ocamlyacc and ocamllex automata (host primitives), f
   in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 16204)) (t.cycles 142229))
-    output: "7 9 -2 \n42 80 0 \nparse error\n5 \n", host calls: 294
+    ((Matched (steps 16204)) (t.cycles 142343))
+    output: "7 9 -2 \n42 80 0 \nparse error\n5 \n", host calls: 286
     |}]
 ;;
 
@@ -290,7 +290,7 @@ let%expect_test "strings_test: string and bytes primitives in hardware" =
   let t = run "strings_test" in
   Stdio.printf "%s\nhost calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 4898)) (t.cycles 26899))
+    ((Matched (steps 4898)) (t.cycles 26905))
     od
     index out of bounds
     index out of bounds
@@ -316,6 +316,22 @@ let%expect_test "strings_test: string and bytes primitives in hardware" =
     a+bb+ccc++dddd
     str
 
-    host calls: 115
+    host calls: 112
+    |}]
+;;
+
+let%expect_test "boxed_test: Int32, Int64 and Nativeint arithmetic in hardware" =
+  let t =
+    run
+      ~layout:Zinc_isa.Layout.ddr
+      ~memory:(Cached { code_index_bits = 10; data_index_bits = 10; latency = 4 })
+      "boxed_test"
+  in
+  (* All but the formatting (to_string) is done in hardware. *)
+  Stdio.printf "host calls: %d, output: %d lines\n" t.host_calls
+    (List.length (String.split_lines t.output));
+  [%expect {|
+    ((Matched (steps 79700)) (t.cycles 541637))
+    host calls: 6806, output: 231 lines
     |}]
 ;;
