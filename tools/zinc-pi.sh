@@ -18,7 +18,9 @@ root=$(dirname "$here")
 pi="ssh -p 50022 mtelvers@localhost"
 pi_scp="scp -q -P 50022"
 remote=zinc-host
-serial=/dev/serial/by-id/usb-Digilent_Digilent_USB_Device_210292BD7B95-if01-port0
+# The board's UART: the Digilent USB device's second interface (override
+# with ZINC_SERIAL_DEVICE).
+serial=${ZINC_SERIAL_DEVICE:-$($pi 'ls /dev/serial/by-id/usb-Digilent_Digilent_USB_Device_*-if01-port0 | head -1' < /dev/null)}
 
 case "${1:-}" in
   build)
@@ -46,7 +48,7 @@ opam exec --switch=zinc -- dune build --root . bin/zinc.exe bin/ddrtest.exe 2>&1
     # The FTDI driver's default 16 ms latency timer delays every small read.
     $pi "tty=\$(basename \$(readlink -f $serial));
          echo 1 | sudo -n tee /sys/bus/usb-serial/devices/\$tty/latency_timer >/dev/null;
-         ZINC_DEBUG=${ZINC_DEBUG:-} ZINC_PATH_MAP=${ZINC_PATH_MAP:-} OCAMLLIB=${OCAMLLIB:-} ZINC_DEBUG_REIFY=${ZINC_DEBUG_REIFY:-} ZINC_PROFILE=${ZINC_PROFILE:-} ZINC_DEBUG_SECTIONS=${ZINC_DEBUG_SECTIONS:-} ZINC_SERIAL='socat - $serial,b2000000,raw,echo=0' $remote/_build/default/bin/zinc.exe run $name $*;
+         ZINC_DEBUG=${ZINC_DEBUG:-} ZINC_PATH_MAP=${ZINC_PATH_MAP:-} OCAMLLIB=${OCAMLLIB:-} ZINC_DEBUG_REIFY=${ZINC_DEBUG_REIFY:-} ZINC_PROFILE=${ZINC_PROFILE:-} ZINC_SERIAL='socat - $serial,b2000000,raw,echo=0' $remote/_build/default/bin/zinc.exe run $name $*;
          status=\$?; rm -f $name; exit \$status"
     ;;
   ddrtest)

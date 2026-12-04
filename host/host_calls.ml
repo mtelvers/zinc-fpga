@@ -1102,14 +1102,6 @@ let run_more ~(output : output) ~environment ~system ~(image : Image.t) c name a
     in
     let prims = list (Array.to_list image.primitives) in
     let sections = alloc c ~tag:0 [ symb; crcs; prims; val_int 0 ] in
-    if Option.is_some (Stdlib.Sys.getenv_opt "ZINC_DEBUG_SECTIONS")
-    then
-      Stdio.eprintf
-        "[sections] word 2 was %#x; now %#x (heap %d, limit %d)\n%!"
-        (c.memory.read_word Layout.host_root_word)
-        sections
-        c.heap
-        c.limit;
     c.memory.write_word Layout.host_root_word sections;
     return sections
   | "caml_get_global_data" -> return c.globals

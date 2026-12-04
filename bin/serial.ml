@@ -6,10 +6,10 @@
 open! Base
 open Zinc_host
 
-let default_serial =
-  "ssh -p 50022 mtelvers@localhost socat - \
-   /dev/serial/by-id/usb-Digilent_Digilent_USB_Device_210292BD7B95-if01-port0,b2000000,raw,echo=0"
-;;
+(* A board plugged into this machine; tools/zinc-pi.sh runs zinc on the
+   Raspberry Pi the board is on instead, with ZINC_SERIAL set. *)
+let default_serial = "socat - /dev/ttyUSB1,b2000000,raw,echo=0"
+
 
 (* A [Protocol.link] over a child process's stdin and stdout, with a timeout
    on every read so a silent board is an error rather than a hang. *)

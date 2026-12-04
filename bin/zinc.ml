@@ -4,9 +4,13 @@
      zinc ping
 
    The board's UART is reached by running a command that copies stdin to the
-   serial port and the serial port to stdout. By default that is socat on the
-   Raspberry Pi the board is plugged into; set ZINC_SERIAL to override it, e.g.
-   ZINC_SERIAL='socat - /dev/ttyUSB1,b2000000,raw,echo=0' for a local board. *)
+   serial port and the serial port to stdout: by default
+   'socat - /dev/ttyUSB1,b2000000,raw,echo=0' for a board plugged into this
+   machine; set ZINC_SERIAL to override it (tools/zinc-pi.sh does, running
+   zinc on the Raspberry Pi the board is plugged into).
+
+   ZINC_DEBUG=1 logs every host call; ZINC_PROFILE=1 reports where the time
+   went. *)
 
 open! Base
 open Zinc_isa

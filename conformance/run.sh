@@ -20,7 +20,9 @@ suite=${SUITE:-$HOME/opt/src/ocaml-5.5.2-i686/testsuite/tests}
 work=$here/work
 pi="ssh -p 50022 mtelvers@localhost"
 pattern=${1:-'*/*'}
-serial=/dev/serial/by-id/usb-Digilent_Digilent_USB_Device_210292BD7B95-if01-port0
+# The board's UART: the Digilent USB device's second interface (override
+# with ZINC_SERIAL_DEVICE).
+serial=${ZINC_SERIAL_DEVICE:-$($pi 'ls /dev/serial/by-id/usb-Digilent_Digilent_USB_Device_*-if01-port0 | head -1' < /dev/null)}
 time_limit=${TIME_LIMIT:-600}
 
 skip='^(typing-.*|tool-.*|lib-unix|lib-str|lib-threads|lib-systhreads|lib-dynlink.*|c-api|cxx-api|ephe-c-api|lib-bigarray.*|prim-bigstring|native-debugger|parallel|lib-domain|memory-model|statmemprof|lib-runtime-events|tsan|afl-.*|asmcomp|asmgen|arch-power|frame-pointers|flambda|compiler-libs|ast-invariants|parsetree|parsing|parse-errors|generated-parse-errors|printing-types|reproducibility|self-contained-toplevel|shapes|shape-index|typedtree|output-complete-obj|embedded|manual-intf-c|callback|gc-roots|runtime-C-exceptions|compaction|link-test|load_path|messages|lib-sync|atomic-locs|lf_skiplist|locale|fma)$'
