@@ -197,6 +197,12 @@ module State = struct
     | Blit_dst_offset
     | Blit_len
     | Blit_loop
+    | Weak_read
+    | Weak_got
+    | Weak_store
+    | Weak_store_none
+    | Weak_fill
+    | Wblit_word
     | Box_a1
     | Box_a2
     | Box_b1
@@ -462,6 +468,11 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   let bl_dst = reg () in
   let bl_len = reg () in
   let bl_down = flag () in
+  let bl_words = flag () in
+  (* Weak arrays and ephemerons: whether a read is a check (bool) rather
+     than a get (option), and how many stack words the call pops. *)
+  let weak_check = flag () in
+  let weak_pop = vreg ~width:2 in
   (* Boxed integers (Primitive.Boxed): kind and operation, the second
      operand's value, both operands as 64 bits (32-bit kinds sign-extended),
      partial products, a 64-bit divider and the result. *)
@@ -764,6 +775,18 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
         [ sm.set_next Box_compute ]
     ]
   in
+  (* Weak arrays and ephemerons (held strongly): [link; data; key 0; ...];
+     an empty slot holds Atom(251). Key [i] is word 2 + i; data is word 1.
+     The slot's address goes through [mem_addr] when it comes from the stack
+     (as for GETFIELD), keeping the RAM's output off the address path. *)
+  let ephe_none = of_int ~width:w (Layout.atom 251) in
+  let weak_read ~addr ~check ~pop =
+    [ mem_addr <-- addr
+    ; weak_check <-- check
+    ; weak_pop <--. pop
+    ; sm.set_next Weak_read
+    ]
+  in
   (* Hand a C call with [nargs] arguments (accu and the stack) to the host. *)
   let host_call ~nargs ~length =
     allocate
@@ -1028,6 +1051,32 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
         ( op C_CALL1
         , [ if_ (is_boxed arg) (boxed_start arg)
             @@ elif
+                 (is_primitive arg Primitive.[ Ephe_get_data; Ephe_get_data_copy; Ephe_check_data ])
+                 (weak_read
+                    ~addr:(word_of accu.value +:. 1)
+                    ~check:(arg ==:. Primitive.id Ephe_check_data)
+                    ~pop:0)
+            @@ elif
+                 (arg ==:. Primitive.id Ephe_unset_data)
+                 (write (word_of accu.value +:. 1) ephe_none @ [ accu <-- val_unit ] @ next 2)
+            @@ elif
+                 (is_primitive arg Primitive.[ Weak_create; Ephe_create ])
+                 (* n keys: [(); none; none x n]. *)
+                 (let n = long_val accu.value in
+                  let block = heap.value in
+                  [ if_
+                      (msb n |: (n >:. 0x3F_FFFF))
+                      (host_call ~nargs:(of_int ~width:w 1) ~length:2)
+                      (allocate
+                         ~words:(n +:. 3)
+                         (write block (header ~size:(n +:. 2) ~tag:(zero w))
+                          @ [ bl_dst <-- block
+                            ; bl_src <--. 1
+                            ; bl_len <-- n +:. 3
+                            ; sm.set_next Weak_fill
+                            ]))
+                  ])
+            @@ elif
               (arg ==:. Primitive.id Ensure_stack_capacity)
               ([ accu <-- val_unit ] @ next 2)
             @@ elif
@@ -1072,6 +1121,34 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
       ; ( op C_CALL2
         , [ if_ (is_boxed arg) (boxed_start arg)
             @@ elif
+                 (is_primitive
+                    arg
+                    Primitive.
+                      [ Weak_get; Weak_get_copy; Ephe_get_key; Ephe_get_key_copy; Weak_check
+                      ; Ephe_check_key ])
+                 (weak_read
+                    ~addr:(word_of accu.value +:. 2 +: long_val stk)
+                    ~check:(is_primitive arg Primitive.[ Weak_check; Ephe_check_key ])
+                    ~pop:1)
+            @@ elif
+                 (arg ==:. Primitive.id Ephe_unset_key)
+                 [ mem_addr <-- word_of accu.value +:. 2 +: long_val stk
+                 ; sm.set_next Weak_store_none
+                 ]
+            @@ elif
+                 (arg ==:. Primitive.id Ephe_set_data)
+                 (write (word_of accu.value +:. 1) stk
+                  @ [ accu <-- val_unit; sp <-- sp.value +:. 1 ]
+                  @ next 2)
+            @@ elif
+                 (arg ==:. Primitive.id Ephe_blit_data)
+                 (* (from, to): copy the data word. *)
+                 [ data_raddr <-- word_of accu.value +:. 1
+                 ; mem_addr <-- word_of stk +:. 1
+                 ; weak_pop <--. 1
+                 ; sm.set_next Weak_store
+                 ]
+            @@ elif
               (is_primitive arg Primitive.[ Array_get; Array_unsafe_get; Array_get_addr ])
               [ prim_index <-- long_val stk
               ; data_raddr <-- word_of accu.value -:. 1
@@ -1114,6 +1191,14 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
               ; sm.set_next Prim_array_set
               ]
             @@ elif
+                 (arg ==:. Primitive.id Ephe_set_key)
+                 (* (e, i, v): v is sp[1]. *)
+                 [ mem_addr <-- word_of accu.value +:. 2 +: long_val stk
+                 ; data_raddr <-- sp.value +:. 1
+                 ; weak_pop <--. 2
+                 ; sm.set_next Weak_store
+                 ]
+            @@ elif
                  (arg ==:. Primitive.id Bytes_set)
                  [ prim_index <-- long_val stk
                  ; prim_store <--. 1
@@ -1146,9 +1231,18 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
               (is_primitive arg Primitive.[ Blit_string; Blit_bytes ])
               (* (src, srcoff, dst, dstoff, len): accu and sp[0..3]. *)
               [ bl_src <-- accu.value +: long_val stk
+              ; bl_words <--. 0
               ; data_raddr <-- sp.value +:. 1
               ; sm.set_next Blit_dst
               ]
+            @@ elif
+                 (is_primitive arg Primitive.[ Weak_blit; Ephe_blit_key ])
+                 (* The same arguments, in keys: a word copy. *)
+                 [ bl_src <-- word_of accu.value +:. 2 +: long_val stk
+                 ; bl_words <--. 1
+                 ; data_raddr <-- sp.value +:. 1
+                 ; sm.set_next Blit_dst
+                 ]
               (host_call ~nargs:(of_int ~width:w 5) ~length:2)
           ] )
       ]
@@ -2322,7 +2416,11 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
         ; (* caml_blit_string/bytes: the rest of the arguments, then a byte
              at a time: read the source word, then the destination word,
              and write it back with the byte replaced. *)
-          Blit_dst, [ data_raddr <-- sp.value +:. 2; bl_dst <-- data_q; sm.set_next Blit_dst_offset ]
+          ( Blit_dst
+          , [ data_raddr <-- sp.value +:. 2
+            ; bl_dst <-- mux2 bl_words.value (word_of data_q +:. 2) data_q
+            ; sm.set_next Blit_dst_offset
+            ] )
         ; ( Blit_dst_offset
           , [ data_raddr <-- sp.value +:. 3
             ; bl_dst <-- bl_dst.value +: long_val data_q
@@ -2344,8 +2442,63 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
           , [ if_
                 (bl_len.value ==:. 0 |: msb bl_len.value)
                 ([ accu <-- val_unit; sp <-- sp.value +:. 4 ] @ next 2)
-                [ data_raddr <-- word_of bl_src.value; sm.set_next Blit_src_word ]
+                [ if_
+                    bl_words.value
+                    [ data_raddr <-- bl_src.value; sm.set_next Wblit_word ]
+                    [ data_raddr <-- word_of bl_src.value; sm.set_next Blit_src_word ]
+                ]
             ] )
+        ; ( Wblit_word
+          , let step r = mux2 bl_down.value (r -:. 1) (r +:. 1) in
+            write bl_dst.value data_q
+            @ [ bl_src <-- step bl_src.value
+              ; bl_dst <-- step bl_dst.value
+              ; bl_len <-- bl_len.value -:. 1
+              ; sm.set_next Blit_loop
+              ] )
+        ; (* Weak arrays and ephemerons: read a slot, then answer an option
+             (allocating Some v) or a bool; write a slot. *)
+          Weak_read, [ data_raddr <-- mem_addr.value; sm.set_next Weak_got ]
+        ; ( Weak_got
+          , let empty = data_q ==: ephe_none in
+            let finish = [ sp <-- sp.value +: uresize weak_pop.value w; pc <-- pc.value +:. 2 ] in
+            [ if_
+                weak_check.value
+                ([ accu <-- val_bool ~:empty; sm.set_next Fetch ] @ finish)
+                [ if_
+                    empty
+                    ([ accu <-- val_int 0; sm.set_next Fetch ] @ finish)
+                    (allocate
+                       ~words:(of_int ~width:w 2)
+                       (sequence
+                          ~writes:
+                            [ heap.value, header ~size:(one w) ~tag:(zero w)
+                            ; heap.value +:. 1, data_q
+                            ]
+                          After.fetch
+                        @ [ accu <-- pointer (heap.value +:. 1); heap <-- heap.value +:. 2 ]
+                        @ finish))
+                ]
+            ] )
+        ; ( Weak_store
+          , write mem_addr.value data_q
+            @ [ accu <-- val_unit; sp <-- sp.value +: uresize weak_pop.value w ]
+            @ next 2 )
+        ; ( Weak_store_none
+          , write mem_addr.value ephe_none
+            @ [ accu <-- val_unit; sp <-- sp.value +:. 1 ]
+            @ next 2 )
+        ; ( Weak_fill
+          , (* Field 0 (the link) is (), the rest empty. *)
+            write (bl_dst.value +: bl_src.value) (mux2 (bl_src.value ==:. 1) val_unit ephe_none)
+            @ [ bl_src <-- bl_src.value +:. 1
+              ; when_
+                  (bl_src.value ==: bl_len.value -:. 1)
+                  ([ accu <-- pointer (bl_dst.value +:. 1)
+                   ; heap <-- bl_dst.value +: bl_len.value
+                   ]
+                   @ next 2)
+              ] )
         ; ( Blit_src_word
           , [ byte_value <-- mux (sel_bottom bl_src.value 2) (split_lsb ~part_width:8 data_q)
             ; data_raddr <-- word_of bl_dst.value

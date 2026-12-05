@@ -43,6 +43,26 @@ type t =
   | Create_bytes (* uninitialised; a negative length goes to the host *)
   | Blit_string (* byte by byte, backwards if the copy overlaps upwards *)
   | Blit_bytes
+  (* Weak arrays and ephemerons, held strongly: [link; data; key 0; ...],
+     an empty slot holding Atom(251). *)
+  | Weak_create
+  | Ephe_create
+  | Weak_get
+  | Weak_get_copy
+  | Ephe_get_key
+  | Ephe_get_key_copy
+  | Weak_check
+  | Ephe_check_key
+  | Ephe_set_key
+  | Ephe_unset_key
+  | Weak_blit
+  | Ephe_blit_key
+  | Ephe_get_data
+  | Ephe_get_data_copy
+  | Ephe_check_data
+  | Ephe_set_data
+  | Ephe_unset_data
+  | Ephe_blit_data
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
@@ -81,6 +101,24 @@ let name = function
   | Create_bytes -> "caml_create_bytes"
   | Blit_string -> "caml_blit_string"
   | Blit_bytes -> "caml_blit_bytes"
+  | Weak_create -> "caml_weak_create"
+  | Ephe_create -> "caml_ephe_create"
+  | Weak_get -> "caml_weak_get"
+  | Weak_get_copy -> "caml_weak_get_copy"
+  | Ephe_get_key -> "caml_ephe_get_key"
+  | Ephe_get_key_copy -> "caml_ephe_get_key_copy"
+  | Weak_check -> "caml_weak_check"
+  | Ephe_check_key -> "caml_ephe_check_key"
+  | Ephe_set_key -> "caml_ephe_set_key"
+  | Ephe_unset_key -> "caml_ephe_unset_key"
+  | Weak_blit -> "caml_weak_blit"
+  | Ephe_blit_key -> "caml_ephe_blit_key"
+  | Ephe_get_data -> "caml_ephe_get_data"
+  | Ephe_get_data_copy -> "caml_ephe_get_data_copy"
+  | Ephe_check_data -> "caml_ephe_check_data"
+  | Ephe_set_data -> "caml_ephe_set_data"
+  | Ephe_unset_data -> "caml_ephe_unset_data"
+  | Ephe_blit_data -> "caml_ephe_blit_data"
 ;;
 
 let id t = Option.value_exn (List.findi all ~f:(fun _ p -> equal p t)) |> fst

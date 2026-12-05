@@ -311,6 +311,15 @@ let run
     | Long _ -> true
     | _ -> false
   in
+  (* Weak arrays and ephemerons are abstract blocks (tag 251) in the runtime;
+     here they are ordinary blocks (tag 0) of the same size, holding their
+     contents strongly, so that the collector follows them. *)
+  let weak_block_matches (expected : Trace.Value.t) (got : Trace.Value.t) =
+    match expected, got with
+    | Other s, Block { tag = 0; size } ->
+      String.is_prefix s ~prefix:(Printf.sprintf "abstract[s%d]" size)
+    | _ -> false
+  in
   let check step (r : Trace.step) =
     let instruction = r.instruction in
     let mismatch what expected got =
@@ -318,7 +327,9 @@ let run
     in
     let value what (expected : Trace.Value.t) v =
       let got = describe v in
-      if Trace.Value.equal expected got || stack_handle_matches expected v
+      if Trace.Value.equal expected got
+         || stack_handle_matches expected v
+         || weak_block_matches expected got
       then None
       else mismatch what (Trace.Value.sexp_of_t expected) (Trace.Value.sexp_of_t got)
     in

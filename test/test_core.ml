@@ -12,9 +12,10 @@ let environment name =
   }
 ;;
 
-let run ?layout ?memory name =
+let run ?max_cycles ?layout ?memory name =
   let t =
     Lockstep.run
+      ?max_cycles
       ?layout
       ?memory
       ~environment:(environment name)
@@ -333,5 +334,33 @@ let%expect_test "boxed_test: Int32, Int64 and Nativeint arithmetic in hardware" 
   [%expect {|
     ((Matched (steps 79700)) (t.cycles 541637))
     host calls: 6806, output: 231 lines
+    |}]
+;;
+
+let%expect_test "weak_test: weak arrays and ephemerons in hardware" =
+  let t =
+    run
+      ~max_cycles:3_000_000
+      ~layout:Zinc_isa.Layout.ddr
+      ~memory:(Cached { code_index_bits = 10; data_index_bits = 10; latency = 4 })
+      "weak_test"
+  in
+  Stdio.printf "%s\nhost calls: %d\n" t.output t.host_calls;
+  [%expect {|
+    ((Matched (steps 216733)) (t.cycles 1124956))
+    -.-.-.-.-.-.-.-.-.-.
+    -.v1+v2+-.v4+v5+-.v7+v8+-.
+    -.v1+v2+-.-.v5+-.v7+v8+-.
+    copy v5
+    -.v1+v2+-.v1+v2+-.-.v5+-.
+    -.v1+v2+-.-.v5+-.-.v5+-.
+    -.-.v5+-.
+    v99+v99+v99+-.-.v5+-.-.v5+-.
+    0
+    120 v42 no
+    49 49 no
+    49
+
+    host calls: 749
     |}]
 ;;
