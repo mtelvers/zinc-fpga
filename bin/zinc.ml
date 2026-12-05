@@ -215,6 +215,7 @@ let run byte globals =
             ~memory
             ~output
             ~globals:s.globals
+            ~collections:s.collections
             ~pc:s.pc
             ~accu:s.accu
             ~sp:s.sp

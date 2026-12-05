@@ -224,6 +224,7 @@ let run
         ~memory
         ~output:host_output
         ~globals:(get o.globals)
+        ~collections:(get o.collections)
         ~pc:(get o.pc)
         ~accu:(get o.accu)
         ~sp:(get o.sp)

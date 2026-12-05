@@ -61,6 +61,7 @@ type call =
   ; limit : int
   ; globals : int
   ; layout : Layout.t
+  ; collections : int (* garbage collections so far *)
   }
 
 let alloc c ~tag fields =
@@ -1253,8 +1254,16 @@ let run_more ~(output : output) ~environment ~system ~(image : Image.t) c name a
     return (alloc c ~tag:0 (List.init 11 ~f:(fun _ -> val_int 0)))
   | "caml_gc_set" | "caml_gc_tweak_set" | "caml_ml_gc_ramp_up" | "caml_ml_gc_ramp_down" -> return unit
   | "caml_gc_stat" | "caml_gc_quick_stat" ->
+    (* Gc.stat: minor, promoted and major words (floats), then minor and
+       major collections and 12 more ints. Every collection here is both. *)
+    let floats = List.init 3 ~f:(fun _ -> float c 0.) in
     return
-      (alloc c ~tag:0 (List.init 4 ~f:(fun _ -> float c 0.) @ List.init 13 ~f:(fun _ -> val_int 0)))
+      (alloc
+         c
+         ~tag:0
+         (floats
+          @ [ val_int c.collections; val_int c.collections ]
+          @ List.init 12 ~f:(fun _ -> val_int 0)))
   | "caml_gc_tweak_list_active" -> return (val_int 0)
   | "caml_get_minor_free" -> return (val_int 0)
   | "caml_memprof_start" | "caml_memprof_stop" | "caml_memprof_discard" -> return unit
@@ -1898,6 +1907,7 @@ let arguments ~(image : Image.t) ~memory ~pc ~accu ~sp =
 let handle
   ?(environment = board_environment)
   ?system
+  ?(collections = 0)
   ~image
   ~memory
   ~output
@@ -1915,7 +1925,16 @@ let handle
     | None when Hashtbl.mem State.primitives_at pc -> Hashtbl.find_exn State.primitives_at pc
     | None -> failwith (Printf.sprintf "host call at pc %d: no primitive recorded" pc)
   in
-  let c = { memory; start = heap; heap; limit = heap + reserved; globals; layout = image.Image.layout } in
+  let c =
+    { memory
+    ; start = heap
+    ; heap
+    ; limit = heap + reserved
+    ; globals
+    ; layout = image.Image.layout
+    ; collections
+    }
+  in
   let effect_call () =
     match Opcode.of_int (code_at image pc) with
     | Some PERFORM -> Some (fun () -> Raise (unhandled_effect c accu))
@@ -1954,7 +1973,9 @@ let handle
    arguments ("_" for anything else). Match_failure, Assert_failure and
    Undefined_recursive_module (global slots 7, 10, 11) show their tuple. *)
 let format_exception ~(memory : memory) ~globals exn =
-  let c = { memory; start = 0; heap = 0; limit = 0; globals; layout = Layout.bram } in
+  let c =
+    { memory; start = 0; heap = 0; limit = 0; globals; layout = Layout.bram; collections = 0 }
+  in
   let name constructor = string_value c (field c constructor 0) in
   if tag c exn <> 0
   then name exn
