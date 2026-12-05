@@ -1,13 +1,13 @@
 # Conformance results
 
-**161 of 215** runnable tests pass (215 selected from OCaml 5.5.2's test suite).
+**163 of 215** runnable tests pass (215 selected from OCaml 5.5.2's test suite).
 
 | Outcome | Tests |
 |---|---|
-| pass | 161 |
+| pass | 163 |
 | missing primitive | 20 |
-| time limit | 17 |
 | wrong result | 16 |
+| time limit | 15 |
 | out of memory | 1 |
 
 ## Missing primitives
@@ -236,12 +236,12 @@
 | `weak-ephe-final/ephe_infix` | pass |  |
 | `weak-ephe-final/ephetest` | wrong result | stdout differs |
 | `weak-ephe-final/ephetest2` | time limit |  |
-| `weak-ephe-final/ephetest3` | time limit |  |
+| `weak-ephe-final/ephetest3` | pass |  |
 | `weak-ephe-final/ephetest_par` | pass |  |
 | `weak-ephe-final/finaliser` | pass |  |
 | `weak-ephe-final/finaliser2` | wrong result | status 2, expected 0; stdout differs; Fatal error: exception Assert_failure("weak-ephe-final__finaliser2.ml", 15, 2) |
 | `weak-ephe-final/finaliser_handover` | missing primitive | caml_domain_spawn |
 | `weak-ephe-final/pr12001` | wrong result | stdout differs |
 | `weak-ephe-final/weaklifetime` | time limit |  |
-| `weak-ephe-final/weaklifetime2` | time limit |  |
+| `weak-ephe-final/weaklifetime2` | pass |  |
 | `weak-ephe-final/weaktest` | time limit |  |
