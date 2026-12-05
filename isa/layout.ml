@@ -103,6 +103,11 @@ let semispace_words t = (fiber_base t - heap_start) / 2
 (* Colour bits 3 in a header mark a block the collector has already moved;
    field 0 then holds its new address. Our headers otherwise have colour 0. *)
 let forwarded_colour = 3
+
+(* Colour 1 marks a weak array or ephemeron ([link; data; key 0; ...],
+   tag 0): the collector doesn't follow its keys, and afterwards clears the
+   keys it didn't copy (and the ephemeron's data with them). *)
+let weak_colour = 1
 let mask32 = 0xFFFF_FFFF
 let header ~size ~tag = ((size lsl 10) lor tag) land mask32
 let header_size h = (h land mask32) lsr 10

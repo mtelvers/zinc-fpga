@@ -244,6 +244,7 @@ let run byte globals =
           resume
             (Protocol.set_globals globals
              ^ Protocol.host_continue ~result:Zinc_isa.Layout.val_unit ~heap)
+        | Collect -> resume Protocol.host_collect
         | Exit code -> s, Some code)
       else if s.running
       then resume ""

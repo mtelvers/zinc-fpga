@@ -235,7 +235,7 @@ let%expect_test "hash_test: caml_hash in hardware" =
   let t = run "hash_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 19143)) (t.cycles 327747))
+    ((Matched (steps 19143)) (t.cycles 327759))
     output: "129913994 883721435 911466517 600019664 208076259 0 721651713 856662637 767105082 65890154 335633756 640011927 723237272 256347020 256347020 819188451 841516429 841516429 602560251 94337138 1014741498 282433907 468619635 129913994 771557183 54494416 678737325 742229647 719568011 1043574520 1058613066 181395 1043574520 77309637 1176184 828515708 77309637 182325193 \n958285513 958285513 332890686 \n126479342 1014741498\n", host calls: 175
     |}]
 ;;
@@ -257,7 +257,7 @@ let%expect_test "effects_test: OCaml 5 effect handlers on fibers" =
     t.host_calls
     t.collections;
   [%expect {|
-    ((Matched (steps 47091)) (t.cycles 521409))
+    ((Matched (steps 47091)) (t.cycles 521433))
     output: "counter: 15\nreturned 9\nraised Effects_test.Boom(7)\nreturned 99\nnested: 12\ndiscontinue: 42\nunhandled Get\nreturned 5\nalready resumed\nshallow: 16\ngenerated: 51200\nfibers: 1275\n", host calls: 353, collections: 8
     |}]
 ;;
@@ -362,5 +362,29 @@ let%expect_test "weak_test: weak arrays and ephemerons in hardware" =
     49
 
     host calls: 749
+    |}]
+;;
+
+let%expect_test "weakgc_test: the collector clears dead weak keys and ephemeron data" =
+  (* With the DDR2 layout nothing collects but Gc.full_major, so what gets
+     cleared, and when, matches the reference runtime. *)
+  let t =
+    run
+      ~max_cycles:3_000_000
+      ~layout:Zinc_isa.Layout.ddr
+      ~memory:(Cached { code_index_bits = 10; data_index_bits = 10; latency = 4 })
+      "weakgc_test"
+  in
+  Stdio.printf "%s\ncollections: %d\n" t.output t.collections;
+  [%expect {|
+    ((Matched (steps 88771)) (t.cycles 1565627))
+    AAA BBB CCC DDD EEE FFF GGG HHH
+    AAA --- CCC --- EEE --- GGG ---
+    4
+    110 10 3
+    dd gone
+    zz
+
+    collections: 5
     |}]
 ;;

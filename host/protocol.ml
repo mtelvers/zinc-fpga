@@ -86,6 +86,9 @@ let host_retry ~words = packet 'K' ~address:2 ~data:words
 (* During a host call: point the core at a new global data block. *)
 let set_globals v = packet 'K' ~address:3 ~data:v
 
+(* During a host call: collect, then run the call again. *)
+let host_collect = packet 'K' ~address:4 ~data:0
+
 let ping link = String.equal (query link (packet 'P' ~address:0 ~data:0) ~bytes:4) "ZINC"
 let peek link address = get_be32 (query link (packet 'M' ~address ~data:0) ~bytes:4) 0
 

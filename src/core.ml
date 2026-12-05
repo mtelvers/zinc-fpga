@@ -66,6 +66,7 @@ module I = struct
     ; host_raise : 'a (* or raise the exception in [host_result] *)
     ; host_retry : 'a (* or run it again with [host_result] words reserved *)
     ; host_set_globals : 'a (* during a host call: globals <- [host_result] *)
+    ; host_collect : 'a (* or collect now, then run the call again (Gc.full_major) *)
     }
   [@@deriving hardcaml]
 end
@@ -198,6 +199,27 @@ module State = struct
     | Blit_len
     | Blit_loop
     | Weak_read
+    | Ep_start
+    | Ep_block
+    | Ep_header
+    | Ep_data
+    | Ep_data_hdr
+    | Ep_key
+    | Ep_key_val
+    | Ep_key_hdr
+    | Ep_next
+    | Ep_link
+    | Wk_block
+    | Wk_header
+    | Wk_link
+    | Wk_key
+    | Wk_key_val
+    | Wk_key_hdr
+    | Wk_key_new
+    | Wk_finish
+    | Wk_finish2
+    | Wk_data_hdr
+    | Wk_data_new
     | Weak_got
     | Weak_store
     | Weak_store_none
@@ -316,6 +338,7 @@ module Gc_return = struct
   let globals = 2
   let stack = 3
   let field = 4
+  let ephemeron = 5 (* an ephemeron's data, now that its keys are live *)
 end
 
 module After = struct
@@ -515,6 +538,26 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   let scan = reg () in
   let scan_field = reg () in
   let scan_end = reg () in
+  let scan_next = reg () in
+  (* Weak blocks met by the scan: a list through their link fields (as
+     ints), then the pass that clears their dead keys: the block, its size,
+     the key, the next block, whether a key was cleared, the key's value and
+     an infix offset. *)
+  let weak_head = reg () in
+  let wk_b = reg () in
+  let wk_size = reg () in
+  let wk_k = reg () in
+  let wk_cleared = flag () in
+  let wk_v = reg () in
+  let wk_off = reg () in
+  (* The ephemeron pass: the block, its size and data, the key, and whether
+     the pass made anything live. *)
+  let ep_cur = reg () in
+  let ep_size = reg () in
+  let ep_data = reg () in
+  let ep_k = reg () in
+  let ep_v = reg () in
+  let ep_progress = flag () in
   let gc_rd = reg () in
   let gc_wr = reg () in
   let gc_left = reg () in
@@ -775,8 +818,16 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
         [ sm.set_next Box_compute ]
     ]
   in
-  (* Weak arrays and ephemerons (held strongly): [link; data; key 0; ...];
-     an empty slot holds Atom(251). Key [i] is word 2 + i; data is word 1.
+  (* A pointer into the semispace being collected. *)
+  let is_from_pointer v =
+    (sel_bottom v 2 ==:. 0)
+    &: ~:(msb v)
+    &: (word_of v >=: from_lo.value)
+    &: (word_of v <: from_hi.value)
+  in
+  (* Weak arrays and ephemerons: [link; data; key 0; ...], header colour
+     Layout.weak_colour (see the collector's weak pass); an empty slot holds
+     Atom(251). Key [i] is word 2 + i; data is word 1.
      The slot's address goes through [mem_addr] when it comes from the stack
      (as for GETFIELD), keeping the RAM's output off the address path. *)
   let ephe_none = of_int ~width:w (Layout.atom 251) in
@@ -1069,7 +1120,10 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                       (host_call ~nargs:(of_int ~width:w 1) ~length:2)
                       (allocate
                          ~words:(n +:. 3)
-                         (write block (header ~size:(n +:. 2) ~tag:(zero w))
+                         (write
+                            block
+                            (header ~size:(n +:. 2) ~tag:(zero w)
+                             |: of_int ~width:w (Layout.weak_colour lsl 8))
                           @ [ bl_dst <-- block
                             ; bl_src <--. 1
                             ; bl_len <-- n +:. 3
@@ -1998,6 +2052,7 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
               ] )
         ; ( Gc_start
           , [ to_free <-- to_lo.value
+            ; weak_head <--. 0
             ; fwd_offset <--. 0
             ; fv <-- accu.value
             ; gc_ret <--. Gc_return.accu
@@ -2006,14 +2061,8 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
         ; (* Forward [fv]: if it points into from-space, make sure its block
              has been copied to to-space, and replace [fv] by the new address. *)
           ( Fwd_check
-          , let is_from_pointer =
-              (sel_bottom fv.value 2 ==:. 0)
-              &: ~:(msb fv.value)
-              &: (word_of fv.value >=: from_lo.value)
-              &: (word_of fv.value <: from_hi.value)
-            in
-            [ if_
-                is_from_pointer
+          , [ if_
+                (is_from_pointer fv.value)
                 [ data_raddr <-- word_of fv.value -:. 1; sm.set_next Fwd_header ]
                 [ sm.set_next Fwd_return ]
             ] )
@@ -2100,6 +2149,9 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                     @ [ gc_index <-- gc_index.value +:. 1; sm.set_next Gc_stack_read ] )
                 ; ( of_int ~width:3 Gc_return.field
                   , write scan_field.value fv.value @ [ sm.set_next Scan_next_field ] )
+                ; ( of_int ~width:3 Gc_return.ephemeron
+                  , write scan_field.value fv.value
+                    @ [ ep_progress <--. 1; sm.set_next Ep_next ] )
                 ]
             ] )
         ; (* Roots: every live stack, from its sp to its record's three
@@ -2146,19 +2198,32 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
           ( Scan_header
           , [ if_
                 (scan.value ==: to_free.value)
-                [ sm.set_next Gc_done ]
+                [ sm.set_next Ep_start ]
                 [ data_raddr <-- scan.value; sm.set_next Scan_block ]
             ] )
         ; ( Scan_block
           , let size = uresize (srl data_q 10) w in
             let tag = sel_bottom data_q 8 in
-            [ if_
+            let weak =
+              (data_q.:[9, 8] ==:. Layout.weak_colour) &: (tag ==:. 0) &: (size >=:. 2)
+            in
+            [ scan_next <-- scan.value +: size +:. 1
+            ; if_
                 ((tag >=:. Layout.no_scan_tag) |: (size ==:. 0))
                 [ scan <-- scan.value +: size +:. 1; sm.set_next Scan_header ]
-                [ scan_field <-- scan.value +:. 1
-                ; scan_end <-- scan.value +: size
-                ; sm.set_next Scan_field_read
-                ]
+              @@ elif
+                   weak
+                   (* Neither keys nor data: they wait for the ephemeron and
+                      weak passes. Link the block into their list. *)
+                   (write (scan.value +:. 1) (val_long weak_head.value)
+                    @ [ weak_head <-- scan.value +:. 1
+                      ; scan <-- scan.value +: size +:. 1
+                      ; sm.set_next Scan_header
+                      ])
+                   [ scan_field <-- scan.value +:. 1
+                   ; scan_end <-- scan.value +: size
+                   ; sm.set_next Scan_field_read
+                   ]
             ] )
         ; Scan_field_read, [ data_raddr <-- scan_field.value; sm.set_next Scan_field_value ]
         ; ( Scan_field_value
@@ -2166,9 +2231,150 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
         ; ( Scan_next_field
           , [ if_
                 (scan_field.value ==: scan_end.value)
-                [ scan <-- scan_end.value +:. 1; sm.set_next Scan_header ]
+                [ scan <-- scan_next.value; sm.set_next Scan_header ]
                 [ scan_field <-- scan_field.value +:. 1; sm.set_next Scan_field_read ]
             ] )
+        ; (* The ephemeron pass. An ephemeron's data is live if the
+             ephemeron is and all its keys are: copy the data of any whose
+             keys have all been copied (their old headers say forwarded),
+             then let the scan carry on from there, which may make more keys
+             live; repeat until a pass copies nothing. *)
+          Ep_start, [ ep_cur <-- weak_head.value; ep_progress <--. 0; sm.set_next Ep_block ]
+        ; ( Ep_block
+          , [ if_
+                (ep_cur.value ==:. 0)
+                [ if_ ep_progress.value [ sm.set_next Scan_header ] [ sm.set_next Wk_block ] ]
+                [ data_raddr <-- ep_cur.value -:. 1; sm.set_next Ep_header ]
+            ] )
+        ; ( Ep_header
+          , [ ep_size <-- uresize (srl data_q 10) w
+            ; data_raddr <-- ep_cur.value +:. 1
+            ; sm.set_next Ep_data
+            ] )
+        ; ( Ep_data
+          , [ if_
+                (is_from_pointer data_q)
+                [ ep_data <-- data_q
+                ; data_raddr <-- word_of data_q -:. 1
+                ; sm.set_next Ep_data_hdr
+                ]
+                [ sm.set_next Ep_next ]
+            ] )
+        ; ( Ep_data_hdr
+          , [ if_
+                (data_q.:[9, 8] ==:. Layout.forwarded_colour)
+                (* Live already: the weak pass updates the field. *)
+                [ sm.set_next Ep_next ]
+                [ ep_k <--. 2; sm.set_next Ep_key ]
+            ] )
+        ; ( Ep_key
+          , [ if_
+                (ep_k.value ==: ep_size.value)
+                (* All keys live: the data is too. *)
+                [ fv <-- ep_data.value
+                ; gc_ret <--. Gc_return.ephemeron
+                ; scan_field <-- ep_cur.value +:. 1
+                ; sm.set_next Fwd_check
+                ]
+                [ data_raddr <-- ep_cur.value +: ep_k.value; sm.set_next Ep_key_val ]
+            ] )
+        ; ( Ep_key_val
+          , [ if_
+                (is_from_pointer data_q)
+                [ ep_v <-- data_q; data_raddr <-- word_of data_q -:. 1; sm.set_next Ep_key_hdr ]
+                [ ep_k <-- ep_k.value +:. 1; sm.set_next Ep_key ]
+            ] )
+        ; ( Ep_key_hdr
+          , let size = uresize (srl data_q 10) w in
+            [ if_
+                (sel_bottom data_q 8 ==:. Layout.infix_tag)
+                [ ep_v <-- ep_v.value -: sll size 2
+                ; data_raddr <-- word_of (ep_v.value -: sll size 2) -:. 1
+                ]
+              @@ elif
+                   (data_q.:[9, 8] ==:. Layout.forwarded_colour)
+                   [ ep_k <-- ep_k.value +:. 1; sm.set_next Ep_key ]
+                   (* A dead key (so far). *)
+                   [ sm.set_next Ep_next ]
+            ] )
+        ; Ep_next, [ data_raddr <-- ep_cur.value; sm.set_next Ep_link ]
+        ; Ep_link, [ ep_cur <-- long_val data_q; sm.set_next Ep_block ]
+        ; (* Everything live is copied: now each weak block's keys. One
+             that was copied (its old header says forwarded) gets its new
+             address; one that wasn't is dead: cleared, with the data. *)
+          ( Wk_block
+          , [ if_
+                (weak_head.value ==:. 0)
+                [ sm.set_next Gc_done ]
+                [ wk_b <-- weak_head.value
+                ; data_raddr <-- weak_head.value -:. 1
+                ; sm.set_next Wk_header
+                ]
+            ] )
+        ; ( Wk_header
+          , [ wk_size <-- uresize (srl data_q 10) w
+            ; wk_k <--. 2
+            ; wk_cleared <--. 0
+            ; data_raddr <-- wk_b.value
+            ; sm.set_next Wk_link
+            ] )
+        ; Wk_link, [ weak_head <-- long_val data_q; sm.set_next Wk_key ]
+        ; ( Wk_key
+          , [ if_
+                (wk_k.value ==: wk_size.value)
+                [ sm.set_next Wk_finish ]
+                [ data_raddr <-- wk_b.value +: wk_k.value; sm.set_next Wk_key_val ]
+            ] )
+        ; ( Wk_key_val
+          , [ if_
+                (is_from_pointer data_q)
+                [ wk_v <-- data_q
+                ; wk_off <--. 0
+                ; data_raddr <-- word_of data_q -:. 1
+                ; sm.set_next Wk_key_hdr
+                ]
+                [ wk_k <-- wk_k.value +:. 1; sm.set_next Wk_key ]
+            ] )
+        ; ( Wk_key_hdr
+          , let size = uresize (srl data_q 10) w in
+            [ if_
+                (sel_bottom data_q 8 ==:. Layout.infix_tag)
+                (* Inside a closure: it lives if the closure does. *)
+                [ wk_off <-- wk_off.value +: sll size 2
+                ; wk_v <-- wk_v.value -: sll size 2
+                ; data_raddr <-- word_of (wk_v.value -: sll size 2) -:. 1
+                ]
+              @@ elif
+                   (data_q.:[9, 8] ==:. Layout.forwarded_colour)
+                   [ data_raddr <-- word_of wk_v.value; sm.set_next Wk_key_new ]
+                   (write (wk_b.value +: wk_k.value) ephe_none
+                    @ [ wk_cleared <--. 1; wk_k <-- wk_k.value +:. 1; sm.set_next Wk_key ])
+            ] )
+        ; ( Wk_key_new
+          , write (wk_b.value +: wk_k.value) (data_q +: wk_off.value)
+            @ [ wk_k <-- wk_k.value +:. 1; sm.set_next Wk_key ] )
+        ; (* The link back to (); the data cleared with any key, or else
+             moved to its copy (or cleared if it was never copied). *)
+          ( Wk_finish
+          , write wk_b.value val_unit
+            @ [ data_raddr <-- wk_b.value +:. 1; sm.set_next Wk_finish2 ] )
+        ; ( Wk_finish2
+          , [ if_
+                wk_cleared.value
+                (write (wk_b.value +:. 1) ephe_none @ [ sm.set_next Wk_block ])
+                [ if_
+                    (is_from_pointer data_q)
+                    [ wk_v <-- data_q; data_raddr <-- word_of data_q -:. 1; sm.set_next Wk_data_hdr ]
+                    [ sm.set_next Wk_block ]
+                ]
+            ] )
+        ; ( Wk_data_hdr
+          , [ if_
+                (data_q.:[9, 8] ==:. Layout.forwarded_colour)
+                [ data_raddr <-- word_of wk_v.value; sm.set_next Wk_data_new ]
+                (write (wk_b.value +:. 1) ephe_none @ [ sm.set_next Wk_block ])
+            ] )
+        ; Wk_data_new, write (wk_b.value +:. 1) data_q @ [ sm.set_next Wk_block ]
         ; ( Gc_done
           , [ heap <-- to_free.value
             ; from_lo <-- to_lo.value
@@ -2207,6 +2413,9 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                    ; fx_unhandled <--. 0
                    ; sm.set_next Raise
                    ]
+              @@ elif
+                   i.host_collect
+                   [ host_need <--. host_reserve; sm.set_next Gc_start ]
               @@ elif
                    i.host_set_globals
                    (* caml_realloc_global: the host copied the global data

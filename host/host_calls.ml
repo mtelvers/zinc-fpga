@@ -51,6 +51,7 @@ type result =
   | Set_globals of int
     (* caml_realloc_global: point the core at this global data block, then
        return () *)
+  | Collect (* collect, then run the call again (Gc.full_major) *)
 
 exception Need of int
 
@@ -851,13 +852,15 @@ module State = struct
   let primitives_at : (int, string) Hashtbl.t = Hashtbl.create (module Int)
   let code : (int, int) Hashtbl.t = Hashtbl.create (module Int) (* pc -> word *)
   let next_oid = ref (1 lsl 28)
+  let collect_requested : int option ref = ref None
 
   let reset () =
     Hashtbl.clear inputs;
     code_top := None;
     Hashtbl.clear primitives_at;
     Hashtbl.clear code;
-    next_oid := 1 lsl 28
+    next_oid := 1 lsl 28;
+    collect_requested := None
   ;;
 end
 
@@ -1193,7 +1196,10 @@ let run_more ~(output : output) ~environment ~system ~(image : Image.t) c name a
   (* Weak arrays and ephemerons, held strongly *)
   | "caml_weak_create" | "caml_ephe_create" ->
     let n = iarg 0 in
-    return (alloc c ~tag:0 (unit :: ephe_none :: List.init n ~f:(fun _ -> ephe_none)))
+    let v = alloc c ~tag:0 (unit :: ephe_none :: List.init n ~f:(fun _ -> ephe_none)) in
+    (* Weak: the collector's weak pass clears its dead keys. *)
+    c.memory.write_word (word_of v - 1) (header c v lor (Layout.weak_colour lsl 8));
+    return v
   | "caml_weak_set" | "caml_ephe_set_key" ->
     let v =
       if String.equal name "caml_ephe_set_key"
@@ -1769,9 +1775,17 @@ let run ~(output : output) ~environment ?(system = no_system) ?image c name (arg
     let b = f () in
     let d = f () in
     return (alloc c ~tag:0 [ a; b; d ])
-  | "caml_gc_full_major" | "caml_gc_minor" | "caml_gc_major" | "caml_gc_compaction"
-  | "caml_gc_major_slice" ->
-    return (val_int 0)
+  | "caml_gc_full_major" | "caml_gc_major" | "caml_gc_compaction" ->
+    (* Have the core collect and call us again; the second time round the
+       collection count has moved on. *)
+    (match !State.collect_requested with
+     | Some n when c.collections > n ->
+       State.collect_requested := None;
+       return unit
+     | _ ->
+       State.collect_requested := Some c.collections;
+       Collect)
+  | "caml_gc_minor" | "caml_gc_major_slice" -> return (val_int 0)
   | "caml_gc_tweak_get" -> return (val_int 0)
   | "caml_ml_set_buffered" ->
     set_field c (arg 0) 2 (arg 1);

@@ -32,6 +32,7 @@ module I = struct
     ; host_raise : 'a
     ; host_retry : 'a
     ; host_set_globals : 'a
+    ; host_collect : 'a
     }
   [@@deriving hardcaml]
 end
@@ -83,6 +84,7 @@ let create ~layout ?semispace_words ?(memory = Bram) (i : _ I.t) : _ O.t =
       ; host_raise = i.host_raise
       ; host_retry = i.host_retry
       ; host_set_globals = i.host_set_globals
+      ; host_collect = i.host_collect
       }
   in
   let memory_i =

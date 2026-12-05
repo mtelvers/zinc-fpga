@@ -77,6 +77,7 @@ let run
   ()
   =
   let image = Image.create ~layout (Bytecode_exe.read byte) in
+  Host_calls.State.reset ();
   (* Steps outside the program are the runtime's own code: raise_unhandled_effect
      (ACC 0; RAISE), which the core does directly. *)
   let reference =
@@ -234,6 +235,11 @@ let run
     in
     match result with
     | Exit code -> Some code
+    | Collect ->
+      i.host_collect := Bits.vdd;
+      cycle ();
+      i.host_collect := Bits.gnd;
+      None
     | Return _ | Raise _ | Retry _ | Set_globals _ ->
       let value, signal =
         match result with
@@ -246,7 +252,7 @@ let run
           cycle ();
           i.host_set_globals := Bits.gnd;
           Layout.val_unit, i.host_continue
-        | Exit _ -> assert false
+        | Exit _ | Collect -> assert false
       in
       i.host_result := to_bits value;
       i.host_heap := to_bits heap;

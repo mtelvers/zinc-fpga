@@ -14,7 +14,8 @@
    'K'  finish a host call with result [data]; with [address] 1, raise the
         exception [data] instead; with [address] 2, run the call again with
         [data] heap words reserved; with [address] 3, don't finish but set
-        the core's global data pointer to [data] (caml_realloc_global)
+        the core's global data pointer to [data] (caml_realloc_global);
+        with [address] 4, collect, then run the call again (Gc.full_major)
    'M'  read data word [address]                  -> 4 bytes
    'B'  read [data] data words from [address]     -> 4 bytes each (1..65535)
    'S'  status                                      -> 38 bytes:
@@ -195,6 +196,7 @@ let create_with
   let code_we = Variable.wire ~default:gnd in
   let data_we = Variable.wire ~default:gnd in
   let host_set_globals = Variable.wire ~default:gnd in
+  let host_collect = Variable.wire ~default:gnd in
   (* Bulk writes: the next address, words still to come, the word being
      assembled (bytes so far) and whether it waits to be written. *)
   let bulk_code = reg 1 in
@@ -233,6 +235,7 @@ let create_with
       ; mem_rvalid = dram.mem_rvalid
       ; mem_rdata = dram.mem_rdata
       ; host_set_globals = host_set_globals.value
+      ; host_collect = host_collect.value
       ; host_continue = host_continue.value
       ; host_result = data
       ; host_heap = host_heap.value
@@ -359,11 +362,12 @@ let create_with
                 ; char 'G', [ start <-- vdd; display_set <--. 0 ] @ done_
                 ; ( char 'K'
                   , [ switch
-                        (sel_bottom address 2)
-                        [ of_int ~width:2 0, [ host_continue <-- vdd ]
-                        ; of_int ~width:2 1, [ host_raise <-- vdd ]
-                        ; of_int ~width:2 2, [ host_retry <-- vdd ]
-                        ; of_int ~width:2 3, [ host_set_globals <-- vdd ]
+                        (sel_bottom address 3)
+                        [ of_int ~width:3 0, [ host_continue <-- vdd ]
+                        ; of_int ~width:3 1, [ host_raise <-- vdd ]
+                        ; of_int ~width:3 2, [ host_retry <-- vdd ]
+                        ; of_int ~width:3 3, [ host_set_globals <-- vdd ]
+                        ; of_int ~width:3 4, [ host_collect <-- vdd ]
                         ]
                     ]
                     @ done_ )
