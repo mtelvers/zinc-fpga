@@ -57,13 +57,24 @@ echo "== nextpnr"
 #  - it strips "# comment" but not the ";" before it, which then sticks to
 #    "[get_ports ...]" and fails as "failed to parse target".
 # It also has no timing exceptions, so LiteDRAM's set_false_path and
-# set_max_delay lines are dropped.
+# set_max_delay lines are dropped, and set_clock_groups (over several lines).
+# Project X-Ray doesn't know SSTL18 (DDR2's I/O standard), only SSTL15 and
+# SSTL135, and nextpnr quietly makes SSTL18 pins LVCMOS outputs with no
+# input buffer (every read was all ones). SSTL15's input is the same
+# comparator against VREF, so the DDR2 pins are configured as SSTL15; the
+# bank still runs at the 1.8 V the board supplies, with internal_vref.py
+# setting its 0.9 V reference. (Found in hardcaml-rv32im.)
 sed -E -e 's/\{ *([^ {}]+) *\}/{\1}/g' -e 's/; *(#.*)?$//' \
-  -e '/^set_(false_path|max_delay)/d' \
+  -e '/^set_(false_path|max_delay)/d' -e '/^set_clock_groups/,/[^\\]$/d' \
+  -e 's/IOSTANDARD (DIFF_)?SSTL18_II/IOSTANDARD \1SSTL15/' \
   "$here/$design.xdc" > "$out/$design.xdc"
-nextpnr-xilinx --chipdb "$chipdb" --xdc "$out/$design.xdc" \
+# NEXTPNR_FLAGS: e.g. --timing-allow-fail, for a bitstream to try anyway.
+nextpnr-xilinx ${NEXTPNR_FLAGS:-} --chipdb "$chipdb" --xdc "$out/$design.xdc" \
   --json "$out/top.json" --fasm "$out/top.fasm" \
   --log "$out/nextpnr.log"
+
+# nextpnr ignores INTERNAL_VREF; set the banks' reference voltages directly.
+python3 "$here/internal_vref.py" "$here/$design.xdc" "$PRJXRAY_DB_DIR/artix7" "$part" "$out/top.fasm"
 
 echo "== fpga-as"
 # Write to a temporary file: a failure part-way must not leave a truncated
