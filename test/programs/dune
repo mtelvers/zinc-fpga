@@ -582,3 +582,36 @@
    (with-stdout-to
     %{targets}
     (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))
+
+; io_test uses ZINC's own primitives, which the compiler checks against the
+; reference runtime's list (tools/zinc_io.c is built into it).
+
+(rule
+ (targets io_test.byte)
+ (deps io_test.ml)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   v=0
+   (run
+    %{bin:ocamlc}
+    -nopervasives
+    -nostdlib
+    -use-runtime
+    %{dep:../../tools/i686/ocamlrund}
+    -I
+    %{ocaml_where}
+    %{deps}
+    -o
+    %{targets}))))
+
+(rule
+ (targets io_test.trace)
+ (deps io_test.byte)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   t=2,v=0
+   (with-stdout-to
+    %{targets}
+    (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))

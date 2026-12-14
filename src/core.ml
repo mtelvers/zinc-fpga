@@ -67,6 +67,7 @@ module I = struct
     ; host_retry : 'a (* or run it again with [host_result] words reserved *)
     ; host_set_globals : 'a (* during a host call: globals <- [host_result] *)
     ; host_collect : 'a (* or collect now, then run the call again (Gc.full_major) *)
+    ; io_rdata : 'a [@bits 32] (* the register [io_re] read, the cycle after *)
     }
   [@@deriving hardcaml]
 end
@@ -95,6 +96,10 @@ module O = struct
     ; data_we : 'a
     ; data_waddr : 'a [@bits 32]
     ; data_wdata : 'a [@bits 32]
+    ; io_addr : 'a [@bits 16] (* Io_map: a register, for one cycle of ... *)
+    ; io_re : 'a (* ... zinc_io_read (the value comes back in [io_rdata]) *)
+    ; io_we : 'a (* ... or zinc_io_write of [io_wdata] *)
+    ; io_wdata : 'a [@bits 32] (* an untagged int *)
     }
   [@@deriving hardcaml]
 end
@@ -188,6 +193,7 @@ module State = struct
     | Gc_done
     | Fetch_after_gc
     | Host_call
+    | Io_read
     | Prim_string_header
     | Prim_string_read
     | Prim_string_last
@@ -670,6 +676,10 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   let data_we = Variable.wire ~default:gnd in
   let data_waddr = wire w in
   let data_wdata = wire w in
+  let io_addr = wire 16 in
+  let io_re = Variable.wire ~default:gnd in
+  let io_we = Variable.wire ~default:gnd in
+  let io_wdata = wire w in
   let running = ~:(sm.is Idle) &: ~:(sm.is Halted) &: ~:(sm.is Host_call) in
   let code_q = i.code_q in
   let data_q = i.data_q in
@@ -1102,6 +1112,12 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
         ( op C_CALL1
         , [ if_ (is_boxed arg) (boxed_start arg)
             @@ elif
+                 (arg ==:. Primitive.Device.id Io_read)
+                 [ io_re <-- vdd
+                 ; io_addr <-- sel_bottom (long_val accu.value) 16
+                 ; sm.set_next Io_read
+                 ]
+            @@ elif
                  (is_primitive arg Primitive.[ Ephe_get_data; Ephe_get_data_copy; Ephe_check_data ])
                  (weak_read
                     ~addr:(word_of accu.value +:. 1)
@@ -1174,6 +1190,15 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
           ] )
       ; ( op C_CALL2
         , [ if_ (is_boxed arg) (boxed_start arg)
+            @@ elif
+                 (arg ==:. Primitive.Device.id Io_write)
+                 ([ io_we <-- vdd
+                  ; io_addr <-- sel_bottom (long_val accu.value) 16
+                  ; io_wdata <-- long_val stk
+                  ; accu <-- val_unit
+                  ; sp <-- sp.value +:. 1
+                  ]
+                  @ next 2)
             @@ elif
                  (is_primitive
                     arg
@@ -2434,7 +2459,9 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
             ] )
         ; (* caml_ml_string_length: (4 * size - 1) minus the padding count in
              the block's last byte. *)
-          ( Prim_string_header
+          ( Io_read
+          , [ accu <-- val_long i.io_rdata; pc <-- pc.value +:. 2; sm.set_next Fetch ] )
+        ; ( Prim_string_header
           , [ prim_index <-- uresize (srl data_q 10) w; sm.set_next Prim_string_read ] )
         ; ( Prim_string_read
           , [ data_raddr <-- word_of accu.value +: prim_index.value -:. 1
@@ -3330,5 +3357,9 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   ; data_we = data_we.value &: enable
   ; data_waddr = data_waddr.value
   ; data_wdata = data_wdata.value
+  ; io_addr = io_addr.value
+  ; io_re = io_re.value &: enable
+  ; io_we = io_we.value &: enable
+  ; io_wdata = io_wdata.value
   }
 ;;

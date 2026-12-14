@@ -94,7 +94,17 @@ let run
   let sim =
     Sim.create
       ~config:Cyclesim.Config.trace_all
-      (Machine.create ~layout ?semispace_words ~memory:machine_memory)
+      (fun (i : _ Machine.I.t) ->
+        (* The machine with the board's I/O registers, as on the board. *)
+        let io_rdata = Signal.wire 32 in
+        let o =
+          Machine.create ~layout ?semispace_words ~memory:machine_memory { i with io_rdata }
+        in
+        let io =
+          Io.create ~clock:i.clock ~clear:i.clear o.core { ps2_clk = Signal.vdd; ps2_data = Signal.vdd }
+        in
+        Signal.(io_rdata <== io.rdata);
+        o)
   in
   let lookup name = Option.value_exn (Cyclesim.lookup_mem_by_name sim name) in
   let to_bits v = Bits.of_int ~width:32 (v land Layout.mask32) in

@@ -1,0 +1,72 @@
+(* The board's devices behind the core's I/O port (Io_map): a read
+   ([io_re]) is answered the cycle after, in [rdata], and the answer holds
+   until the next read; a write ([io_we]) takes effect at once.
+
+   - the id and scratch registers
+   - the text console on the VGA port (Console)
+   - the keyboard: a PS/2 receiver (Ps2) and a FIFO of the bytes not read
+     yet; reading the keyboard register takes the oldest. *)
+
+open! Base
+open Hardcaml
+open Signal
+
+module I = struct
+  type 'a t =
+    { ps2_clk : 'a
+    ; ps2_data : 'a
+    }
+  [@@deriving hardcaml]
+end
+
+module O = struct
+  type 'a t =
+    { red : 'a [@bits 4]
+    ; green : 'a [@bits 4]
+    ; blue : 'a [@bits 4]
+    ; hsync : 'a
+    ; vsync : 'a
+    ; rdata : 'a [@bits 32]
+    }
+  [@@deriving hardcaml]
+end
+
+let create ?(ps2_idle_cycles = 100_000) ~clock ~clear (core : _ Core.O.t) (i : _ I.t) : _ O.t
+  =
+  let spec = Reg_spec.create ~clock ~clear () in
+  let is a = core.io_addr ==:. a in
+  let scratch = reg spec ~enable:(core.io_we &: is Io_map.scratch) core.io_wdata in
+  let console = Console.create ~clock ~clear (Io_port.of_core core) in
+  let key = Ps2.create ~idle_cycles:ps2_idle_cycles spec ~ps2_clk:i.ps2_clk ~ps2_data:i.ps2_data in
+  let take_key = core.io_re &: is Io_map.keyboard in
+  let keys =
+    Fifo.create
+      ~showahead:true
+      ~capacity:64
+      ~clock
+      ~clear
+      ~wr:key.valid
+      ~d:key.data
+      ~rd:take_key
+      ()
+  in
+  let value =
+    mux2
+      (is Io_map.id)
+      (of_int ~width:32 Io_map.id_value)
+      (mux2
+         (is Io_map.scratch)
+         scratch
+         (mux2
+            (is Io_map.keyboard)
+            (mux2 keys.empty (zero 32) (of_int ~width:24 1 @: keys.q))
+            (zero 32)))
+  in
+  { O.red = console.red
+  ; green = console.green
+  ; blue = console.blue
+  ; hsync = console.hsync
+  ; vsync = console.vsync
+  ; rdata = reg spec ~enable:core.io_re value |: console.rdata
+  }
+;;

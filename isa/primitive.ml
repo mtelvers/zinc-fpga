@@ -218,11 +218,39 @@ module Boxed = struct
   ;;
 end
 
+(* Devices: ZINC's own primitives, not OCaml's, for the board's I/O port.
+   Registers have 16-bit addresses and hold OCaml ints; the board decides
+   what each address is (see Io_map). A program declares them with
+
+     external io_read : int -> int = "zinc_io_read"
+     external io_write : int -> int -> unit = "zinc_io_write"
+
+   tools/zinc_io.c gives the reference runtime the same primitives, with the
+   test registers only. *)
+module Device = struct
+  type t =
+    | Io_read (* address -> value *)
+    | Io_write (* address, value -> unit *)
+  [@@deriving compare, enumerate, equal, sexp_of]
+
+  let name = function
+    | Io_read -> "zinc_io_read"
+    | Io_write -> "zinc_io_write"
+  ;;
+
+  let base = 512
+  let id t = base + (Option.value_exn (List.findi all ~f:(fun _ d -> equal d t)) |> fst)
+  let of_name n = List.find all ~f:(fun d -> String.equal (name d) n)
+end
+
 (* The id the core knows a primitive by, if it implements it. *)
 let id_of_name n =
   match List.find all ~f:(fun p -> String.equal (name p) n) with
   | Some p -> Some (id p)
-  | None -> Option.map (Boxed.of_name n) ~f:(fun (k, o) -> Boxed.id k o)
+  | None ->
+    (match Boxed.of_name n with
+     | Some (k, o) -> Some (Boxed.id k o)
+     | None -> Option.map (Device.of_name n) ~f:Device.id)
 ;;
 
 let unsupported = 0xFFFF

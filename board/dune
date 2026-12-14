@@ -1,0 +1,22 @@
+; OCaml for programs running on the board: its devices (isa/io_map.ml),
+; through ZINC's own primitives, zinc_io_read and zinc_io_write. On the
+; board the core runs them; elsewhere, tools/zinc_io.c gives them the id and
+; scratch registers only (the same stubs as the reference runtime's), so
+; programs still link, and run without devices.
+
+(rule
+ (copy ../tools/zinc_io.c zinc_io.c))
+
+(library
+ (name zinc_board)
+ (modules io console keyboard)
+ (foreign_stubs
+  (language c)
+  (names zinc_io))
+ (modes byte))
+
+(executables
+ (names typewriter selftest)
+ (modules typewriter selftest)
+ (modes byte)
+ (libraries zinc_board))

@@ -57,6 +57,8 @@ module I = struct
     { clock : 'a [@rtlname "CLK100MHZ"]
     ; cpu_resetn : 'a [@rtlname "CPU_RESETN"]
     ; uart_rx : 'a [@rtlname "UART_TXD_IN"] (* named from the host's side *)
+    ; ps2_clk : 'a [@rtlname "PS2_CLK"]
+    ; ps2_data : 'a [@rtlname "PS2_DATA"]
     }
   [@@deriving hardcaml]
 end
@@ -74,6 +76,11 @@ module O = struct
     ; cf : 'a [@rtlname "CF"]
     ; cg : 'a [@rtlname "CG"]
     ; dp : 'a [@rtlname "DP"]
+    ; vga_r : 'a [@bits 4] [@rtlname "VGA_R"]
+    ; vga_g : 'a [@bits 4] [@rtlname "VGA_G"]
+    ; vga_b : 'a [@bits 4] [@rtlname "VGA_B"]
+    ; vga_hs : 'a [@rtlname "VGA_HS"]
+    ; vga_vs : 'a [@rtlname "VGA_VS"]
     }
   [@@deriving hardcaml]
 end
@@ -212,6 +219,7 @@ let create_with
   let command = sel_top packet.value 8 in
   let address = packet.value.:[63, 32] in
   let data = packet.value.:[31, 0] in
+  let io_rdata = Signal.wire 32 in
   let machine =
     Machine.create
       ~layout
@@ -241,9 +249,14 @@ let create_with
       ; host_heap = host_heap.value
       ; host_raise = host_raise.value
       ; host_retry = host_retry.value
+      ; io_rdata
       }
   in
   let core = machine.core in
+  let io =
+    Io.create ~clock:i.clock ~clear:reset core { ps2_clk = i.ps2_clk; ps2_data = i.ps2_data }
+  in
+  io_rdata <== io.rdata;
   let tx = Uart.Tx.create ~clocks_per_bit spec ~send:send.value ~data:(sel_top response.value 8) in
   let steps = reg 32 in
   let cycles = reg 32 in
@@ -474,6 +487,11 @@ let create_with
     ; cf = segment 5
     ; cg = segment 6
     ; dp = vdd
+    ; vga_r = io.red
+    ; vga_g = io.green
+    ; vga_b = io.blue
+    ; vga_hs = io.hsync
+    ; vga_vs = io.vsync
     }
   , { To_dram.mem_valid = machine.mem_valid
     ; mem_we = machine.mem_we

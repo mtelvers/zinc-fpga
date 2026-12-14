@@ -33,6 +33,11 @@ C
 gcc -m32 -O2 -c fmod_shim.c -o fmod_shim.o
 sed -i "s|^BYTECCLIBS=|BYTECCLIBS= $PWD/fmod_shim.o |" Makefile.config
 
+# ZINC's own I/O primitives (tools/zinc_io.c), for test programs that use
+# them; the primitive table is generated from the runtime's sources.
+cp "$here/zinc_io.c" runtime/zinc_io.c
+grep -q zinc_io Makefile || sed -i 's/^  zstd$/  zstd \\\n  zinc_io/' Makefile
+
 make -j"$(nproc)" runtime/ocamlrun runtime/ocamlrund > make-runtime.out
 mkdir -p "$here/i686"
 cp runtime/ocamlrun runtime/ocamlrund "$here/i686/"

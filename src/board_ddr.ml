@@ -17,6 +17,8 @@ module I = struct
     { clock : 'a [@rtlname "CLK100MHZ"]
     ; cpu_resetn : 'a [@rtlname "CPU_RESETN"]
     ; uart_rx : 'a [@rtlname "UART_TXD_IN"]
+    ; ps2_clk : 'a [@rtlname "PS2_CLK"]
+    ; ps2_data : 'a [@rtlname "PS2_DATA"]
     ; dram_clock : 'a
     ; dram_clear : 'a
     ; init_done : 'a
@@ -70,7 +72,12 @@ let create (i : _ I.t) : _ O.t =
       ~layout:Layout.ddr
       ~memory
       ~dram:from_dram
-      { Board.I.clock; cpu_resetn = i.cpu_resetn &: clocking.locked; uart_rx = i.uart_rx }
+      { Board.I.clock
+      ; cpu_resetn = i.cpu_resetn &: clocking.locked
+      ; uart_rx = i.uart_rx
+      ; ps2_clk = i.ps2_clk
+      ; ps2_data = i.ps2_data
+      }
   in
   let bridge =
     Dram_bridge.create
