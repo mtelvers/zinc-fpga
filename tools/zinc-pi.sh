@@ -8,6 +8,9 @@
 #                                           run zinc there (ARGs as for zinc run)
 #   tools/zinc-pi.sh ddrtest [WORDS]        DDR2 bring-up and memory test (needs
 #                                           the ddr_test bitstream)
+#   tools/zinc-pi.sh sd-write PROG.byte     make PROG.byte's boot image and write
+#                                           it to the SD card in the board
+#                                           (board/sdwrite.ml), for zinc run --sd
 #
 # The Pi needs the opam switch "zinc" (dune, base, stdio, ppx_jane) and socat.
 
@@ -48,7 +51,7 @@ opam exec --switch=zinc -- dune build --root . bin/zinc.exe bin/ddrtest.exe 2>&1
     # The FTDI driver's default 16 ms latency timer delays every small read.
     $pi "tty=\$(basename \$(readlink -f $serial));
          echo 1 | sudo -n tee /sys/bus/usb-serial/devices/\$tty/latency_timer >/dev/null;
-         ZINC_DEBUG=${ZINC_DEBUG:-} ZINC_PATH_MAP=${ZINC_PATH_MAP:-} OCAMLLIB=${OCAMLLIB:-} ZINC_DEBUG_REIFY=${ZINC_DEBUG_REIFY:-} ZINC_PROFILE=${ZINC_PROFILE:-} ZINC_SERIAL='socat - $serial,b2000000,raw,echo=0' $remote/_build/default/bin/zinc.exe run $name $*;
+         ZINC_DEBUG=${ZINC_DEBUG:-} ZINC_PATH_MAP=${ZINC_PATH_MAP:-} OCAMLLIB=${OCAMLLIB:-} ZINC_DEBUG_REIFY=${ZINC_DEBUG_REIFY:-} ZINC_PROFILE=${ZINC_PROFILE:-} ZINC_IMAGE=${ZINC_IMAGE:-} ZINC_SERIAL='socat - $serial,b2000000,raw,echo=0' $remote/_build/default/bin/zinc.exe run $name $*;
          status=\$?; rm -f $name; exit \$status"
     ;;
   ddrtest)
@@ -57,8 +60,16 @@ opam exec --switch=zinc -- dune build --root . bin/zinc.exe bin/ddrtest.exe 2>&1
          echo 1 | sudo -n tee /sys/bus/usb-serial/devices/\$tty/latency_timer >/dev/null;
          ZINC_SERIAL='socat - $serial,b2000000,raw,echo=0' $remote/_build/default/bin/ddrtest.exe $*"
     ;;
+  sd-write)
+    byte=${2:?usage: $0 sd-write PROG.byte}
+    name=/tmp/zinc-$$-$(basename "$byte")
+    $pi_scp "$byte" "mtelvers@localhost:$name"
+    $pi "$remote/_build/default/bin/zinc.exe image $name $name.img && rm -f $name" < /dev/null
+    ZINC_IMAGE=$name.img "$0" run "$root/_build/default/board/sdwrite.bc"
+    $pi "rm -f $name.img" < /dev/null
+    ;;
   *)
-    sed -n '2,14p' "$0"
+    sed -n '2,17p' "$0"
     exit 2
     ;;
 esac
