@@ -117,6 +117,30 @@ let flag name =
 
 let debug = flag "ZINC_DEBUG"
 
+(* [byte]'s image for [layout], kept in [byte].image-LAYOUT and used again
+   while that's newer than [byte]: building the toplevel's takes seconds on
+   the Pi. *)
+let image_of ~(layout : Layout.t) byte =
+  let cache =
+    Printf.sprintf "%s.image-%d" byte (Hashtbl.hash (Stdlib.Marshal.to_string layout []))
+  in
+  let mtime f = (Unix.stat f).st_mtime in
+  match
+    if Stdlib.Sys.file_exists cache && Float.( >= ) (mtime cache) (mtime byte)
+    then Some (Stdlib.In_channel.with_open_bin cache Stdlib.Marshal.from_channel : Image.t)
+    else None
+  with
+  | Some image -> image
+  | None ->
+    let image = Image.create ~layout (Bytecode_exe.read byte) in
+    (try
+       Stdlib.Out_channel.with_open_bin cache (fun oc ->
+         Stdlib.Marshal.to_channel oc image [])
+     with
+     | Sys_error _ -> ());
+    image
+;;
+
 let sd_errors =
   [ '1', "no card answered"
   ; '2', "the card isn't a version 2 card"
@@ -140,7 +164,7 @@ let run ?(from_sd = false) byte globals =
     then (
       Stdio.eprintf "[zinc] initialising the DDR2\n%!";
       Ddr_init.run ~verbose:false ~sleep_ms:(fun n -> Unix.sleepf (Float.of_int n /. 1000.)) link);
-    let image = Image.create ~layout (Bytecode_exe.read byte) in
+    let image = image_of ~layout byte in
     link.send Protocol.reset_core;
     let t0 = Unix.gettimeofday () in
     if from_sd

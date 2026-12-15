@@ -46,13 +46,19 @@ opam exec --switch=zinc -- dune build --root . bin/zinc.exe bin/ddrtest.exe 2>&1
     shift
     byte=${1:?usage: $0 run PROG.byte [ARG]...}
     shift
-    name=/tmp/zinc-$$-$(basename "$byte")
-    $pi_scp "$byte" "mtelvers@localhost:$name"
+    # Programs are kept on the Pi by content, so an unchanged one (the 28 MB
+    # toplevel, say) isn't copied again; zinc keeps its image beside it.
+    hash=$(sha256sum "$byte" | cut -c1-16)
+    name=zinc-cache/$hash-$(basename "$byte")
+    if ! $pi "mkdir -p zinc-cache && find zinc-cache -mtime +7 -delete && test -f $name" < /dev/null; then
+      $pi_scp "$byte" "mtelvers@localhost:$name.part"
+      $pi "mv $name.part $name" < /dev/null
+    fi
     # The FTDI driver's default 16 ms latency timer delays every small read.
     $pi "tty=\$(basename \$(readlink -f $serial));
          echo 1 | sudo -n tee /sys/bus/usb-serial/devices/\$tty/latency_timer >/dev/null;
          ZINC_DEBUG=${ZINC_DEBUG:-} ZINC_PATH_MAP=${ZINC_PATH_MAP:-} OCAMLLIB=${OCAMLLIB:-} ZINC_DEBUG_REIFY=${ZINC_DEBUG_REIFY:-} ZINC_PROFILE=${ZINC_PROFILE:-} ZINC_IMAGE=${ZINC_IMAGE:-} ZINC_SERIAL='socat - $serial,b2000000,raw,echo=0' $remote/_build/default/bin/zinc.exe run $name $*;
-         status=\$?; rm -f $name; exit \$status"
+         status=\$?; touch -c $name $name.image-*; exit \$status"
     ;;
   ddrtest)
     shift
