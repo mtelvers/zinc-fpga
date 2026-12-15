@@ -9,14 +9,14 @@
 
 (library
  (name zinc_board)
- (modules io console keyboard sd)
+ (modules io console keyboard sd fat)
  (foreign_stubs
   (language c)
   (names zinc_io))
  (modes byte))
 
 (executables
- (names typewriter selftest keydump sdinfo)
- (modules typewriter selftest keydump sdinfo)
+ (names typewriter selftest keydump sdinfo sdls)
+ (modules typewriter selftest keydump sdinfo sdls)
  (modes byte)
  (libraries zinc_board))
