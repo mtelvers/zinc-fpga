@@ -21,6 +21,9 @@ module I = struct
     ; ps2_data : 'a [@rtlname "PS2_DATA"]
     ; sd_cd : 'a [@rtlname "SD_CD"]
     ; sd_dat0 : 'a [@rtlname "SD_DAT0"]
+    ; eth_crsdv : 'a [@rtlname "ETH_CRSDV"]
+    ; eth_rxd : 'a [@bits 2] [@rtlname "ETH_RXD"]
+    ; eth_rxerr : 'a [@rtlname "ETH_RXERR"]
     ; dram_clock : 'a
     ; dram_clear : 'a
     ; init_done : 'a
@@ -81,6 +84,9 @@ let create (i : _ I.t) : _ O.t =
       ; ps2_data = i.ps2_data
       ; sd_cd = i.sd_cd
       ; sd_dat0 = i.sd_dat0
+      ; eth_crsdv = i.eth_crsdv
+      ; eth_rxd = i.eth_rxd
+      ; eth_rxerr = i.eth_rxerr
       }
   in
   let bridge =
@@ -115,7 +121,7 @@ let create (i : _ I.t) : _ O.t =
     ; csr_rdata = bridge.csr_rdata
     ; init_done = reg spec (reg spec i.init_done)
     };
-  { O.board
+  { O.board = { board with eth_refclk = clocking.eth_refclk }
   ; cmd_valid = bridge.cmd_valid
   ; cmd_we = bridge.cmd_we
   ; cmd_addr = bridge.cmd_addr

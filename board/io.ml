@@ -12,4 +12,15 @@ let console_frame = 0x0102
 let keyboard = 0x0200
 let sd_control = 0x0300
 let sd_data = 0x0301
+let eth_rx = 0x0400
+let eth_rx_data = 0x0401
+let eth_tx_data = 0x0402
+let eth_tx = 0x0403
+let eth_received = 0x0404
+let eth_bad_fcs = 0x0405
+let eth_dropped = 0x0406
 let console_cells = 0x1000
+
+(* Time without a host call: the console's frames, 70 a second. *)
+let frames_per_second = 70
+let frames () = read console_frame

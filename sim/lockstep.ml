@@ -105,6 +105,7 @@ let run
           ; ps2_data = Signal.vdd
           ; sd_miso = Signal.vdd
           ; sd_card_detect = Signal.gnd
+          ; eth = { crs_dv = Signal.gnd; rxd = Signal.zero 2; rx_er = Signal.gnd }
           }
         in
         Signal.(io_rdata <== io.rdata);

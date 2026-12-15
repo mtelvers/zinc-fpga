@@ -61,6 +61,9 @@ module I = struct
     ; ps2_data : 'a [@rtlname "PS2_DATA"]
     ; sd_cd : 'a [@rtlname "SD_CD"]
     ; sd_dat0 : 'a [@rtlname "SD_DAT0"] (* the card's data out in SPI mode *)
+    ; eth_crsdv : 'a [@rtlname "ETH_CRSDV"]
+    ; eth_rxd : 'a [@bits 2] [@rtlname "ETH_RXD"]
+    ; eth_rxerr : 'a [@rtlname "ETH_RXERR"]
     }
   [@@deriving hardcaml]
 end
@@ -87,6 +90,10 @@ module O = struct
     ; sd_sck : 'a [@rtlname "SD_SCK"]
     ; sd_cmd : 'a [@rtlname "SD_CMD"] (* data to the card in SPI mode *)
     ; sd_dat3 : 'a [@rtlname "SD_DAT3"] (* chip select in SPI mode *)
+    ; eth_rstn : 'a [@rtlname "ETH_RSTN"]
+    ; eth_txen : 'a [@rtlname "ETH_TXEN"]
+    ; eth_txd : 'a [@bits 2] [@rtlname "ETH_TXD"]
+    ; eth_refclk : 'a [@rtlname "ETH_REFCLK"] (* from the clocking, in create_top *)
     }
   [@@deriving hardcaml]
 end
@@ -264,6 +271,7 @@ let create_with
       ; ps2_data = i.ps2_data
       ; sd_miso = i.sd_dat0
       ; sd_card_detect = i.sd_cd
+      ; eth = { crs_dv = i.eth_crsdv; rxd = i.eth_rxd; rx_er = i.eth_rxerr }
       }
   in
   io_rdata <== io.rdata;
@@ -506,6 +514,10 @@ let create_with
     ; sd_sck = io.sd_sck
     ; sd_cmd = io.sd_mosi
     ; sd_dat3 = io.sd_cs_n
+    ; eth_rstn = ~:reset
+    ; eth_txen = io.eth_tx_en
+    ; eth_txd = io.eth_txd
+    ; eth_refclk = gnd
     }
   , { To_dram.mem_valid = machine.mem_valid
     ; mem_we = machine.mem_we
@@ -528,8 +540,11 @@ let create ?clocks_per_bit ?timeout (i : _ I.t) : _ O.t =
    2 Mbaud: exactly 25 clocks per bit at 50 MHz. *)
 let create_top (i : _ I.t) : _ O.t =
   let clocking = Clocking.mhz_50 i.clock in
-  create
-    ~clocks_per_bit:25
-    ~timeout:5_000_000
-    { i with clock = clocking.clock; cpu_resetn = i.cpu_resetn &: clocking.locked }
+  let o =
+    create
+      ~clocks_per_bit:25
+      ~timeout:5_000_000
+      { i with clock = clocking.clock; cpu_resetn = i.cpu_resetn &: clocking.locked }
+  in
+  { o with eth_refclk = clocking.eth_refclk }
 ;;

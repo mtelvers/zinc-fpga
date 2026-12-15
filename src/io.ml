@@ -6,7 +6,8 @@
    - the text console on the VGA port (Console)
    - the keyboard: a PS/2 receiver (Ps2) and a FIFO of the bytes not read
      yet; reading the keyboard register takes the oldest
-   - the microSD slot, in SPI mode (Sd_spi). *)
+   - the microSD slot, in SPI mode (Sd_spi)
+   - Ethernet: a MAC on the PHY's RMII (Ethernet). *)
 
 open! Base
 open Hardcaml
@@ -18,6 +19,7 @@ module I = struct
     ; ps2_data : 'a
     ; sd_miso : 'a
     ; sd_card_detect : 'a
+    ; eth : 'a Ethernet.I.t [@rtlprefix "eth_"]
     }
   [@@deriving hardcaml]
 end
@@ -32,6 +34,8 @@ module O = struct
     ; sd_sck : 'a
     ; sd_mosi : 'a
     ; sd_cs_n : 'a
+    ; eth_tx_en : 'a
+    ; eth_txd : 'a [@bits 2]
     ; rdata : 'a [@bits 32]
     }
   [@@deriving hardcaml]
@@ -48,6 +52,7 @@ let create ?(ps2_idle_cycles = 100_000) ~clock ~clear (core : _ Core.O.t) (i : _
     Sd_spi.create ~clock ~clear port { miso = i.sd_miso; card_detect = i.sd_card_detect }
   in
   let key = Ps2.create ~idle_cycles:ps2_idle_cycles spec ~ps2_clk:i.ps2_clk ~ps2_data:i.ps2_data in
+  let eth = Ethernet.create ~clock ~clear port i.eth in
   let take_key = core.io_re &: is Io_map.keyboard in
   let keys =
     Fifo.create
@@ -80,6 +85,8 @@ let create ?(ps2_idle_cycles = 100_000) ~clock ~clear (core : _ Core.O.t) (i : _
   ; sd_sck = sd.sck
   ; sd_mosi = sd.mosi
   ; sd_cs_n = sd.cs_n
-  ; rdata = reg spec ~enable:core.io_re value |: console.rdata |: sd.rdata
+  ; eth_tx_en = eth.tx_en
+  ; eth_txd = eth.txd
+  ; rdata = reg spec ~enable:core.io_re value |: console.rdata |: sd.rdata |: eth.rdata
   }
 ;;

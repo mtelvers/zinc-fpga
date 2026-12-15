@@ -15,6 +15,14 @@
            card-detect pin
    0x0301  SD card data: write a byte to send it (and receive one); read
            0x100 + the byte received once that's done, or 0 until then
+   0x0400  Ethernet receive: read 0x10000 + the oldest frame's length, or 0
+           if none; write: done with it
+   0x0401  Ethernet receive data: read the frame's next byte
+   0x0402  Ethernet send data: write the next byte
+   0x0403  Ethernet send: write a length to send that many bytes; read 1
+           while sending
+   0x0404  Ethernet frames received, 0x0405 with a bad FCS, 0x0406
+           dropped (read)
    0x1000-0x17CF  the console's 2000 cells (80 x 25): character, colour,
                   background (see Console)
 
@@ -31,4 +39,11 @@ let console_frame = 0x0102
 let keyboard = 0x0200
 let sd_control = 0x0300
 let sd_data = 0x0301
+let eth_rx = 0x0400
+let eth_rx_data = 0x0401
+let eth_tx_data = 0x0402
+let eth_tx = 0x0403
+let eth_received = 0x0404
+let eth_bad_fcs = 0x0405
+let eth_dropped = 0x0406
 let console_cells = 0x1000
