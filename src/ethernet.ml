@@ -66,10 +66,18 @@ let create ~clock ~clear (io : _ Io_port.t) (i : _ I.t) : _ O.t =
   let spec = Reg_spec.create ~clock ~clear () in
   let is a = io.addr ==:. a in
   let open Always in
-  (* Receive. The inputs are registered (in the I/O blocks), then kept one
-     more cycle to see two lows of CRS_DV. *)
-  let crs = reg spec i.crs_dv
-  and rxd = reg spec i.rxd
+  (* Receive. The inputs are registered in the I/O blocks (for the timing
+     in Clocking), then kept one more cycle to see two lows of CRS_DV. The
+     input registers have no reset, which an I/O block's register would
+     have to share, and say so in the Verilog too: in one build Vivado
+     didn't pack them. *)
+  let input s =
+    Signal.add_attribute
+      (reg (Reg_spec.create ~clock ()) s)
+      (Rtl_attribute.create ~value:(String "TRUE") "IOB")
+  in
+  let crs = input i.crs_dv
+  and rxd = input i.rxd
   and rx_er = reg spec i.rx_er in
   let crs_before = reg spec crs in
   let slot_index_bits = Int.ceil_log2 slots in
