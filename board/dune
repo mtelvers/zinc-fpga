@@ -16,7 +16,7 @@
  (modes byte))
 
 (executables
- (names typewriter selftest)
- (modules typewriter selftest)
+ (names typewriter selftest keydump)
+ (modules typewriter selftest keydump)
  (modes byte)
  (libraries zinc_board))
