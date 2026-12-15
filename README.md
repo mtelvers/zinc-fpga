@@ -5,6 +5,11 @@ A CPU whose instruction set is OCaml bytecode, written in
 A7-100T. It runs the unmodified OCaml 5.5.2 toplevel, with code and heap in
 the board's DDR2.
 
+OCaml programs on it can also use the board's devices: an 80x25 text
+console on the VGA port, the keyboard, the microSD card and Ethernet. With
+them it gets an address by DHCP, answers ping and serves web pages, all in
+OCaml.
+
 The name comes from Xavier Leroy's 1990 report *The ZINC experiment: an
 economical implementation of the ML language*, which introduced the abstract
 machine that `ocamlrun` still implements.
@@ -34,6 +39,45 @@ The write-up is at
   is in `ddr/build/gateware/`, and the host does the initialisation and read
   leveling (`host/ddr_init.ml`).
 
+## Devices
+
+The board's devices are reached through two primitives of ZINC's own:
+
+```ocaml
+external io_read : int -> int = "zinc_io_read"
+external io_write : int -> int -> unit = "zinc_io_write"
+```
+
+They read and write 16-bit-addressed registers (`isa/io_map.ml`) on an I/O
+port of the core. The hardware is in `src/`:
+
+| | |
+|---|---|
+| `console.ml` | 80x25 characters of 8x16 (the console-setup VGA font) at 640x400, 70 Hz; 16 colours, hardware scrolling, a cursor |
+| `ps2.ml` | the keyboard: the board presents a USB keyboard as PS/2; bytes wait in a FIFO |
+| `sd_spi.ml` | the microSD slot in SPI mode, a byte at a time |
+| `ethernet.ml` | a 100 Mb/s MAC on the PHY's RMII: 8 receive slots, a send buffer, FCS checked and added, an address filter |
+
+`board/` is the OCaml side, a library for programs on the board: `Console`,
+`Keyboard` (UK or US layout), `Sd` (start-up, block reads and writes),
+`Fat` (FAT32, read only), `Net` (ARP, IPv4, ping, UDP, a DHCP client) and
+`Tcp` (a small passive TCP). The programs:
+
+| | |
+|---|---|
+| `selftest` | checks the registers, the console and the frame rate |
+| `typewriter` | echoes what's typed on the screen |
+| `keydump` | shows the keyboard bytes waiting and what they decode to |
+| `sdinfo` | brings up the SD card and shows its partition table |
+| `sdls` | lists the card's FAT32 partition and shows `config.txt` |
+| `netping` | gets an address by DHCP and answers ping for a minute |
+| `ethdiag` | counts the frames received, with and without the filter |
+| `httpd` | serves a web page with live counts until a key is pressed |
+
+The library's C stubs (`tools/zinc_io.c`, with only the id and scratch
+registers) let these programs link anywhere; the reference runtime has the
+same two primitives, so test programs using them run in lockstep too.
+
 ## Building
 
 Hardcaml v0.17 with OCaml 5.5.2. The scripts use
@@ -52,8 +96,8 @@ fpga/build.sh zinc_ddr          # or board, blinky, ddr_test
 fpga/openxc7.sh board           # the open-source flow (Yosys + nextpnr)
 ```
 
-openXC7 builds the block RAM designs, but DDR2 reads only work with Vivado's
-bitstream.
+openXC7 builds the block RAM designs; its DDR2 design doesn't work yet, so
+`zinc_ddr` needs Vivado.
 
 ## Running
 
@@ -69,6 +113,12 @@ the Pi:
 
 ```
 OCAMLLIB=/path/to/stdlib tools/zinc-pi.sh run _build/ocaml-toplevel.byte
+```
+
+The device programs, after `day10 exec . -- dune build board`:
+
+```
+tools/zinc-pi.sh run _build/default/board/httpd.bc
 ```
 
 The scripts assume my setup: the ssh port and user for the Pi, the board's
