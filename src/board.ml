@@ -26,6 +26,8 @@
         heap words reserved for the current host call
    'A'  await: the status once the core stops (or after 0.5 s), then the
         4 words at sp                                  -> 38 + 16 bytes
+   'L'  load from the SD card (Sd_boot): its image is commands like these,
+        run as if they'd come from the UART      -> 'k', or '0' + an error
    'P'  ping                                        -> "ZINC"
    'X'  reset the core, whatever it is doing (memory is left alone)
    'Y'  bulk code write: [data] words (1..65535) from [address] follow, 4 bytes
@@ -191,7 +193,38 @@ let create_with
       ~rd:rx_take.value
       ()
   in
-  let rx = { Uart.Rx.valid = ~:(rx_fifo.empty); data = rx_fifo.q } in
+  (* 'L': load from the SD card. The loader's bytes go through their own
+     FIFO and replace the UART's as the commands' input until it has
+     finished and they've all been taken; then the board answers with a
+     byte: 'k', or '0' + the loader's error. *)
+  let load_start = Variable.wire ~default:gnd in
+  let from_sd = Variable.reg (Reg_spec.create ~clock:i.clock ~clear:reset ()) ~width:1 in
+  let sd_take = Variable.wire ~default:gnd in
+  let sd_fifo_full = Signal.wire 1 in
+  let sd_boot =
+    Sd_boot.create
+      ~clock:i.clock
+      ~clear:reset
+      { start = load_start.value; full = sd_fifo_full; miso = i.sd_dat0 }
+  in
+  let sd_fifo =
+    Fifo.create
+      ~showahead:true
+      ~capacity:32
+      ~clock:i.clock
+      ~clear:reset
+      ~wr:sd_boot.valid
+      ~d:sd_boot.byte
+      ~rd:sd_take.value
+      ()
+  in
+  sd_fifo_full <== sd_fifo.full;
+  let uart_rx = { Uart.Rx.valid = ~:(rx_fifo.empty); data = rx_fifo.q } in
+  let rx =
+    { Uart.Rx.valid = mux2 from_sd.value ~:(sd_fifo.empty) uart_rx.valid
+    ; data = mux2 from_sd.value sd_fifo.q uart_rx.data
+    }
+  in
   let sm = State_machine.create (module State) spec in
   let reg width = Variable.reg spec ~width in
   let packet = reg 72 in
@@ -343,9 +376,11 @@ let create_with
         [ ( Bulk
           , [ idle <-- idle.value +:. 1
             ; when_ (idle.value ==:. timeout) [ received <--. 0; idle <--. 0; sm.set_next Receive ]
-            ; when_
-                rx.valid
-                [ rx_take <-- vdd
+            ; (* Not while a word waits for memory: from the SD card the next
+                 can follow sooner than the DDR2 takes the last. *)
+              when_
+                (rx.valid &: ~:(bulk_pending.value))
+                [ if_ from_sd.value [ sd_take <-- vdd ] [ rx_take <-- vdd ]
                 ; bulk_word <-- sel_bottom bulk_word.value 24 @: rx.data
                 ; bulk_bytes <-- bulk_bytes.value +:. 1
                 ; idle <--. 0
@@ -359,11 +394,20 @@ let create_with
                 ]
             ] )
         ; ( Receive
-          , [ idle <-- idle.value +:. 1
+          , [ when_
+                (from_sd.value &: sd_boot.finished &: sd_fifo.empty &: (received.value ==:. 0))
+                ([ from_sd <--. 0 ]
+                 @ reply
+                     ~bytes:1
+                     (mux2
+                        (sd_boot.error ==:. 0)
+                        (char 'k')
+                        (char '0' +: uresize sd_boot.error 8)))
+            ; idle <-- idle.value +:. 1
             ; when_ (idle.value ==:. timeout) [ received <--. 0; idle <--. 0 ]
             ; when_
                 rx.valid
-                [ rx_take <-- vdd
+                [ if_ from_sd.value [ sd_take <-- vdd ] [ rx_take <-- vdd ]
                 ; packet <-- sel_bottom packet.value 64 @: rx.data
                 ; received <-- received.value +:. 1
                 ; idle <--. 0
@@ -434,6 +478,7 @@ let create_with
                 ; ( char 'A'
                   , [ received <--. 0; await_count <--. 0; sm.set_next Await ] )
                 ; char 'X', [ core_reset <-- vdd ] @ done_
+                ; char 'L', [ load_start <-- vdd; from_sd <--. 1 ] @ done_
                 ; char 'W', [ csr_start <-- vdd; received <--. 0; sm.set_next Register ]
                 ; char 'Q', [ csr_start <-- vdd; received <--. 0; sm.set_next Register ]
                 ; ( char 'P'
@@ -443,7 +488,7 @@ let create_with
             ; (* Unknown command: drop it. *)
               when_
                 (List.fold
-                   [ 'C'; 'D'; 'R'; 'G'; 'K'; 'M'; 'B'; 'S'; 'P'; 'X'; 'W'; 'Q'; 'Y'; 'Z'; 'A' ]
+                   [ 'C'; 'D'; 'R'; 'G'; 'K'; 'M'; 'B'; 'S'; 'P'; 'X'; 'W'; 'Q'; 'Y'; 'Z'; 'A'; 'L' ]
                    ~init:vdd
                    ~f:(fun acc c -> acc &: (command <>: char c)))
                 done_
@@ -524,9 +569,10 @@ let create_with
     ; vga_hs = io.hsync
     ; vga_vs = io.vsync
     ; sd_reset = gnd
-    ; sd_sck = io.sd_sck
-    ; sd_cmd = io.sd_mosi
-    ; sd_dat3 = io.sd_cs_n
+    ; (* The SD card is the loader's while it's loading. *)
+      sd_sck = mux2 sd_boot.active sd_boot.sck io.sd_sck
+    ; sd_cmd = mux2 sd_boot.active sd_boot.mosi io.sd_mosi
+    ; sd_dat3 = mux2 sd_boot.active sd_boot.cs_n io.sd_cs_n
     ; eth_rstn = phy_out_of_reset
     ; eth_txen = io.eth_tx_en
     ; eth_txd = io.eth_txd

@@ -1,7 +1,13 @@
 (* zinc: run OCaml bytecode on the ZINC core on the Nexys A7.
 
-     zinc run prog.byte [--global N]...
+     zinc run prog.byte [--sd] [--global N]...
+     zinc image prog.byte prog.img
      zinc ping
+
+   [--sd] loads the program from the SD card's boot image instead of over
+   the UART (it must be [prog.byte]'s: see [zinc image] and
+   tools/sd-write-image.sh); [image] makes that image, for the DDR2
+   board.
 
    The board's UART is reached by running a command that copies stdin to the
    serial port and the serial port to stdout: by default
@@ -111,7 +117,19 @@ let flag name =
 
 let debug = flag "ZINC_DEBUG"
 
-let run byte globals =
+let sd_errors =
+  [ '1', "no card answered"
+  ; '2', "the card isn't a version 2 card"
+  ; '3', "the card never became ready"
+  ; '4', "the card isn't high capacity (SDHC or SDXC)"
+  ; '5', "the card refused a read"
+  ; '6', "the card sent no data"
+  ; '7', "no partition of type 0xDA"
+  ; '8', "no ZINC image in the 0xDA partition"
+  ]
+;;
+
+let run ?(from_sd = false) byte globals =
   with_board (fun link timeout ->
     connect link;
     (* A DDR2 board has the big layout, and its memory needs initialising
@@ -125,12 +143,28 @@ let run byte globals =
     let image = Image.create ~layout (Bytecode_exe.read byte) in
     link.send Protocol.reset_core;
     let t0 = Unix.gettimeofday () in
-    Protocol.load link image;
+    if from_sd
+    then (
+      timeout := 120.0;
+      match Protocol.load_from_sd link with
+      | 'k' -> ()
+      | c ->
+        failwith
+          (Printf.sprintf
+             "loading from the SD card: %s"
+             (Option.value
+                (List.Assoc.find sd_errors ~equal:Char.equal c)
+                ~default:(Printf.sprintf "unexpected reply %C" c))))
+    else Protocol.load link image;
     (* Everything just sent has to cross the serial line before the board can
        answer: allow for it (9 bytes per word, 10 bits per byte). *)
-    let words = Array.length image.code + List.length image.data in
+    let words = if from_sd then 0 else Array.length image.code + List.length image.data in
     timeout := 5.0 +. (Float.of_int (words * 9 * 10) /. 2_000_000.);
     if not (Protocol.ping link) then failwith "board didn't answer after loading";
+    Stdio.eprintf
+      "[zinc] loaded %s in %.2fs\n%!"
+      (if from_sd then "from the SD card" else "over the UART")
+      (Unix.gettimeofday () -. t0);
     timeout := 5.0;
     (* Program output goes straight to our stdout and stderr. *)
     let output =
@@ -347,21 +381,28 @@ let ping () =
 let usage () =
   Stdio.eprintf
     "usage:\n\
-    \  zinc run PROG.byte [-g N]...   load and run; print global slot N afterwards\n\
-    \  zinc ping                      check that the board answers\n";
+    \  zinc run PROG.byte [--sd] [-g N]...  load and run (--sd: from the SD card's\n\
+    \                                       image); print global slot N afterwards\n\
+    \  zinc image PROG.byte IMAGE           write PROG.byte's SD card boot image\n\
+    \  zinc ping                            check that the board answers\n";
   Stdlib.exit 2
 ;;
 
 let () =
   match List.tl_exn (Array.to_list (Sys.get_argv ())) with
   | [ "ping" ] -> ping ()
+  | [ "image"; byte; out ] ->
+    let image = Image.create ~layout:Layout.ddr (Bytecode_exe.read byte) in
+    Stdio.Out_channel.write_all out ~data:(Protocol.sd_image image)
   | "run" :: byte :: rest ->
+    let from_sd = List.mem rest "--sd" ~equal:String.equal in
     let rec globals = function
       | [] -> []
+      | "--sd" :: rest -> globals rest
       | ("-g" | "--global") :: n :: rest -> Int.of_string n :: globals rest
       | _ -> usage ()
     in
     let globals = globals rest in
-    Stdlib.exit (run byte globals)
+    Stdlib.exit (run ~from_sd byte globals)
   | _ -> usage ()
 ;;

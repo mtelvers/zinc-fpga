@@ -45,13 +45,24 @@ end
 module Cached_sim = Cyclesim.With_interface (Cached_board.I) (Cached_board.O)
 
 (* The board's UART pins and a function that advances it one cycle. *)
-let simulated_board ~cached =
+let simulated_board ?card ~cached () =
   if not cached
   then (
     let sim = Sim.create (Board.create ~clocks_per_bit) in
     let i = Cyclesim.inputs sim
     and o = Cyclesim.outputs sim in
-    i.cpu_resetn, i.uart_rx, o.uart_tx, fun () -> Cyclesim.cycle sim)
+    let step () =
+      Option.iter card ~f:(fun card ->
+        i.sd_dat0
+        := Bits.of_bool
+             (Sd_card.step
+                card
+                ~sck:(Bits.to_bool !(o.sd_sck))
+                ~mosi:(Bits.to_bool !(o.sd_cmd))
+                ~cs_n:(Bits.to_bool !(o.sd_dat3))));
+      Cyclesim.cycle sim
+    in
+    i.cpu_resetn, i.uart_rx, o.uart_tx, step)
   else (
     let sim = Cached_sim.create Cached_board.create in
     let i = Cyclesim.inputs sim
@@ -94,8 +105,8 @@ let simulated_board ~cached =
 ;;
 
 (* A [Protocol.link] that bit-bangs the simulated UART. *)
-let simulated_link ?(cached = false) () =
-  let cpu_resetn, uart_rx, uart_tx, step = simulated_board ~cached in
+let simulated_link ?card ?(budget = 100_000) ?(cached = false) () =
+  let cpu_resetn, uart_rx, uart_tx, step = simulated_board ?card ~cached () in
   cpu_resetn := Bits.vdd;
   uart_rx := Bits.vdd;
   let received = Queue.create () in
@@ -137,7 +148,7 @@ let simulated_link ?(cached = false) () =
       send_bit true)
   in
   let receive n =
-    let budget = ref 100_000 in
+    let budget = ref budget in
     while Queue.length received < n && !budget > 0 do
       cycle ();
       Int.decr budget
@@ -283,4 +294,31 @@ let%expect_test "await: the status when the core stops, then the words at sp" =
       (s.host_call : bool)
     , (Array.equal Int.equal stack peeked : bool)];
   [%expect {| (true true) |}]
+;;
+
+let%expect_test "load arith from the SD card ('L'), run it and read it back" =
+  let image = Image.create (Bytecode_exe.read "programs/arith.byte") in
+  let sd = Protocol.sd_image image in
+  let card = Sd_card.create (Sd_card.disk ~first:2048 (Sd_card.image_blocks ~first:2048 sd)) in
+  let link = simulated_link ~card ~budget:5_000_000 () in
+  Stdio.printf
+    "image: %d bytes; load: %C\n"
+    (String.length sd)
+    (Protocol.load_from_sd link);
+  let status = Protocol.run link in
+  let read_word = Protocol.peek link in
+  Stdio.print_s [%sexp (Heap.global ~read_word ~globals:status.globals 12 : Heap.value)];
+  Stdio.printf "and again: %C\n" (Protocol.load_from_sd link);
+  [%expect {|
+    image: 2560 bytes; load: 'k'
+    (Block (tag 0) (fields ((Int 7))))
+    and again: 'k'
+    |}]
+;;
+
+let%expect_test "'L' with no image on the card" =
+  let card = Sd_card.create (Sd_card.disk ~kind:0x83 []) in
+  let link = simulated_link ~card ~budget:5_000_000 () in
+  Stdio.printf "load: %C; then ping: %b\n" (Protocol.load_from_sd link) (Protocol.ping link);
+  [%expect {| load: '7'; then ping: true |}]
 ;;

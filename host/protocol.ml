@@ -227,7 +227,9 @@ let receive_await link =
 
 (* Load an image into the board's memories and set the core's initial state.
    Packets are sent as one string so the link can stream them. *)
-let load link (image : Image.t) =
+(* What loading [image] sends: its code and data as bulk writes, then the
+   core's starting registers. *)
+let load_stream (image : Image.t) =
   let code = bulk_writes ~code:true (List.mapi (Array.to_list image.code) ~f:(fun a w -> a, w)) in
   let data = bulk_writes ~code:false image.data in
   let registers =
@@ -237,7 +239,37 @@ let load link (image : Image.t) =
     ; set Globals image.globals
     ]
   in
-  link.send (String.concat (code @ data @ registers))
+  String.concat (code @ data @ registers)
+;;
+
+let load link image = link.send (load_stream image)
+
+(* An SD card boot image (Zinc_fpga.Sd_boot): a 512-byte header, "ZINC",
+   the stream's length (big-endian), the stream's MD5 (for the record),
+   zeros; then [load_stream], padded to whole blocks. *)
+let sd_image image =
+  let stream = load_stream image in
+  let header = Bytes.make 512 '\000' in
+  Bytes.From_string.blit ~src:"ZINC" ~src_pos:0 ~dst:header ~dst_pos:0 ~len:4;
+  let length = String.length stream in
+  for n = 0 to 3 do
+    Bytes.set header (4 + n) (Char.of_int_exn ((length lsr (8 * (3 - n))) land 0xFF))
+  done;
+  Bytes.From_string.blit
+    ~src:(Stdlib.Digest.string stream)
+    ~src_pos:0
+    ~dst:header
+    ~dst_pos:8
+    ~len:16;
+  let padding = (512 - (length % 512)) % 512 in
+  Bytes.to_string header ^ stream ^ String.make padding '\000'
+;;
+
+(* Load from the SD card's boot image: 'k', or '0' + the loader's error
+   (see Zinc_fpga.Sd_boot). *)
+let load_from_sd link =
+  link.send (packet 'L' ~address:0 ~data:0);
+  (link.receive 1).[0]
 ;;
 
 (* Start the core and poll until it stops. *)
