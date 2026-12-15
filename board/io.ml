@@ -19,6 +19,10 @@ let eth_tx = 0x0403
 let eth_received = 0x0404
 let eth_bad_fcs = 0x0405
 let eth_dropped = 0x0406
+let eth_mac0 = 0x0407
+let eth_mac1 = 0x0408
+let eth_mac2 = 0x0409
+let eth_filter = 0x040A
 let console_cells = 0x1000
 
 (* Time without a host call: the console's frames, 70 a second. *)

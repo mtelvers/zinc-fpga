@@ -136,8 +136,8 @@ let%expect_test "ethernet: a corrupted frame is counted and not kept; full slots
     cycle ()
   done;
   show_counts ~read;
-  (* Five frames into four slots: the fifth is dropped. *)
-  for k = 1 to 5 do
+  (* One more frame than there are slots: the last is dropped. *)
+  for k = 1 to Ethernet.slots + 1 do
     send ~cycle ~write ~read (frame (50 + k))
   done;
   for _ = 1 to 10 do
@@ -155,10 +155,47 @@ let%expect_test "ethernet: a corrupted frame is counted and not kept; full slots
   drain ();
   [%expect {|
     received 0, bad FCS 1, dropped 0
-    received 4, bad FCS 1, dropped 1
+    received 8, bad FCS 1, dropped 1
     frame of 65 bytes
     frame of 66 bytes
     frame of 67 bytes
     frame of 68 bytes
+    frame of 69 bytes
+    frame of 70 bytes
+    frame of 71 bytes
+    frame of 72 bytes
+    |}]
+;;
+
+let%expect_test "ethernet: the filter keeps frames to our address and broadcast" =
+  let cycle, write, read, _sent, _ = create () in
+  write Io_map.eth_mac0 0x0200;
+  write Io_map.eth_mac1 0x5a1c;
+  write Io_map.eth_mac2 0x0001;
+  write Io_map.eth_filter 1;
+  let to_ dst = dst ^ String.drop_prefix (frame 50) 6 in
+  List.iter
+    [ "to us", to_ "\x02\x00\x5a\x1c\x00\x01"
+    ; "to someone else", to_ "\x02\x00\x5a\x1c\x00\x02"
+    ; "multicast", to_ "\x01\x00\x5e\x00\x00\xfb"
+    ; "broadcast", to_ "\xff\xff\xff\xff\xff\xff"
+    ]
+    ~f:(fun (what, f) ->
+      send ~cycle ~write ~read f;
+      for _ = 1 to 10 do
+        cycle ()
+      done;
+      match receive ~read with
+      | None -> Stdio.printf "%s: not kept\n" what
+      | Some _ ->
+        write Io_map.eth_rx 0;
+        Stdio.printf "%s: kept\n" what);
+  show_counts ~read;
+  [%expect {|
+    to us: kept
+    to someone else: not kept
+    multicast: not kept
+    broadcast: kept
+    received 2, bad FCS 0, dropped 0
     |}]
 ;;

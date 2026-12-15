@@ -23,6 +23,9 @@
            while sending
    0x0404  Ethernet frames received, 0x0405 with a bad FCS, 0x0406
            dropped (read)
+   0x0407-0x0409  Ethernet address, 16 bits each, first byte highest (write)
+   0x040A  Ethernet filter: 1 keeps only frames to that address or to
+           broadcast; 0 (at reset) keeps all (write)
    0x1000-0x17CF  the console's 2000 cells (80 x 25): character, colour,
                   background (see Console)
 
@@ -46,4 +49,8 @@ let eth_tx = 0x0403
 let eth_received = 0x0404
 let eth_bad_fcs = 0x0405
 let eth_dropped = 0x0406
+let eth_mac0 = 0x0407
+let eth_mac1 = 0x0408
+let eth_mac2 = 0x0409
+let eth_filter = 0x040A
 let console_cells = 0x1000

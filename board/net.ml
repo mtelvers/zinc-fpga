@@ -52,6 +52,15 @@ let checksum ?(sum = 0) b o n =
   lnot (fold s) land 0xFFFF
 ;;
 
+(* Have the MAC keep only frames to [mac] and to broadcast. *)
+let filter () =
+  let part k = (Char.code mac.[k] lsl 8) lor Char.code mac.[k + 1] in
+  Io.write Io.eth_mac0 (part 0);
+  Io.write Io.eth_mac1 (part 2);
+  Io.write Io.eth_mac2 (part 4);
+  Io.write Io.eth_filter 1
+;;
+
 (* Frames. *)
 let rx = Bytes.create 2048
 let tx = Bytes.create 2048
@@ -125,6 +134,12 @@ let udp ~src ~dst ~src_port ~dst_port ~payload =
 type frame =
   | Arp
   | Ping
+  | Tcp of
+      { src : string
+      ; src_mac : string
+      ; offset : int (* the TCP header's, in [rx] *)
+      ; length : int (* header and data *)
+      }
   | Udp of
       { src : string
       ; src_port : int
@@ -182,6 +197,8 @@ let handle n =
         send (34 + icmp);
         incr pings;
         Ping)
+      else if protocol = 6 && String.equal dst !ip && total <= n - 14 && total >= 40
+      then Tcp { src; src_mac = sub rx 6 6; offset = 34; length = total - 20 }
       else if protocol = 17 && to_us && total <= n - 14 && total >= 28
       then
         Udp
@@ -288,5 +305,6 @@ let dhcp ?(tries = 4) () =
          Option.iter (fun r -> router := String.sub r 0 4) (List.assoc_opt 3 options))
   in
   Random.self_init ();
+  filter ();
   attempt tries
 ;;

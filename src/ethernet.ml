@@ -9,7 +9,10 @@
      rx (read)       0x10000 + the oldest frame's length, or 0 if none
      rx_data (read)  its next byte
      rx (write)      done with it
-   Every frame is received: filtering by address is the program's.
+   With the filter on, only frames to [mac] or to broadcast are kept (the
+   others aren't counted); with it off (as at reset), every frame is.
+     mac0, mac1, mac2 (write)  the address, 16 bits each, first byte highest
+     filter (write)            1: on, 0: off
 
    Sending: the program writes the frame's bytes (destination address to the
    end of the payload) and then its length; the MAC sends the preamble, the
@@ -28,7 +31,7 @@ open! Base
 open Hardcaml
 open Signal
 
-let slots = 4
+let slots = 8
 let slot_bits = 11 (* 2048 bytes *)
 
 module I = struct
@@ -93,6 +96,12 @@ let create ~clock ~clear (io : _ Io_port.t) (i : _ I.t) : _ O.t =
   let bad_fcs = Variable.reg spec ~width:30 in
   let dropped = Variable.reg spec ~width:30 in
   let byte_we = Variable.wire ~default:gnd in
+  let mac_part a = reg spec ~enable:(io.we &: is a) (sel_bottom io.wdata 16) in
+  let mac = concat_msb [ mac_part Io_map.eth_mac0; mac_part Io_map.eth_mac1; mac_part Io_map.eth_mac2 ] in
+  let filter = reg spec ~enable:(io.we &: is Io_map.eth_filter) io.wdata.:(0) in
+  let to_us = Variable.reg spec ~width:1 in
+  let to_all = Variable.reg spec ~width:1 in
+  let wanted = ~:filter |: to_us.value |: to_all.value in
   let byte = rxd @: shift.value in
   let slot_full = mux write_slot.value (Array.to_list (Array.map full ~f:(fun f -> f.value))) in
   let release = io.we &: is Io_map.eth_rx in
@@ -106,6 +115,8 @@ let create ~clock ~clear (io : _ Io_port.t) (i : _ I.t) : _ O.t =
                    (rxd ==:. 3)
                    [ dibit <--. 0
                    ; count <--. 0
+                   ; to_us <--. 1
+                   ; to_all <--. 1
                    ; crc <--. 0xFFFF_FFFF
                    ; bad <--. 0
                    ; rx_sm.set_next Data
@@ -120,8 +131,12 @@ let create ~clock ~clear (io : _ Io_port.t) (i : _ I.t) : _ O.t =
                   if_
                     (bad.value
                      |: (count.value <:. 64)
-                     |: (crc.value <>:. 0xDEBB_20E3))
-                    [ when_ ~:(bad.value) [ bad_fcs <-- bad_fcs.value +:. 1 ] ]
+                     |: (crc.value <>:. 0xDEBB_20E3)
+                     |: ~:wanted)
+                    [ when_
+                        (~:(bad.value) &: wanted)
+                        [ bad_fcs <-- bad_fcs.value +:. 1 ]
+                    ]
                     [ if_
                         slot_full
                         [ dropped <-- dropped.value +:. 1 ]
@@ -138,6 +153,18 @@ let create ~clock ~clear (io : _ Io_port.t) (i : _ I.t) : _ O.t =
                     [ byte_we <-- (~:(bad.value) &: ~:slot_full)
                     ; crc <-- crc_byte crc.value byte
                     ; count <-- count.value +:. 1
+                    ; (* The destination, as it comes: ours, or broadcast? *)
+                      when_
+                        (count.value <:. 6)
+                        [ when_
+                            (byte
+                             <>: mux
+                                   (sel_bottom count.value 3)
+                                   (List.init 6 ~f:(fun k ->
+                                      mac.:[47 - (8 * k), 40 - (8 * k)])))
+                            [ to_us <--. 0 ]
+                        ; when_ (byte <>:. 0xFF) [ to_all <--. 0 ]
+                        ]
                     ; when_ (count.value ==:. (1 lsl slot_bits) - 1) [ bad <--. 1 ]
                     ]
                 ]
@@ -154,6 +181,7 @@ let create ~clock ~clear (io : _ Io_port.t) (i : _ I.t) : _ O.t =
              &: ~:(bad.value)
              &: (count.value >=:. 64)
              &: (crc.value ==:. 0xDEBB_20E3)
+             &: wanted
              &: ~:slot_full
              &: (write_slot.value ==:. n)
            in
