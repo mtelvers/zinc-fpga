@@ -16,6 +16,8 @@ let () =
   | exception Sd.Error e -> Printf.printf "init failed: %s\n" e
   | hc ->
     Printf.printf "initialised: %s\n%!" (if hc then "SDHC/SDXC" else "standard capacity");
+    let total = Sd.blocks () in
+    Printf.printf "capacity: %d blocks (%d MB)\n%!" total (total / 2048);
     let b = Bytes.create Sd.block_size in
     Sd.read_block 0 b;
     Printf.printf

@@ -145,6 +145,27 @@ let read_block ?(off = 0) block buf =
   deselect ~fast:!fast
 ;;
 
+(* The card's capacity in blocks, from its CSD register (CMD9): version 2
+   (SDHC/SDXC) gives C_SIZE, the number of 512 KB units less one. *)
+let blocks () =
+  select ~fast:!fast;
+  let r = command 9 0 in
+  if r <> 0
+  then (
+    deselect ~fast:!fast;
+    error "CMD9: %#x" r);
+  let rec token n =
+    let t = transfer 0xFF in
+    if t = 0xFE then () else if n = 0 then error "CSD: no data" else token (n - 1)
+  in
+  token 100_000;
+  let csd = Array.of_list (read_bytes 18) in
+  deselect ~fast:!fast;
+  if csd.(0) lsr 6 <> 1 then error "CSD version %d: not an SDHC/SDXC card" ((csd.(0) lsr 6) + 1);
+  let c_size = ((csd.(7) land 0x3F) lsl 16) lor (csd.(8) lsl 8) lor csd.(9) in
+  (c_size + 1) * 1024
+;;
+
 (* Write [buf] at [off] to a block. *)
 let write_block ?(off = 0) block buf =
   select ~fast:!fast;
