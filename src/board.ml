@@ -156,6 +156,7 @@ let no_dram =
 let create_with
   ?(clocks_per_bit = 868)
   ?(timeout = 10_000_000)
+  ?(phy_reset_cycles = 500_000)
   ~layout
   ~memory
   ?dram
@@ -266,6 +267,18 @@ let create_with
       }
   in
   let core = machine.core in
+  (* The Ethernet PHY is held in reset for [phy_reset_cycles] (10 ms at
+     50 MHz) after ours, with its reference clock running: the LAN8720A
+     wants 100 us or more, and released at once it once wedged until the
+     board was power-cycled. Until the FPGA is configured, the pin's pull-up
+     lets the PHY run without a clock; this resets it properly after. *)
+  let phy_out_of_reset =
+    let bits = Int.ceil_log2 (phy_reset_cycles + 1) in
+    let count =
+      Signal.reg_fb spec ~width:bits ~f:(fun c -> mux2 (c ==:. phy_reset_cycles) c (c +:. 1))
+    in
+    Signal.reg spec (count ==:. phy_reset_cycles)
+  in
   let io =
     Io.create ~clock:i.clock ~clear:reset core { ps2_clk = i.ps2_clk
       ; ps2_data = i.ps2_data
@@ -514,7 +527,7 @@ let create_with
     ; sd_sck = io.sd_sck
     ; sd_cmd = io.sd_mosi
     ; sd_dat3 = io.sd_cs_n
-    ; eth_rstn = ~:reset
+    ; eth_rstn = phy_out_of_reset
     ; eth_txen = io.eth_tx_en
     ; eth_txd = io.eth_txd
     ; eth_refclk = gnd
