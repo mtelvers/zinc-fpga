@@ -10,6 +10,11 @@
    0x0102  console frames: counts frames (70 a second), read only
    0x0200  keyboard: read the next byte from the keyboard (PS/2 scan code
            set 2) as 0x100 + byte, or 0 if there's none
+   0x0300  SD card control: write bit 0 to select the card, bit 1 for the
+           fast clock (12.5 MHz; else 390 kHz); read: bit 0 is the
+           card-detect pin
+   0x0301  SD card data: write a byte to send it (and receive one); read
+           0x100 + the byte received once that's done, or 0 until then
    0x1000-0x17CF  the console's 2000 cells (80 x 25): character, colour,
                   background (see Console)
 
@@ -24,4 +29,6 @@ let console_origin = 0x0100
 let console_cursor = 0x0101
 let console_frame = 0x0102
 let keyboard = 0x0200
+let sd_control = 0x0300
+let sd_data = 0x0301
 let console_cells = 0x1000

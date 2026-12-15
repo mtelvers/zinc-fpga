@@ -101,7 +101,11 @@ let run
           Machine.create ~layout ?semispace_words ~memory:machine_memory { i with io_rdata }
         in
         let io =
-          Io.create ~clock:i.clock ~clear:i.clear o.core { ps2_clk = Signal.vdd; ps2_data = Signal.vdd }
+          Io.create ~clock:i.clock ~clear:i.clear o.core { ps2_clk = Signal.vdd
+          ; ps2_data = Signal.vdd
+          ; sd_miso = Signal.vdd
+          ; sd_card_detect = Signal.gnd
+          }
         in
         Signal.(io_rdata <== io.rdata);
         o)

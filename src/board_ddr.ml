@@ -19,6 +19,8 @@ module I = struct
     ; uart_rx : 'a [@rtlname "UART_TXD_IN"]
     ; ps2_clk : 'a [@rtlname "PS2_CLK"]
     ; ps2_data : 'a [@rtlname "PS2_DATA"]
+    ; sd_cd : 'a [@rtlname "SD_CD"]
+    ; sd_dat0 : 'a [@rtlname "SD_DAT0"]
     ; dram_clock : 'a
     ; dram_clear : 'a
     ; init_done : 'a
@@ -77,6 +79,8 @@ let create (i : _ I.t) : _ O.t =
       ; uart_rx = i.uart_rx
       ; ps2_clk = i.ps2_clk
       ; ps2_data = i.ps2_data
+      ; sd_cd = i.sd_cd
+      ; sd_dat0 = i.sd_dat0
       }
   in
   let bridge =

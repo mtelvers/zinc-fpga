@@ -5,7 +5,8 @@
    - the id and scratch registers
    - the text console on the VGA port (Console)
    - the keyboard: a PS/2 receiver (Ps2) and a FIFO of the bytes not read
-     yet; reading the keyboard register takes the oldest. *)
+     yet; reading the keyboard register takes the oldest
+   - the microSD slot, in SPI mode (Sd_spi). *)
 
 open! Base
 open Hardcaml
@@ -15,6 +16,8 @@ module I = struct
   type 'a t =
     { ps2_clk : 'a
     ; ps2_data : 'a
+    ; sd_miso : 'a
+    ; sd_card_detect : 'a
     }
   [@@deriving hardcaml]
 end
@@ -26,6 +29,9 @@ module O = struct
     ; blue : 'a [@bits 4]
     ; hsync : 'a
     ; vsync : 'a
+    ; sd_sck : 'a
+    ; sd_mosi : 'a
+    ; sd_cs_n : 'a
     ; rdata : 'a [@bits 32]
     }
   [@@deriving hardcaml]
@@ -36,7 +42,11 @@ let create ?(ps2_idle_cycles = 100_000) ~clock ~clear (core : _ Core.O.t) (i : _
   let spec = Reg_spec.create ~clock ~clear () in
   let is a = core.io_addr ==:. a in
   let scratch = reg spec ~enable:(core.io_we &: is Io_map.scratch) core.io_wdata in
-  let console = Console.create ~clock ~clear (Io_port.of_core core) in
+  let port = Io_port.of_core core in
+  let console = Console.create ~clock ~clear port in
+  let sd =
+    Sd_spi.create ~clock ~clear port { miso = i.sd_miso; card_detect = i.sd_card_detect }
+  in
   let key = Ps2.create ~idle_cycles:ps2_idle_cycles spec ~ps2_clk:i.ps2_clk ~ps2_data:i.ps2_data in
   let take_key = core.io_re &: is Io_map.keyboard in
   let keys =
@@ -67,6 +77,9 @@ let create ?(ps2_idle_cycles = 100_000) ~clock ~clear (core : _ Core.O.t) (i : _
   ; blue = console.blue
   ; hsync = console.hsync
   ; vsync = console.vsync
-  ; rdata = reg spec ~enable:core.io_re value |: console.rdata
+  ; sd_sck = sd.sck
+  ; sd_mosi = sd.mosi
+  ; sd_cs_n = sd.cs_n
+  ; rdata = reg spec ~enable:core.io_re value |: console.rdata |: sd.rdata
   }
 ;;

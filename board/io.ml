@@ -10,4 +10,6 @@ let console_origin = 0x0100
 let console_cursor = 0x0101
 let console_frame = 0x0102
 let keyboard = 0x0200
+let sd_control = 0x0300
+let sd_data = 0x0301
 let console_cells = 0x1000

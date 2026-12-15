@@ -59,6 +59,8 @@ module I = struct
     ; uart_rx : 'a [@rtlname "UART_TXD_IN"] (* named from the host's side *)
     ; ps2_clk : 'a [@rtlname "PS2_CLK"]
     ; ps2_data : 'a [@rtlname "PS2_DATA"]
+    ; sd_cd : 'a [@rtlname "SD_CD"]
+    ; sd_dat0 : 'a [@rtlname "SD_DAT0"] (* the card's data out in SPI mode *)
     }
   [@@deriving hardcaml]
 end
@@ -81,6 +83,10 @@ module O = struct
     ; vga_b : 'a [@bits 4] [@rtlname "VGA_B"]
     ; vga_hs : 'a [@rtlname "VGA_HS"]
     ; vga_vs : 'a [@rtlname "VGA_VS"]
+    ; sd_reset : 'a [@rtlname "SD_RESET"] (* low: the card is powered *)
+    ; sd_sck : 'a [@rtlname "SD_SCK"]
+    ; sd_cmd : 'a [@rtlname "SD_CMD"] (* data to the card in SPI mode *)
+    ; sd_dat3 : 'a [@rtlname "SD_DAT3"] (* chip select in SPI mode *)
     }
   [@@deriving hardcaml]
 end
@@ -254,7 +260,11 @@ let create_with
   in
   let core = machine.core in
   let io =
-    Io.create ~clock:i.clock ~clear:reset core { ps2_clk = i.ps2_clk; ps2_data = i.ps2_data }
+    Io.create ~clock:i.clock ~clear:reset core { ps2_clk = i.ps2_clk
+      ; ps2_data = i.ps2_data
+      ; sd_miso = i.sd_dat0
+      ; sd_card_detect = i.sd_cd
+      }
   in
   io_rdata <== io.rdata;
   let tx = Uart.Tx.create ~clocks_per_bit spec ~send:send.value ~data:(sel_top response.value 8) in
@@ -492,6 +502,10 @@ let create_with
     ; vga_b = io.blue
     ; vga_hs = io.hsync
     ; vga_vs = io.vsync
+    ; sd_reset = gnd
+    ; sd_sck = io.sd_sck
+    ; sd_cmd = io.sd_mosi
+    ; sd_dat3 = io.sd_cs_n
     }
   , { To_dram.mem_valid = machine.mem_valid
     ; mem_we = machine.mem_we
