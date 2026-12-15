@@ -265,6 +265,17 @@ let sd_image image =
   Bytes.to_string header ^ stream ^ String.make padding '\000'
 ;;
 
+(* The board's own DDR2 bring-up ('J'): None until it has finished; then
+   Error () if it failed, or each lane's (bitslip, delay). *)
+let ddr_init_result link =
+  let r = get_be32 (query link (packet 'J' ~address:0 ~data:0) ~bytes:4) 0 in
+  if r land (1 lsl 30) = 0
+  then None
+  else if r land (1 lsl 31) <> 0
+  then Some (Error ())
+  else Some (Ok [ r land 7, (r lsr 8) land 31; (r lsr 16) land 7, (r lsr 24) land 31 ])
+;;
+
 (* Load from the SD card's boot image: 'k', or '0' + the loader's error
    (see Zinc_fpga.Sd_boot). *)
 let load_from_sd link =

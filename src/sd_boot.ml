@@ -16,7 +16,7 @@
    [error] when [finished]: 0 done; 1 no card (CMD0); 2 not a version 2
    card (CMD8); 3 never ready (ACMD41); 4 not high capacity; 5 a read
    refused (CMD17); 6 no data token; 7 no 0xDA partition; 8 no "ZINC"
-   header. *)
+   header; 9 stopped by the board (no progress). *)
 
 open! Base
 open Hardcaml
@@ -25,6 +25,7 @@ open Signal
 module I = struct
   type 'a t =
     { start : 'a
+    ; abort : 'a (* give up: deselect the card and finish, error 9 *)
     ; full : 'a (* the board can't take a byte now *)
     ; miso : 'a
     }
@@ -345,6 +346,7 @@ let create ?slow_half ?fast_half ?(acmd41_tries = 1_000_000) ~clock ~clear (i : 
             ] )
         ; Finished, [ when_ i.start begin_ ]
         ]
+    ; when_ i.abort (fail 9)
     ];
   { O.active = active.value
   ; sck = engine.sck

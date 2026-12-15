@@ -150,6 +150,8 @@ let sd_errors =
   ; '6', "the card sent no data"
   ; '7', "no partition of type 0xDA"
   ; '8', "no ZINC image in the 0xDA partition"
+  ; 'T', "the load stopped (no progress for 2 s)"
+  ; 'M', "the load stopped: memory stayed busy for 2 s"
   ]
 ;;
 
@@ -160,10 +162,32 @@ let run ?(from_sd = false) byte globals =
        once after power-on (or after loading its bitstream). *)
     let board = Protocol.status link in
     let layout = if board.has_dram then Layout.ddr else Layout.bram in
+    (* The board brings its DDR2 up itself after a reset (about 0.1 s);
+       older bitstreams leave it to us. *)
+    let rec board_ready tries =
+      let s = Protocol.status link in
+      if s.dram_ready || tries = 0
+      then s.dram_ready
+      else (
+        Unix.sleepf 0.1;
+        board_ready (tries - 1))
+    in
     if board.has_dram && not board.dram_ready
-    then (
-      Stdio.eprintf "[zinc] initialising the DDR2\n%!";
-      Ddr_init.run ~verbose:false ~sleep_ms:(fun n -> Unix.sleepf (Float.of_int n /. 1000.)) link);
+    then
+      if board_ready 20
+      then (
+        match Protocol.ddr_init_result link with
+        | Some (Ok lanes) ->
+          Stdio.eprintf
+            "[zinc] the board brought up its DDR2 (%s)\n%!"
+            (String.concat
+               ~sep:", "
+               (List.mapi lanes ~f:(fun m (b, d) ->
+                  Printf.sprintf "lane %d: bitslip %d, delay %d" m b d)))
+        | Some (Error ()) | None -> ())
+      else (
+        Stdio.eprintf "[zinc] initialising the DDR2\n%!";
+        Ddr_init.run ~verbose:false ~sleep_ms:(fun n -> Unix.sleepf (Float.of_int n /. 1000.)) link);
     let image = image_of ~layout byte in
     link.send Protocol.reset_core;
     let t0 = Unix.gettimeofday () in

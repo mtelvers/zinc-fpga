@@ -28,6 +28,8 @@
         4 words at sp                                  -> 38 + 16 bytes
    'L'  load from the SD card (Sd_boot): its image is commands like these,
         run as if they'd come from the UART      -> 'k', or '0' + an error
+   'J'  the board's own DDR2 bring-up (Ddr_init_hw): its result, with bit
+        30 set once it has finished                    -> 4 bytes
    'P'  ping                                        -> "ZINC"
    'X'  reset the core, whatever it is doing (memory is left alone)
    'Y'  bulk code write: [data] words (1..65535) from [address] follow, 4 bytes
@@ -159,6 +161,8 @@ let create_with
   ?(clocks_per_bit = 868)
   ?(timeout = 10_000_000)
   ?(phy_reset_cycles = 500_000)
+  ?(ddr_init_delay = 4_000_000)
+  ?(load_watchdog = 100_000_000)
   ~layout
   ~memory
   ?dram
@@ -201,11 +205,14 @@ let create_with
   let from_sd = Variable.reg (Reg_spec.create ~clock:i.clock ~clear:reset ()) ~width:1 in
   let sd_take = Variable.wire ~default:gnd in
   let sd_fifo_full = Signal.wire 1 in
+  (* A load that makes no progress for [load_watchdog] cycles is given up:
+     the board answers 'M' if memory was busy all that while, else 'T'. *)
+  let load_abort = Signal.wire 1 in
   let sd_boot =
     Sd_boot.create
       ~clock:i.clock
       ~clear:reset
-      { start = load_start.value; full = sd_fifo_full; miso = i.sd_dat0 }
+      { start = load_start.value; abort = load_abort; full = sd_fifo_full; miso = i.sd_dat0 }
   in
   let sd_fifo =
     Fifo.create
@@ -262,6 +269,36 @@ let create_with
   let bulk_data = reg 32 in
   let peek_re = Variable.wire ~default:gnd in
   let csr_start = Variable.wire ~default:gnd in
+  (* With DDR2, the board brings it up itself (Ddr_init_hw), starting
+     [ddr_init_delay] cycles after reset; meanwhile 'W' and 'Q' mustn't be
+     used. *)
+  let ddr_init_owns = Signal.wire 1 in
+  let ddr_init =
+    if has_dram
+    then (
+      let bits = Int.ceil_log2 (ddr_init_delay + 1) in
+      let count =
+        Signal.reg_fb spec ~width:bits ~f:(fun c -> mux2 (c ==:. ddr_init_delay) c (c +:. 1))
+      in
+      let start = Signal.reg spec (count ==:. ddr_init_delay -  1) in
+      Ddr_init_hw.create
+        ~clock:i.clock
+        ~clear:reset
+        { start
+        ; abort = csr_start.value
+        ; csr_done = dram.csr_done
+        ; csr_rdata = dram.csr_rdata
+        })
+    else
+      { Ddr_init_hw.O.csr_start = gnd
+      ; csr_we = gnd
+      ; csr_addr = zero 32
+      ; csr_wdata = zero 32
+      ; active = gnd
+      ; finished = gnd
+      ; result = zero 32
+      }
+  in
   let send = Variable.wire ~default:gnd in
   let command = sel_top packet.value 8 in
   let address = packet.value.:[63, 32] in
@@ -305,6 +342,7 @@ let create_with
      wants 100 us or more, and released at once it once wedged until the
      board was power-cycled. Until the FPGA is configured, the pin's pull-up
      lets the PHY run without a clock; this resets it properly after. *)
+  ddr_init_owns <== (ddr_init.active &: ~:(csr_start.value));
   let phy_out_of_reset =
     let bits = Int.ceil_log2 (phy_reset_cycles + 1) in
     let count =
@@ -334,6 +372,16 @@ let create_with
     ]
   in
   let done_ = [ received <--. 0; sm.set_next Receive ] in
+  let stalled =
+    let bits = Int.ceil_log2 (load_watchdog + 1) in
+    Signal.reg_fb spec ~width:bits ~f:(fun c ->
+      mux2
+        (~:(from_sd.value) |: sd_take.value |: sd_boot.valid)
+        (zero bits)
+        (mux2 (c ==:. load_watchdog) c (c +:. 1)))
+    ==:. load_watchdog
+  in
+  load_abort <== stalled;
   let status =
     (concat_msb
     [ of_bool has_dram
@@ -479,6 +527,11 @@ let create_with
                   , [ received <--. 0; await_count <--. 0; sm.set_next Await ] )
                 ; char 'X', [ core_reset <-- vdd ] @ done_
                 ; char 'L', [ load_start <-- vdd; from_sd <--. 1 ] @ done_
+                ; ( char 'J'
+                  , [ received <--. 0 ]
+                    @ reply
+                        ~bytes:4
+                        (ddr_init.result |: sll (uresize ddr_init.finished 32) 30) )
                 ; char 'W', [ csr_start <-- vdd; received <--. 0; sm.set_next Register ]
                 ; char 'Q', [ csr_start <-- vdd; received <--. 0; sm.set_next Register ]
                 ; ( char 'P'
@@ -488,7 +541,7 @@ let create_with
             ; (* Unknown command: drop it. *)
               when_
                 (List.fold
-                   [ 'C'; 'D'; 'R'; 'G'; 'K'; 'M'; 'B'; 'S'; 'P'; 'X'; 'W'; 'Q'; 'Y'; 'Z'; 'A'; 'L' ]
+                   [ 'C'; 'D'; 'R'; 'G'; 'K'; 'M'; 'B'; 'S'; 'P'; 'X'; 'W'; 'Q'; 'Y'; 'Z'; 'A'; 'L'; 'J' ]
                    ~init:vdd
                    ~f:(fun acc c -> acc &: (command <>: char c)))
                 done_
@@ -538,6 +591,10 @@ let create_with
             ; sm.set_next Respond
             ] )
         ]
+    ; when_
+        stalled
+        ([ from_sd <--. 0; bulk_pending <--. 0 ]
+         @ reply ~bytes:1 (mux2 machine.busy (char 'M') (char 'T')))
     ];
   let shown = mux2 display_set.value display.value steps.value in
   let seven = Seven_seg.create spec shown in
@@ -582,10 +639,11 @@ let create_with
     ; mem_we = machine.mem_we
     ; mem_addr = machine.mem_addr
     ; mem_wdata = machine.mem_wdata
-    ; csr_start = csr_start.value
-    ; csr_we = command ==: char 'W'
-    ; csr_addr = address
-    ; csr_wdata = data
+    ; csr_start = csr_start.value |: ddr_init.csr_start
+    ; (* The host's access wins (and stops the bring-up). *)
+      csr_we = mux2 ddr_init_owns ddr_init.csr_we (command ==: char 'W')
+    ; csr_addr = mux2 ddr_init_owns ddr_init.csr_addr address
+    ; csr_wdata = mux2 ddr_init_owns ddr_init.csr_wdata data
     } )
 ;;
 

@@ -10,46 +10,7 @@
 
 open! Base
 
-(* Control registers (byte addresses). *)
-let init_done = 0x0000
-let phy_rst = 0x0800
-let dly_sel = 0x0804
-let rdly_dq_rst = 0x0814
-let rdly_dq_inc = 0x0818
-let rdly_dq_bitslip_rst = 0x081c
-let rdly_dq_bitslip = 0x0820
-let rdphase = 0x082c
-let wrphase = 0x0830
-let dfii_control = 0x1000
-
-(* DFII phase p's registers. *)
-let pi p n = 0x1004 + (p * 0x18) + (n * 4)
-let command p = pi p 0
-let command_issue p = pi p 1
-let address p = pi p 2
-let baddress p = pi p 3
-let wrdata p = pi p 4
-let rddata p = pi p 5
-
-(* DFII control and command bits. *)
-let sel = 0x01
-let cke = 0x02
-let odt = 0x04
-let reset_n = 0x08
-let cs = 0x01
-let we = 0x02
-let cas = 0x04
-let ras = 0x08
-let cmd_wrdata = 0x10
-let cmd_rddata = 0x20
-
-(* From sdram_phy.h: reads on phase 1, writes on phase 0; 32 delay taps
-   and 8 bitslips; two byte lanes (modules). *)
-let rd_phase = 1
-let wr_phase = 0
-let delays = 32
-let bitslips = 8
-let modules = 2
+open Zinc_isa.Litedram
 
 let packet c ~address ~data = Protocol.packet c ~address ~data
 
@@ -69,26 +30,10 @@ let issue link p ~a ~ba cmd =
 ;;
 
 
-(* init_sequence() from sdram_phy.h; cdelay()s become sleeps. *)
-let init_sequence ~sleep_ms link =
-  let mrs = ras lor cas lor we lor cs in
-  write link (address 0) 0;
-  write link (baddress 0) 0;
-  write link dfii_control (cke lor odt lor reset_n);
-  sleep_ms 10;
-  issue link 0 ~a:0x400 ~ba:0 (ras lor we lor cs) (* precharge all *);
-  issue link 0 ~a:0 ~ba:3 mrs (* EMR3 *);
-  issue link 0 ~a:0 ~ba:2 mrs (* EMR2 *);
-  issue link 0 ~a:0 ~ba:1 mrs (* EMR *);
-  issue link 0 ~a:0x532 ~ba:0 mrs (* MR: reset DLL, CL=3, BL=4 *);
-  sleep_ms 1;
-  issue link 0 ~a:0x400 ~ba:0 (ras lor we lor cs);
-  issue link 0 ~a:0 ~ba:0 (ras lor cas lor cs) (* auto refresh *);
-  issue link 0 ~a:0 ~ba:0 (ras lor cas lor cs);
-  issue link 0 ~a:0x432 ~ba:0 mrs (* MR: CL=3, BL=4 *);
-  sleep_ms 1;
-  issue link 0 ~a:0x380 ~ba:1 mrs (* EMR: OCD default *);
-  issue link 0 ~a:0 ~ba:1 mrs (* EMR: OCD exit *)
+let steps ~sleep_ms link =
+  List.iter ~f:(function
+    | Write (a, v) -> write link a v
+    | Wait_ms n -> sleep_ms n)
 ;;
 
 (* Write a random burst to column 0 of the open row and read it back:
@@ -96,8 +41,8 @@ let init_sequence ~sleep_ms link =
 let check_burst link rng =
   let words = List.init 2 ~f:(fun _ -> Random.State.bits rng land 0xFFFF_FFFF) in
   List.iteri words ~f:(fun p w -> write link (wrdata p) w);
-  issue link wr_phase ~a:0 ~ba:0 (cas lor we lor cs lor cmd_wrdata);
-  issue link rd_phase ~a:0 ~ba:0 (cas lor cs lor cmd_rddata);
+  steps ~sleep_ms:ignore link burst_write;
+  steps ~sleep_ms:ignore link burst_read;
   let got = List.init 2 ~f:(fun p -> read link (rddata p)) in
   Array.init 8 ~f:(fun k ->
     let p = k / 4
@@ -124,9 +69,7 @@ let best_window passes =
    belongs to lane k mod 2 (16-bit beats, low byte lane 0). *)
 let read_leveling ?(verbose = true) link =
   let rng = Random.State.make [| 42 |] in
-  issue link 0 ~a:0 ~ba:0 (ras lor cs) (* activate bank 0, row 0 *);
-  write link dly_sel ((1 lsl modules) - 1);
-  write link rdly_dq_bitslip_rst 1;
+  steps ~sleep_ms:ignore link leveling_start;
   let results =
     Array.init bitslips ~f:(fun b ->
       if b > 0 then write link rdly_dq_bitslip 1;
@@ -175,20 +118,12 @@ let read_leveling ?(verbose = true) link =
     for _ = 1 to d do
       write link rdly_dq_inc 1
     done);
-  write link dly_sel 0;
-  issue link 0 ~a:0x400 ~ba:0 (ras lor we lor cs) (* precharge all *)
+  ()
 ;;
 
 (* The whole bring-up. [sleep_ms] waits (the host library has no Unix). *)
 let run ?verbose ~sleep_ms link =
-  write link rdphase rd_phase;
-  write link wrphase wr_phase;
-  write link dfii_control (cke lor odt lor reset_n) (* software control *);
-  write link phy_rst 1;
-  sleep_ms 1;
-  write link phy_rst 0;
-  init_sequence ~sleep_ms link;
+  steps ~sleep_ms link start;
   read_leveling ?verbose link;
-  write link dfii_control (sel lor cke lor odt lor reset_n) (* hardware control *);
-  write link init_done 1
+  steps ~sleep_ms link finish
 ;;
