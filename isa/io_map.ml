@@ -14,6 +14,9 @@
            too (the board's 'R' 6)
    0x0104  tty: write a character to the console's terminal (Console);
            read 1 while there's room for one
+   0x0105  tty input: while stdio is 1, the keyboard's line editor
+           (Line_editor) has the keyboard; read 0x100 + the next character
+           of a line ended with Enter, or 0
    0x0106  tty colour: the terminal's colour and background (as a cell's
            bits 15-8), light grey on black at reset
    0x0200  keyboard: read the next byte from the keyboard (PS/2 scan code
@@ -49,6 +52,7 @@ let console_cursor = 0x0101
 let console_frame = 0x0102
 let stdio = 0x0103
 let tty = 0x0104
+let tty_in = 0x0105
 let tty_colour = 0x0106
 let keyboard = 0x0200
 let sd_control = 0x0300

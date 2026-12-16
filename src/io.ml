@@ -55,13 +55,16 @@ let create ?(ps2_idle_cycles = 100_000) ~clock ~clear (core : _ Core.O.t) (i : _
       (mux2 i.stdio_set i.stdio_value (lsb core.io_wdata))
   in
   let port = Io_port.of_core core in
-  let console = Console.create ~clock ~clear port in
+  let echo_valid = Signal.wire 1
+  and echo_data = Signal.wire 8 in
+  let console = Console.create ~echo_valid ~echo_data ~clock ~clear port in
   let sd =
     Sd_spi.create ~clock ~clear port { miso = i.sd_miso; card_detect = i.sd_card_detect }
   in
   let key = Ps2.create ~idle_cycles:ps2_idle_cycles spec ~ps2_clk:i.ps2_clk ~ps2_data:i.ps2_data in
   let eth = Ethernet.create ~clock ~clear port i.eth in
-  let take_key = core.io_re &: is Io_map.keyboard in
+  let editor_take = Signal.wire 1 in
+  let take_key = (core.io_re &: is Io_map.keyboard) |: editor_take in
   let keys =
     Fifo.create
       ~showahead:true
@@ -73,6 +76,19 @@ let create ?(ps2_idle_cycles = 100_000) ~clock ~clear (core : _ Core.O.t) (i : _
       ~rd:take_key
       ()
   in
+  (* While the console is stdio, the line editor has the keyboard. *)
+  let editor =
+    Line_editor.create
+      ~clock
+      ~clear
+      ~enable:stdio
+      ~key_valid:~:(keys.empty)
+      ~key_byte:keys.q
+      ~take:(core.io_re &: is Io_map.tty_in)
+  in
+  editor_take <== editor.take_key;
+  echo_valid <== editor.echo_valid;
+  echo_data <== editor.echo_data;
   let value =
     mux2
       (is Io_map.id)
@@ -83,7 +99,10 @@ let create ?(ps2_idle_cycles = 100_000) ~clock ~clear (core : _ Core.O.t) (i : _
          (mux2
             (is Io_map.keyboard)
             (mux2 keys.empty (zero 32) (of_int ~width:24 1 @: keys.q))
-            (mux2 (is Io_map.stdio) (uresize stdio 32) (zero 32))))
+            (mux2
+               (is Io_map.stdio)
+               (uresize stdio 32)
+               (mux2 (is Io_map.tty_in) editor.value (zero 32)))))
   in
   { O.red = console.red
   ; green = console.green

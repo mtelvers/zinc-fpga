@@ -685,3 +685,31 @@
    (with-stdout-to
     %{targets}
     (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))
+
+(rule
+ (targets input_test.byte)
+ (deps input_test.ml)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   v=0
+   (run
+    %{bin:ocamlc}
+    -use-runtime
+    %{dep:../../tools/i686/ocamlrund}
+    %{deps}
+    -o
+    %{targets}))))
+
+(rule
+ (targets input_test.trace)
+ (deps input_test.byte input_test.stdin)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   t=2,v=0
+   (with-stdin-from
+    input_test.stdin
+    (with-stdout-to
+     %{targets}
+     (run %{dep:../../tools/i686/ocamlrund} ././input_test.byte))))))

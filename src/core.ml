@@ -301,6 +301,9 @@ module State = struct
     | Tp_byte
     | Tp_wait
     | Tp_room
+    | In_poll
+    | In_got
+    | In_store
     | Floatblock_element
     | Floatblock_lo
     | Floatblock_hi
@@ -674,7 +677,7 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   let lx_ret = vreg ~width:2 in
   (* Channel primitives on the console: which (0 flush, 1 a character, 2
      bytes from memory) and how many arguments, for the host if not. *)
-  let ch_kind = vreg ~width:2 in
+  let ch_kind = vreg ~width:3 (* and 3 a character in, 4 bytes in *) in
   let ch_nargs = reg () in
   (* caml_hash (runtime/hash.c): the rolling hash, values still to count,
      queue limit and positions (the queue is scratch space at [heap]), the
@@ -1265,6 +1268,9 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                  (arg ==:. Primitive.id Ml_flush)
                  [ ch_kind <--. 0; ch_nargs <--. 1; p_pop <--. 0; sm.set_next Ch_mode ]
             @@ elif
+                 (arg ==:. Primitive.id Ml_input_char)
+                 [ ch_kind <--. 3; ch_nargs <--. 1; p_pop <--. 0; sm.set_next Ch_mode ]
+            @@ elif
                  (arg ==:. Primitive.id Ba_dim_1)
                  (* The length, field 3 (of a view too). *)
                  (load_late (word_of accu.value +:. 3) @ [ pc <-- pc.value +:. 2 ])
@@ -1494,9 +1500,9 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
       ]
     ; [ ( op C_CALL4
         , [ if_
-              (is_primitive arg Primitive.[ Ml_output; Ml_output_bytes ])
+              (is_primitive arg Primitive.[ Ml_output; Ml_output_bytes; Ml_input ])
               (* (channel, buf, ofs, len) *)
-              [ ch_kind <--. 2
+              [ ch_kind <-- mux2 (arg ==:. Primitive.id Ml_input) (of_int ~width:3 4) (of_int ~width:3 2)
               ; ch_nargs <--. 4
               ; p_pop <--. 3
               ; p_b <-- stk
@@ -3011,11 +3017,51 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
             ] )
         ; ( Ch_fd
           , let fd = long_val data_q in
+            let input = ch_kind.value >=:. 3 in
             [ if_
-                ((fd ==:. 1) |: (fd ==:. 2))
-                [ if_ (ch_kind.value ==:. 0) ([ accu <-- val_unit ] @ next 2) [ sm.set_next Tp_next ] ]
+                (mux2 input (fd ==:. 0) ((fd ==:. 1) |: (fd ==:. 2)))
+                [ if_ (ch_kind.value ==:. 0) ([ accu <-- val_unit ] @ next 2)
+                  @@ elif
+                       (ch_kind.value ==:. 4 &: (p_count.value ==:. 0))
+                       ([ accu <-- val_int 0; sp <-- sp.value +:. 3 ] @ next 2)
+                  @@ elif input [ p_c <--. 0; sm.set_next In_poll ]
+                       [ sm.set_next Tp_next ]
+                ]
                 (host_call ~nargs:ch_nargs.value ~length:2)
             ] )
+        ; In_poll, [ io_re <-- vdd; io_addr <--. Io_map.tty_in; sm.set_next In_got ]
+        ; ( In_got
+          , (* A character, or none yet: wait for the first, but after that
+               return what's there. *)
+            [ if_
+                i.io_rdata.:(8)
+                [ byte_value <-- sel_bottom i.io_rdata 8
+                ; if_
+                    (ch_kind.value ==:. 3)
+                    ([ accu <-- val_long (uresize (sel_bottom i.io_rdata 8) w) ] @ next 2)
+                    [ data_raddr <-- word_of p_addr.value; sm.set_next In_store ]
+                ]
+                [ if_
+                    (p_c.value ==:. 0)
+                    [ sm.set_next In_poll ]
+                    ([ accu <-- val_long p_c.value; sp <-- sp.value +:. 3 ] @ next 2)
+                ]
+            ] )
+        ; ( In_store
+          , let lane = sel_bottom p_addr.value 2 in
+            let merged =
+              concat_lsb
+                (List.init 4 ~f:(fun k ->
+                   mux2 (lane ==:. k) byte_value.value data_q.:[(8 * k) + 7, 8 * k]))
+            in
+            write (word_of p_addr.value) merged
+            @ [ p_addr <-- p_addr.value +:. 1
+              ; p_c <-- p_c.value +:. 1
+              ; if_
+                  (p_c.value +:. 1 ==: p_count.value)
+                  ([ accu <-- val_long (p_c.value +:. 1); sp <-- sp.value +:. 3 ] @ next 2)
+                  [ sm.set_next In_poll ]
+              ] )
         ; ( Tp_next
           , [ if_
                 (p_count.value ==:. 0)

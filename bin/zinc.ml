@@ -1,10 +1,13 @@
 (* zinc: run OCaml bytecode on the ZINC core on the Nexys A7.
 
-     zinc run prog.byte [--sd] [--global N]...
+     zinc run prog.byte [--sd] [--console] [--global N]...
      zinc image prog.byte prog.img
      zinc ping
 
-   [--sd] loads the program from the SD card's boot image instead of over
+   [--console] makes the board's console and keyboard the program's stdin,
+   stdout and stderr (for the channel primitives the core does itself;
+   the rest still come here). [--sd] loads the program from the SD card's
+   boot image instead of over
    the UART (it must be [prog.byte]'s: see [zinc image] and
    tools/sd-write-image.sh); [image] makes that image, for the DDR2
    board.
@@ -160,7 +163,7 @@ let sd_errors =
   ]
 ;;
 
-let run ?(from_sd = false) byte globals =
+let run ?(from_sd = false) ?(console = false) byte globals =
   with_board (fun link timeout ->
     connect link;
     (* A DDR2 board has the big layout, and its memory needs initialising
@@ -214,6 +217,7 @@ let run ?(from_sd = false) byte globals =
     let words = if from_sd then 0 else Array.length image.code + List.length image.data in
     timeout := 5.0 +. (Float.of_int (words * 9 * 10) /. 2_000_000.);
     if not (Protocol.ping link) then failwith "board didn't answer after loading";
+    link.send (Protocol.set Stdio (Bool.to_int console));
     Stdio.eprintf
       "[zinc] loaded %s in %.2fs\n%!"
       (if from_sd then "from the SD card" else "over the UART")
@@ -434,8 +438,10 @@ let ping () =
 let usage () =
   Stdio.eprintf
     "usage:\n\
-    \  zinc run PROG.byte [--sd] [-g N]...  load and run (--sd: from the SD card's\n\
-    \                                       image); print global slot N afterwards\n\
+    \  zinc run PROG.byte [--sd] [--console] [-g N]...\n\
+    \                                       load and run (--sd: from the SD card's\n\
+    \                                       image; --console: stdio on the board's\n\
+    \                                       screen and keyboard); print global slot N\n\
     \  zinc image PROG.byte IMAGE           write PROG.byte's SD card boot image\n\
     \  zinc ping                            check that the board answers\n";
   Stdlib.exit 2
@@ -449,13 +455,14 @@ let () =
     Stdio.Out_channel.write_all out ~data:(Protocol.sd_image image)
   | "run" :: byte :: rest ->
     let from_sd = List.mem rest "--sd" ~equal:String.equal in
+    let console = List.mem rest "--console" ~equal:String.equal in
     let rec globals = function
       | [] -> []
-      | "--sd" :: rest -> globals rest
+      | ("--sd" | "--console") :: rest -> globals rest
       | ("-g" | "--global") :: n :: rest -> Int.of_string n :: globals rest
       | _ -> usage ()
     in
     let globals = globals rest in
-    Stdlib.exit (run ~from_sd byte globals)
+    Stdlib.exit (run ~from_sd ~console byte globals)
   | _ -> usage ()
 ;;

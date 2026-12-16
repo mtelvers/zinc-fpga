@@ -88,6 +88,8 @@ type t =
   | Ml_output_bytes
   | Ml_output_char
   | Ml_flush
+  | Ml_input_char (* fd 0: the console's line editor *)
+  | Ml_input
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
@@ -162,6 +164,8 @@ let name = function
   | Ml_output_bytes -> "caml_ml_output_bytes"
   | Ml_output_char -> "caml_ml_output_char"
   | Ml_flush -> "caml_ml_flush"
+  | Ml_input_char -> "caml_ml_input_char"
+  | Ml_input -> "caml_ml_input"
 ;;
 
 (* What the core passes as the first argument (otherwise the tables) when it

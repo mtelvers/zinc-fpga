@@ -100,6 +100,28 @@ let%expect_test "console: the standard library's output on the console, not the 
     |}]
 ;;
 
+let%expect_test "input: stdin from the console's keyboard, edited" =
+  let t =
+    Lockstep.run
+      ~layout:Zinc_isa.Layout.ddr
+      ~environment:(environment "input_test")
+      ~keyboard:"abc\bd\n12345\n"
+      ~byte:"programs/input_test.byte"
+      ~trace:"programs/input_test.trace"
+      ()
+  in
+  Stdio.print_s [%sexp (t.outcome : Lockstep.outcome)];
+  Stdio.printf "host output: %S, host calls: %d\n" t.output t.host_calls;
+  List.iter t.console ~f:(Stdio.printf "console|%s\n");
+  [%expect {|
+    (Matched (steps 4210))
+    host output: "", host calls: 25
+    console|abd
+    console|12345
+    console|first "abd"; then 6 bytes "12345\n"
+    |}]
+;;
+
 let%expect_test "loop: while loop over refs" =
   let t = run "loop" in
   Stdio.print_s [%sexp (Lockstep.main_module t () : Heap.value)];

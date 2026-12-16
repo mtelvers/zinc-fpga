@@ -38,6 +38,7 @@ type register =
   | Globals
   | Display
   | Host_heap
+  | Stdio (* 1: the program's stdin, stdout and stderr are the board's console *)
 
 let register_index = function
   | Sp -> 0
@@ -46,6 +47,7 @@ let register_index = function
   | Globals -> 3
   | Display -> 4
   | Host_heap -> 5
+  | Stdio -> 6
 ;;
 
 let be32 v =

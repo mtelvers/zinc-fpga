@@ -73,6 +73,7 @@ let run
   ?semispace_words
   ?(memory = Bram)
   ?environment
+  ?(keyboard = "")
   ~byte
   ~trace
   ()
@@ -95,6 +96,8 @@ let run
   let sim =
     Sim.create
       ~config:Cyclesim.Config.trace_all
+      (* The keyboard's pins are extra inputs, not Machine.I's. *)
+      ~circuit_config:{ Circuit.Config.default with port_checks = Relaxed }
       (fun (i : _ Machine.I.t) ->
         (* The machine with the board's I/O registers, as on the board. *)
         let io_rdata = Signal.wire 32 in
@@ -102,8 +105,12 @@ let run
           Machine.create ~layout ?semispace_words ~memory:machine_memory { i with io_rdata }
         in
         let io =
-          Io.create ~clock:i.clock ~clear:i.clear o.core { ps2_clk = Signal.vdd
-          ; ps2_data = Signal.vdd
+          Io.create
+            ~clock:i.clock
+            ~clear:i.clear
+            o.core
+            { ps2_clk = Signal.input "ps2_clk" 1
+            ; ps2_data = Signal.input "ps2_data" 1
           ; sd_miso = Signal.vdd
           ; sd_card_detect = Signal.gnd
           ; eth = { crs_dv = Signal.gnd; rxd = Signal.zero 2; rx_er = Signal.gnd }
@@ -213,8 +220,45 @@ let run
   in
   let i = Cyclesim.inputs sim in
   let o = (Cyclesim.outputs sim).core in
+  (* The keyboard: [keyboard] typed as PS/2 frames (scan code set 2, each
+     key's make code then F0 and the code again), a bit every 32 cycles. *)
+  let ps2_clk = Cyclesim.in_port sim "ps2_clk"
+  and ps2_data = Cyclesim.in_port sim "ps2_data" in
+  let ps2_levels =
+    let code c =
+      match c with
+      | '\n' -> 0x5A
+      | '\b' -> 0x66
+      | ' ' -> 0x29
+      | c ->
+        (match List.find Line_editor.keys ~f:(fun (_, p, _) -> Char.equal p c) with
+         | Some (k, _, _) -> k
+         | None -> failwith (Printf.sprintf "lockstep keyboard: no key for %C" c))
+    in
+    let frame b =
+      let bits = List.init 8 ~f:(fun n -> (b lsr n) land 1 = 1) in
+      let parity = not (List.count bits ~f:Fn.id % 2 = 1) in
+      (* Each bit: data set, clock high then low, 16 cycles each. *)
+      List.concat_map ((false :: bits) @ [ parity; true ]) ~f:(fun d ->
+        List.init 16 ~f:(fun _ -> true, d) @ List.init 16 ~f:(fun _ -> false, d))
+      @ List.init 200 ~f:(fun _ -> true, true)
+    in
+    String.to_list keyboard
+    |> List.concat_map ~f:(fun c ->
+      let k = code c in
+      [ k; 0xF0; k ])
+    |> List.concat_map ~f:frame
+    |> Queue.of_list
+  in
   let cycle () =
     service_backing ();
+    (match Queue.dequeue ps2_levels with
+     | Some (c, d) ->
+       ps2_clk := Bits.of_bool c;
+       ps2_data := Bits.of_bool d
+     | None ->
+       ps2_clk := Bits.vdd;
+       ps2_data := Bits.vdd);
     Cyclesim.cycle sim
   in
   i.init_sp := to_bits (Layout.stack_top layout);
