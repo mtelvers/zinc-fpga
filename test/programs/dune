@@ -615,3 +615,28 @@
    (with-stdout-to
     %{targets}
     (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))
+
+(rule
+ (targets blocks_test.byte)
+ (deps blocks_test.ml)
+ (action
+  (run
+   %{bin:ocamlc}
+   -nopervasives
+   -nostdlib
+   -I
+   %{ocaml_where}
+   %{deps}
+   -o
+   %{targets})))
+
+(rule
+ (targets blocks_test.trace)
+ (deps blocks_test.byte)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   t=2,v=0
+   (with-stdout-to
+    %{targets}
+    (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))

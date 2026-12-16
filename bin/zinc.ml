@@ -117,13 +117,18 @@ let flag name =
 
 let debug = flag "ZINC_DEBUG"
 
-(* [byte]'s image for [layout], kept in [byte].image-LAYOUT and used again
+(* [byte]'s image for [layout], kept in [byte].image-KEY and used again
    while that's newer than [byte]: building the toplevel's takes seconds on
    the Pi. *)
 let image_of ~(layout : Layout.t) byte =
-  let cache =
-    Printf.sprintf "%s.image-%d" byte (Hashtbl.hash (Stdlib.Marshal.to_string layout []))
+  (* Keyed by the layout and the hardware's primitives too: an image built
+     before a primitive moved into the core would still call the host. *)
+  let key =
+    Stdlib.Marshal.to_string
+      (layout, List.map Primitive.all ~f:Primitive.name, Primitive.Boxed.base)
+      []
   in
+  let cache = Printf.sprintf "%s.image-%s" byte (Stdlib.Digest.to_hex (Stdlib.Digest.string key)) in
   let mtime f = (Unix.stat f).st_mtime in
   match
     if Stdlib.Sys.file_exists cache && Float.( >= ) (mtime cache) (mtime byte)

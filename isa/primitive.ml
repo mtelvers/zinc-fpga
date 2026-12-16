@@ -63,6 +63,21 @@ type t =
   | Ephe_set_data
   | Ephe_unset_data
   | Ephe_blit_data
+  (* Blocks, arrays and atomics; float arrays go to the host. *)
+  | Obj_dup
+  | Array_make
+  | Make_vect
+  | Array_sub
+  | Array_fill
+  | Atomic_load_field
+  | Atomic_fetch_add_field
+  | Atomic_cas_field
+  (* Bytes in place, and byte bigarrays (kinds int8, uint8 and char; not
+     views); other kinds go to the host. *)
+  | Fill_bytes
+  | Ba_dim_1
+  | Ba_set_1
+  | Ba_unsafe_set_1
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
@@ -119,6 +134,18 @@ let name = function
   | Ephe_set_data -> "caml_ephe_set_data"
   | Ephe_unset_data -> "caml_ephe_unset_data"
   | Ephe_blit_data -> "caml_ephe_blit_data"
+  | Obj_dup -> "caml_obj_dup"
+  | Array_make -> "caml_array_make"
+  | Make_vect -> "caml_make_vect"
+  | Array_sub -> "caml_array_sub"
+  | Array_fill -> "caml_array_fill"
+  | Atomic_load_field -> "caml_atomic_load_field"
+  | Atomic_fetch_add_field -> "caml_atomic_fetch_add_field"
+  | Atomic_cas_field -> "caml_atomic_cas_field"
+  | Fill_bytes -> "caml_fill_bytes"
+  | Ba_dim_1 -> "caml_ba_dim_1"
+  | Ba_set_1 -> "caml_ba_set_1"
+  | Ba_unsafe_set_1 -> "caml_ba_unsafe_set_1"
 ;;
 
 let id t = Option.value_exn (List.findi all ~f:(fun _ p -> equal p t)) |> fst

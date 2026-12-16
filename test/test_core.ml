@@ -57,6 +57,26 @@ let%expect_test "io: zinc_io_read and zinc_io_write on the test registers" =
     |}]
 ;;
 
+let%expect_test "blocks: array, block, atomic, bytes and byte-bigarray primitives" =
+  let t = run ~layout:Zinc_isa.Layout.ddr "blocks_test" in
+  Stdio.print_s [%sexp (Lockstep.main_module t ~depth:2 () : Heap.value)];
+  [%expect {|
+    ((Matched (steps 138)) (t.cycles 620))
+    (Block (tag 0)
+     (fields
+      ((Block (tag 0) (fields ((Int 7) (Int 7) (Int 9) (Int 9) (Int 7))))
+       (Block (tag 0) (fields ()))
+       (Block (tag 0) (fields ((Pointer 1496) (Pointer 1496) (Pointer 1496))))
+       (Opaque (tag 254)) (Block (tag 0) (fields ((Int 7) (Int 7) (Int 7))))
+       (Block (tag 0) (fields ((Int 7) (Int 7) (Int 9) (Int 9) (Int 7))))
+       (Block (tag 0) (fields ()))
+       (Block (tag 0) (fields ((Int 1) (Pointer 1532) (Int 3))))
+       (Block (tag 0) (fields ((Int 20) (Int 0)))) (Int 10) (Int 1) (Int 0)
+       (Int 20) (String aaazzzzaaa) (String aaazzzzaaa) (Opaque (tag 255))
+       (Int 6) (Int 202) (Int 1) (Opaque (tag 255)) (Opaque (tag 255)))))
+    |}]
+;;
+
 let%expect_test "loop: while loop over refs" =
   let t = run "loop" in
   Stdio.print_s [%sexp (Lockstep.main_module t () : Heap.value)];
