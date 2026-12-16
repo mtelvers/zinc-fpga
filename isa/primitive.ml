@@ -78,6 +78,10 @@ type t =
   | Ba_dim_1
   | Ba_set_1
   | Ba_unsafe_set_1
+  (* ocamllex's automata (runtime/lexing.c). An empty token goes to the host
+     to raise Failure. *)
+  | Lex_engine
+  | New_lex_engine
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
@@ -146,7 +150,13 @@ let name = function
   | Ba_dim_1 -> "caml_ba_dim_1"
   | Ba_set_1 -> "caml_ba_set_1"
   | Ba_unsafe_set_1 -> "caml_ba_unsafe_set_1"
+  | Lex_engine -> "caml_lex_engine"
+  | New_lex_engine -> "caml_new_lex_engine"
 ;;
+
+(* What the core passes as the first argument (otherwise the tables) when it
+   leaves a lexer's empty token to the host, to raise Failure. *)
+let lex_empty_token = 0x4C45
 
 let id t = Option.value_exn (List.findi all ~f:(fun _ p -> equal p t)) |> fst
 

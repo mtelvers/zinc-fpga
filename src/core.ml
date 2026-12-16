@@ -267,6 +267,30 @@ module State = struct
     | Fb_c
     | Bst_read
     | Bst_write
+    | Lx_lexbuf
+    | Lx_load_req
+    | Lx_load_got
+    | Lx_init
+    | Lx_step
+    | Lx_base
+    | Lx_base_code
+    | Lx_backtrk
+    | Lx_backtrk_code
+    | Lx_bt_apply
+    | Lx_char
+    | Lx_got_char
+    | Lx_check_req
+    | Lx_check
+    | Lx_newstate
+    | Lx_bc
+    | Lx_cc
+    | Lx_pcoff
+    | Lx_after
+    | Lx_run
+    | Lx_run_dst
+    | Lx_run_src
+    | Lx_run_val
+    | Lx_wb
     | Floatblock_element
     | Floatblock_lo
     | Floatblock_hi
@@ -607,6 +631,37 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   let p_addr = reg () in
   let p_count = reg () in
   let p_pop = reg () in
+  (* The lexer (runtime/lexing.c): the 11 tables' pointers; the lexbuf and
+     its fields (numbers untagged) kept here until the end; the automaton's
+     state; and the memory-move subroutine's pc, destination, current
+     position (or none) and return point. *)
+  let lx_tables = Array.init 11 ~f:(fun _ -> reg ()) in
+  let lx_lexbuf = reg () in
+  let lx_buffer = reg () in
+  let lx_len = reg () in
+  let lx_curr = reg () in
+  let lx_last_pos = reg () in
+  let lx_last_action = reg () in
+  let lx_eof = reg () in
+  let lx_mem = reg () in
+  let lx_start = reg () in
+  let lx_start_set = flag () in
+  let lx_new = flag () in
+  let lx_state = reg () in
+  let lx_pstate = reg () in
+  let lx_base = reg () in
+  let lx_bt = reg () in
+  let lx_c = reg () in
+  let lx_bc = reg () in
+  let lx_result = reg () in
+  let lx_fail = flag () in
+  let lx_i = vreg ~width:5 in
+  let lx_half = flag () in
+  let lx_lane = vreg ~width:2 in
+  let lx_run_pc = reg () in
+  let lx_run_dst = reg () in
+  let lx_run_some = flag () in
+  let lx_ret = vreg ~width:2 in
   (* caml_hash (runtime/hash.c): the rolling hash, values still to count,
      queue limit and positions (the queue is scratch space at [heap]), the
      value being hashed with its size, loop index and end, string length, a
@@ -814,6 +869,27 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
          ; sp <-- sp.value +:. pop
          ; pc <-- pc.value +:. 2
          ])
+  in
+  (* The lexer's table reads: a 16-bit entry [i] of the table at byte
+     address [t] (signed or not), or a byte; the value arrives in the next
+     state. *)
+  let lx_short_value = mux2 lx_half.value (sel_top data_q 16) (sel_bottom data_q 16) in
+  let lx_signed = sresize lx_short_value w in
+  let lx_unsigned = uresize lx_short_value w in
+  let lx_byte = uresize (mux lx_lane.value (split_lsb ~part_width:8 data_q)) w in
+  let lx_read_short t i next =
+    let a = t +: sll i 1 in
+    [ data_raddr <-- word_of a; lx_half <-- a.:(1); sm.set_next next ]
+  in
+  let lx_read_byte t i next =
+    let a = t +: i in
+    [ data_raddr <-- word_of a; lx_lane <-- sel_bottom a 2; sm.set_next next ]
+  in
+  let lx_ret_finish = 0
+  and lx_ret_bt = 1
+  and lx_ret_after = 2 in
+  let lx_run ~pc ~some ~ret =
+    [ lx_run_pc <-- pc; lx_run_some <--. Bool.to_int some; lx_ret <--. ret; sm.set_next Lx_run ]
   in
   (* Start MIX(h, d), returning to [ret] afterwards. *)
   let mix d ret = [ mix_d <-- d; mix_ret <--. ret; sm.set_next Mix1 ] in
@@ -1342,6 +1418,16 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
           ] )
       ; ( op C_CALL3
         , [ if_
+              (is_primitive arg Primitive.[ Lex_engine; New_lex_engine ])
+              (* (tbl, start_state, lexbuf): the lexbuf is sp[1]. *)
+              [ lx_state <-- long_val stk
+              ; lx_new <-- (arg ==:. Primitive.id New_lex_engine)
+              ; lx_start_set <--. 0
+              ; lx_fail <--. 0
+              ; data_raddr <-- sp.value +:. 1
+              ; sm.set_next Lx_lexbuf
+              ]
+            @@ elif
               (arg ==:. Primitive.id Array_sub)
               (* (a, ofs, len): len is sp[1]. *)
               [ p_a <-- long_val stk; data_raddr <-- sp.value +:. 1; sm.set_next Sub_len ]
@@ -2870,7 +2956,176 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
         ; (* Generic array access, with the array's header in data_q. Float
              arrays (flat doubles) and out-of-range indices are left to the
              host, which boxes the float or raises Invalid_argument. *)
-          ( Dup_header
+          ( Lx_lexbuf
+          , [ lx_lexbuf <-- data_q; lx_i <--. 0; sm.set_next Lx_load_req ] )
+        ; ( Lx_load_req
+          , (* The tables' fields, then the lexbuf's. *)
+            [ data_raddr
+              <-- mux
+                    lx_i.value
+                    (List.init 11 ~f:(fun n -> word_of accu.value +:. n)
+                     @ List.map [ 1; 2; 5; 6; 7; 8; 9 ] ~f:(fun n -> word_of lx_lexbuf.value +:. n))
+            ; sm.set_next Lx_load_got
+            ] )
+        ; ( Lx_load_got
+          , [ switch
+                lx_i.value
+                (List.init 11 ~f:(fun n -> of_int ~width:5 n, [ lx_tables.(n) <-- data_q ])
+                 @ List.mapi
+                     [ lx_buffer, false; lx_len, true; lx_curr, true; lx_last_pos, true
+                     ; lx_last_action, true; lx_eof, false; lx_mem, false ]
+                     ~f:(fun k (r, number) ->
+                       of_int ~width:5 (11 + k), [ r <-- (if number then long_val data_q else data_q) ]))
+            ; lx_i <-- lx_i.value +:. 1
+            ; if_ (lx_i.value ==:. 17) [ sm.set_next Lx_init ] [ sm.set_next Lx_load_req ]
+            ] )
+        ; ( Lx_init
+          , [ if_
+                (msb lx_state.value)
+                [ lx_state <-- zero w -: lx_state.value -:. 1 ]
+                [ lx_last_pos <-- lx_curr.value
+                ; lx_start <-- lx_curr.value
+                ; lx_start_set <--. 1
+                ; lx_last_action <-- ones w
+                ]
+            ; sm.set_next Lx_step
+            ] )
+        ; Lx_step, lx_read_short lx_tables.(0).value lx_state.value Lx_base
+        ; ( Lx_base
+          , let base = lx_signed in
+            [ lx_base <-- base
+            ; if_
+                (msb base)
+                [ lx_result <-- zero w -: base -:. 1
+                ; if_
+                    lx_new.value
+                    (lx_read_short lx_tables.(5).value lx_state.value Lx_base_code)
+                    [ lx_i <--. 0; sm.set_next Lx_wb ]
+                ]
+                (lx_read_short lx_tables.(1).value lx_state.value Lx_backtrk)
+            ] )
+        ; Lx_base_code, lx_run ~pc:lx_unsigned ~some:false ~ret:lx_ret_finish
+        ; ( Lx_backtrk
+          , let bt = lx_signed in
+            [ if_
+                (msb bt)
+                [ sm.set_next Lx_char ]
+                [ lx_bt <-- bt
+                ; if_
+                    lx_new.value
+                    (lx_read_short lx_tables.(6).value lx_state.value Lx_backtrk_code)
+                    [ sm.set_next Lx_bt_apply ]
+                ]
+            ] )
+        ; Lx_backtrk_code, lx_run ~pc:lx_unsigned ~some:false ~ret:lx_ret_bt
+        ; ( Lx_bt_apply
+          , [ lx_last_pos <-- lx_curr.value; lx_last_action <-- lx_bt.value; sm.set_next Lx_char ] )
+        ; ( Lx_char
+          , [ if_
+                (lx_curr.value >=+ lx_len.value)
+                [ if_
+                    (lx_eof.value ==: val_int 0)
+                    [ lx_result <-- zero w -: lx_state.value -:. 1; lx_i <--. 0; sm.set_next Lx_wb ]
+                    [ lx_c <--. 256; sm.set_next Lx_check_req ]
+                ]
+                (lx_read_byte lx_buffer.value lx_curr.value Lx_got_char)
+            ] )
+        ; ( Lx_got_char
+          , [ lx_c <-- lx_byte; lx_curr <-- lx_curr.value +:. 1; sm.set_next Lx_check_req ] )
+        ; ( Lx_check_req
+          , [ lx_pstate <-- lx_state.value ]
+            @ lx_read_short lx_tables.(4).value (lx_base.value +: lx_c.value) Lx_check )
+        ; ( Lx_check
+          , [ if_
+                (lx_signed ==: lx_state.value)
+                (lx_read_short lx_tables.(3).value (lx_base.value +: lx_c.value) Lx_newstate)
+                (lx_read_short lx_tables.(2).value lx_state.value Lx_newstate)
+            ] )
+        ; ( Lx_newstate
+          , let st = lx_signed in
+            [ lx_state <-- st
+            ; if_
+                (msb st)
+                [ lx_curr <-- lx_last_pos.value
+                ; lx_result <-- lx_last_action.value
+                ; lx_fail <-- (lx_last_action.value ==: ones w)
+                ; lx_i <--. 0
+                ; sm.set_next Lx_wb
+                ]
+                [ if_
+                    lx_new.value
+                    (lx_read_short lx_tables.(5).value lx_pstate.value Lx_bc)
+                    [ sm.set_next Lx_after ]
+                ]
+            ] )
+        ; ( Lx_bc
+          , [ lx_bc <-- lx_unsigned ]
+            @ lx_read_short lx_tables.(9).value (lx_unsigned +: lx_c.value) Lx_cc )
+        ; ( Lx_cc
+          , [ if_
+                (lx_signed ==: lx_pstate.value)
+                (lx_read_short lx_tables.(8).value (lx_bc.value +: lx_c.value) Lx_pcoff)
+                (lx_read_short lx_tables.(7).value lx_pstate.value Lx_pcoff)
+            ] )
+        ; ( Lx_pcoff
+          , [ if_
+                (lx_unsigned ==:. 0)
+                [ sm.set_next Lx_after ]
+                (lx_run ~pc:lx_unsigned ~some:true ~ret:lx_ret_after)
+            ] )
+        ; ( Lx_after
+          , [ when_ (lx_c.value ==:. 256) [ lx_eof <-- val_int 0 ]; sm.set_next Lx_step ] )
+        ; (* Memory moves: (dst, src) byte pairs from code[pc] until dst is
+             0xff; src 0xff is the current position, or -1. *)
+          Lx_run, lx_read_byte lx_tables.(10).value lx_run_pc.value Lx_run_dst
+        ; ( Lx_run_dst
+          , [ if_
+                (lx_byte ==:. 0xff)
+                [ switch
+                    lx_ret.value
+                    [ of_int ~width:2 lx_ret_finish, [ lx_i <--. 0; sm.set_next Lx_wb ]
+                    ; of_int ~width:2 lx_ret_bt, [ sm.set_next Lx_bt_apply ]
+                    ; of_int ~width:2 lx_ret_after, [ sm.set_next Lx_after ]
+                    ]
+                ]
+                ([ lx_run_dst <-- lx_byte ]
+                 @ lx_read_byte lx_tables.(10).value (lx_run_pc.value +:. 1) Lx_run_src)
+            ] )
+        ; ( Lx_run_src
+          , [ if_
+                (lx_byte ==:. 0xff)
+                (write
+                   (word_of lx_mem.value +: lx_run_dst.value)
+                   (mux2 lx_run_some.value (val_long lx_curr.value) (val_int (-1)))
+                 @ [ lx_run_pc <-- lx_run_pc.value +:. 2; sm.set_next Lx_run ])
+                [ data_raddr <-- word_of lx_mem.value +: lx_byte; sm.set_next Lx_run_val ]
+            ] )
+        ; ( Lx_run_val
+          , write (word_of lx_mem.value +: lx_run_dst.value) data_q
+            @ [ lx_run_pc <-- lx_run_pc.value +:. 2; sm.set_next Lx_run ] )
+        ; ( Lx_wb
+          , (* The lexbuf's fields back: curr, last pos, last action, eof,
+               start; then the result (or the empty token, for the host). *)
+            let field n = word_of lx_lexbuf.value +:. n in
+            [ switch
+                lx_i.value
+                [ of_int ~width:5 0, write (field 5) (val_long lx_curr.value)
+                ; of_int ~width:5 1, write (field 6) (val_long lx_last_pos.value)
+                ; of_int ~width:5 2, write (field 7) (val_long lx_last_action.value)
+                ; of_int ~width:5 3, write (field 8) lx_eof.value
+                ; of_int ~width:5 4, [ when_ lx_start_set.value (write (field 4) (val_long lx_start.value)) ]
+                ]
+            ; lx_i <-- lx_i.value +:. 1
+            ; when_
+                (lx_i.value ==:. 4)
+                [ if_
+                    lx_fail.value
+                    ([ accu <-- val_int Primitive.lex_empty_token ]
+                     @ host_call ~nargs:(of_int ~width:w 3) ~length:2)
+                    ([ accu <-- val_long lx_result.value; sp <-- sp.value +:. 2 ] @ next 2)
+                ]
+            ] )
+        ; ( Dup_header
           , (* caml_obj_dup: the same header (without its colour) and
                fields; an empty block is itself. *)
             let n = size_of data_q in

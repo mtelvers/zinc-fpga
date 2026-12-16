@@ -640,3 +640,22 @@
    (with-stdout-to
     %{targets}
     (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))
+
+(ocamllex tags_lexer)
+
+(rule
+ (targets tags_test.byte)
+ (deps tags_lexer.ml tags_test.ml)
+ (action
+  (run %{bin:ocamlc} tags_lexer.ml tags_test.ml -o %{targets})))
+
+(rule
+ (targets tags_test.trace)
+ (deps tags_test.byte)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   t=2,v=0
+   (with-stdout-to
+    %{targets}
+    (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))
