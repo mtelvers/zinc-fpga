@@ -37,14 +37,20 @@ let string_body s =
 
 (* Walk the code instruction by instruction, renumbering C_CALL operands from
    the executable's PRIM table to [Primitive.id]. *)
-let renumber_primitives code primitives =
+let renumber_primitives ~(layout : Layout.t) code primitives =
+  let id name =
+    (* Static answers need the layout's static area (see Static_answers). *)
+    match Primitive.Static.id name with
+    | Some _ when layout.static_words = 0 -> None
+    | _ -> Primitive.id_of_name name
+  in
   let code = Array.copy code in
   let found = ref [] in
   let remap ~pc ~at =
     let name = primitives.(code.(at)) in
     found := (pc, name) :: !found;
     code.(at)
-    <- Option.value (Primitive.id_of_name name) ~default:Primitive.unsupported
+    <- Option.value (id name) ~default:Primitive.unsupported
   in
   let rec walk pc =
     if pc < Array.length code
@@ -189,6 +195,7 @@ let create ?(layout = Layout.bram) (exe : Bytecode_exe.t) =
          layout.code_words);
   let code, primitive_at =
     renumber_primitives
+      ~layout
       (Bytecode_exe.code exe)
       (Array.of_list (Bytecode_exe.primitives exe))
   in

@@ -65,6 +65,9 @@ type t =
   ; stack_words : int (* main stack and fibers *)
   ; fiber_slots : int
   ; fiber_words : int
+  ; static_words : int
+    (* below the stacks, outside the semispaces: blocks the collector
+       never moves, made when the image is built (Primitive.Static) *)
   }
 [@@deriving sexp_of]
 
@@ -76,6 +79,7 @@ let bram =
   ; stack_words = 8192
   ; fiber_slots = 8
   ; fiber_words = 512
+  ; static_words = 0
   }
 ;;
 
@@ -87,6 +91,7 @@ let ddr =
   ; stack_words = (256 * 1024) + (64 * 4096)
   ; fiber_slots = 64
   ; fiber_words = 4096
+  ; static_words = 1 lsl 20
   }
 ;;
 
@@ -98,7 +103,8 @@ let main_stack_words t = t.stack_words - (t.fiber_slots * t.fiber_words)
 let fiber_record t k = fiber_base t + ((k + 1) * t.fiber_words) - record_words
 let main_record t = stack_top t
 let stack_handle ~record = pointer_of_word record + 1
-let semispace_words t = (fiber_base t - heap_start) / 2
+let static_base t = fiber_base t - t.static_words
+let semispace_words t = (static_base t - heap_start) / 2
 
 (* Colour bits 3 in a header mark a block the collector has already moved;
    field 0 then holds its new address. Our headers otherwise have colour 0. *)

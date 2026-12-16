@@ -1147,7 +1147,7 @@ let run_more ~(output : output) ~environment ~system ~(image : Image.t) c name a
                  match Opcode.of_int w with
                  | Some op when w < 200 -> Printf.sprintf "%d(%s)" w (Opcode.to_string op)
                  | _ -> Int.to_string w))));
-    let code, found = Image.renumber_primitives words image.primitives in
+    let code, found = Image.renumber_primitives ~layout:image.layout words image.primitives in
     let base = Option.value !State.code_top ~default:(Array.length image.code) in
     if base + Array.length code > image.layout.code_words
     then failwith "caml_reify_bytecode: out of code memory";

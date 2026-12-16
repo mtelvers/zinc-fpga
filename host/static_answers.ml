@@ -1,0 +1,64 @@
+(* The answers to Primitive.Static's primitives, worked out when the image
+   is built: each is run as the host would run it (Host_calls), allocating
+   into the layout's static area, and its answer goes in the area's table
+   for the core to return (src/core.ml). The collector never moves the
+   static area's blocks; they point at nothing outside it. *)
+
+open! Base
+open Zinc_isa
+
+let add ?(environment = Host_calls.board_environment) (image : Image.t) =
+  let layout = image.layout in
+  if layout.static_words = 0
+  then image
+  else (
+    let base = Layout.static_base layout in
+    let limit = base + layout.static_words in
+    let static = Hashtbl.create (module Int) in
+    let data = Hashtbl.create (module Int) in
+    List.iter image.data ~f:(fun (a, v) -> Hashtbl.set data ~key:a ~data:v);
+    let read_word a =
+      if a >= base && a < limit
+      then Option.value (Hashtbl.find static a) ~default:0
+      else Option.value (Hashtbl.find data a) ~default:(Layout.val_int 0)
+    in
+    let write_word a v =
+      if a >= base && a < limit
+      then Hashtbl.set static ~key:a ~data:v
+      else failwith (Printf.sprintf "static answers: a write outside the static area (%d)" a)
+    in
+    let memory =
+      { Host_calls.read_word
+      ; write_word
+      ; write_code = (fun _ _ -> failwith "static answers: a code write")
+      }
+    in
+    let output = { Host_calls.write = (fun ~fd:_ _ -> ()); flush = (fun ~fd:_ -> ()) } in
+    let heap = ref (base + Primitive.Static.count) in
+    List.iteri Primitive.Static.names ~f:(fun k name ->
+      let result, next =
+        Host_calls.handle
+          ~environment
+          ~image:
+            { image with
+              primitive_at = [ 0, name ]
+            ; (* A C_CALL to read the arguments by: they're all unit. *)
+              code = [| Opcode.to_int C_CALL1; 0 |]
+            }
+          ~memory
+          ~output
+          ~globals:image.globals
+          ~pc:0
+          ~accu:(Layout.val_int 0)
+          ~sp:(Layout.stack_top layout)
+          ~heap:!heap
+          ~reserved:(limit - !heap)
+          ()
+      in
+      match result with
+      | Return v ->
+        write_word (base + k) v;
+        heap := next
+      | _ -> failwith (Printf.sprintf "static answers: %s didn't just return" name));
+    { image with data = image.data @ Hashtbl.to_alist static })
+;;

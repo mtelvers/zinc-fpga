@@ -787,6 +787,7 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   let data_q = i.data_q in
   (* Operand and stack top, valid in [Execute]. *)
   let arg = code_q in
+
   let stk = data_q in
   let write addr data = [ data_we <-- vdd; data_waddr <-- addr; data_wdata <-- data ] in
   let push = write (sp.value -:. 1) accu.value @ [ sp <-- sp.value -:. 1 ] in
@@ -798,6 +799,15 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   let load_late addr = [ mem_addr <-- addr; mem_store <--. 0; sm.set_next Memory ] in
   let store_late addr data =
     [ mem_addr <-- addr; mem_wdata <-- data; mem_store <--. 1; sm.set_next Memory ]
+  in
+  (* Static answers (Primitive.Static): the word at the static area's
+     [arg - base], popping [n - 1] arguments. *)
+  let is_static id =
+    (id >=:. Primitive.Static.base) &: (id <:. Primitive.Static.base + Primitive.Static.count)
+  in
+  let static_answer ~n =
+    load_late (of_int ~width:w (Layout.static_base l) +: arg -:. Primitive.Static.base)
+    @ [ sp <-- sp.value +:. (n - 1); pc <-- pc.value +:. 2 ]
   in
   (* Start a micro-sequence: copy [count] words from [src] to [dst] (if
      [copy] is given), then perform [writes], then go to [after_]. *)
@@ -1250,7 +1260,8 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
       ; op GETFIELD, load_late (word_of accu.value +: arg) @ [ pc <-- pc.value +:. 2 ]
       ; (* C primitives, renumbered by the host (see [Primitive]). *)
         ( op C_CALL1
-        , [ if_ (is_boxed arg) (boxed_start arg)
+        , [ if_ (is_static arg) (static_answer ~n:1)
+            @@ elif (is_boxed arg) (boxed_start arg)
             @@ elif
                  (arg ==:. Primitive.Device.id Io_read)
                  [ io_re <-- vdd
@@ -1346,7 +1357,8 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                  (host_call ~nargs:(of_int ~width:w 1) ~length:2)
           ] )
       ; ( op C_CALL2
-        , [ if_ (is_boxed arg) (boxed_start arg)
+        , [ if_ (is_static arg) (static_answer ~n:2)
+            @@ elif (is_boxed arg) (boxed_start arg)
             @@ elif
                  (arg ==:. Primitive.Device.id Io_write)
                  ([ io_we <-- vdd
@@ -1449,7 +1461,8 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                  (host_call ~nargs:(of_int ~width:w 2) ~length:2)
           ] )
       ; ( op C_CALL3
-        , [ if_
+        , [ if_ (is_static arg) (static_answer ~n:3)
+            @@ elif
               (is_primitive arg Primitive.[ Lex_engine; New_lex_engine ])
               (* (tbl, start_state, lexbuf): the lexbuf is sp[1]. *)
               [ lx_state <-- long_val stk

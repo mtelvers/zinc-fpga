@@ -81,8 +81,8 @@ let%expect_test "tags: ocamllex with position memory, and an empty token" =
   let t = run ~layout:Zinc_isa.Layout.ddr "tags_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 6091)) (t.cycles 32585))
-    output: "ab=12 x=3 cd=456 word ef=7 \nempty: lexing: empty token\n", host calls: 56
+    ((Matched (steps 6091)) (t.cycles 32597))
+    output: "ab=12 x=3 cd=456 word ef=7 \nempty: lexing: empty token\n", host calls: 44
     |}]
 ;;
 
@@ -91,8 +91,8 @@ let%expect_test "console: the standard library's output on the console, not the 
   Stdio.printf "host output: %S, host calls: %d\n" t.output t.host_calls;
   List.iter t.console ~f:(Stdio.printf "console|%s\n");
   [%expect {|
-    ((Matched (steps 3270)) (t.cycles 18851))
-    host output: "", host calls: 25
+    ((Matched (steps 3270)) (t.cycles 18863))
+    host output: "", host calls: 13
     console|Hello from the console
     console|42 ok
     console|to stderr
@@ -115,7 +115,7 @@ let%expect_test "input: stdin from the console's keyboard, edited" =
   List.iter t.console ~f:(Stdio.printf "console|%s\n");
   [%expect {|
     (Matched (steps 4210))
-    host output: "", host calls: 25
+    host output: "", host calls: 13
     console|abd
     console|12345
     console|first "abd"; then 6 bytes "12345\n"
@@ -358,8 +358,8 @@ let%expect_test "calc_test: ocamlyacc and ocamllex automata (host primitives), f
   in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 16204)) (t.cycles 148946))
-    output: "7 9 -2 \n42 80 0 \nparse error\n5 \n", host calls: 190
+    ((Matched (steps 16204)) (t.cycles 149075))
+    output: "7 9 -2 \n42 80 0 \nparse error\n5 \n", host calls: 178
     |}]
 ;;
 
@@ -408,8 +408,8 @@ let%expect_test "boxed_test: Int32, Int64 and Nativeint arithmetic in hardware" 
   Stdio.printf "host calls: %d, output: %d lines\n" t.host_calls
     (List.length (String.split_lines t.output));
   [%expect {|
-    ((Matched (steps 79700)) (t.cycles 555241))
-    host calls: 6805, output: 231 lines
+    ((Matched (steps 79700)) (t.cycles 553670))
+    host calls: 6793, output: 231 lines
     |}]
 ;;
 
@@ -423,7 +423,7 @@ let%expect_test "weak_test: weak arrays and ephemerons in hardware" =
   in
   Stdio.printf "%s\nhost calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 216733)) (t.cycles 1126159))
+    ((Matched (steps 216733)) (t.cycles 1128757))
     -.-.-.-.-.-.-.-.-.-.
     -.v1+v2+-.v4+v5+-.v7+v8+-.
     -.v1+v2+-.-.v5+-.v7+v8+-.
@@ -437,7 +437,7 @@ let%expect_test "weak_test: weak arrays and ephemerons in hardware" =
     49 49 no
     49
 
-    host calls: 646
+    host calls: 634
     |}]
 ;;
 
@@ -453,7 +453,7 @@ let%expect_test "weakgc_test: the collector clears dead weak keys and ephemeron 
   in
   Stdio.printf "%s\ncollections: %d\n" t.output t.collections;
   [%expect {|
-    ((Matched (steps 88771)) (t.cycles 1566168))
+    ((Matched (steps 88771)) (t.cycles 1564225))
     AAA BBB CCC DDD EEE FFF GGG HHH
     AAA --- CCC --- EEE --- GGG ---
     4

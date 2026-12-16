@@ -294,6 +294,28 @@ module Device = struct
   let of_name n = List.find all ~f:(fun d -> String.equal (name d) n)
 end
 
+(* Primitives whose answer doesn't depend on their arguments or on the
+   program's state so far (Sys's constants, the configuration, argv, no-ops
+   returning unit...): the image builder works out each answer, as the host
+   would, into the layout's static area, and the core returns it from
+   [Layout.static_base] + its index. Only in layouts with a static area. *)
+module Static = struct
+  let names =
+    [ "caml_sys_const_backend_type"; "caml_sys_const_big_endian"; "caml_sys_const_word_size"
+    ; "caml_sys_const_int_size"; "caml_sys_const_ostype_unix"; "caml_sys_const_ostype_win32"
+    ; "caml_sys_const_ostype_cygwin"; "caml_sys_const_max_wosize"
+    ; "caml_sys_const_standard_library_default"; "caml_sys_executable_name"
+    ; "caml_sys_proc_self_exe"; "caml_sys_get_config"; "caml_sys_io_buffer_size"
+    ; "caml_sys_temp_dir_name"; "caml_sys_argv"; "caml_zstd_initialize"
+    ; "caml_ml_set_channel_name"; "caml_backtrace_status"; "caml_install_signal_handler"
+    ]
+  ;;
+
+  let base = 768
+  let count = List.length names
+  let id name = Option.map (List.findi names ~f:(fun _ n -> String.equal n name)) ~f:(fun (i, _) -> base + i)
+end
+
 (* The id the core knows a primitive by, if it implements it. *)
 let id_of_name n =
   match List.find all ~f:(fun p -> String.equal (name p) n) with
@@ -301,7 +323,10 @@ let id_of_name n =
   | None ->
     (match Boxed.of_name n with
      | Some (k, o) -> Some (Boxed.id k o)
-     | None -> Option.map (Device.of_name n) ~f:Device.id)
+     | None ->
+       (match Device.of_name n with
+        | Some d -> Some (Device.id d)
+        | None -> Static.id n))
 ;;
 
 let unsupported = 0xFFFF

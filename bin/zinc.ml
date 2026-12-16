@@ -140,7 +140,7 @@ let image_of ~(layout : Layout.t) byte =
   with
   | Some image -> image
   | None ->
-    let image = Image.create ~layout (Bytecode_exe.read byte) in
+    let image = Static_answers.add (Image.create ~layout (Bytecode_exe.read byte)) in
     (try
        Stdlib.Out_channel.with_open_bin cache (fun oc ->
          Stdlib.Marshal.to_channel oc image [])
@@ -451,7 +451,7 @@ let () =
   match List.tl_exn (Array.to_list (Sys.get_argv ())) with
   | [ "ping" ] -> ping ()
   | [ "image"; byte; out ] ->
-    let image = Image.create ~layout:Layout.ddr (Bytecode_exe.read byte) in
+    let image = Static_answers.add (Image.create ~layout:Layout.ddr (Bytecode_exe.read byte)) in
     Stdio.Out_channel.write_all out ~data:(Protocol.sd_image image)
   | "run" :: byte :: rest ->
     let from_sd = List.mem rest "--sd" ~equal:String.equal in
