@@ -291,6 +291,16 @@ module State = struct
     | Lx_run_src
     | Lx_run_val
     | Lx_wb
+    | Ch_ofs
+    | Ch_len
+    | Ch_mode
+    | Ch_mode_got
+    | Ch_id
+    | Ch_fd
+    | Tp_next
+    | Tp_byte
+    | Tp_wait
+    | Tp_room
     | Floatblock_element
     | Floatblock_lo
     | Floatblock_hi
@@ -662,6 +672,10 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   let lx_run_dst = reg () in
   let lx_run_some = flag () in
   let lx_ret = vreg ~width:2 in
+  (* Channel primitives on the console: which (0 flush, 1 a character, 2
+     bytes from memory) and how many arguments, for the host if not. *)
+  let ch_kind = vreg ~width:2 in
+  let ch_nargs = reg () in
   (* caml_hash (runtime/hash.c): the rolling hash, values still to count,
      queue limit and positions (the queue is scratch space at [heap]), the
      value being hashed with its size, loop index and end, string length, a
@@ -1248,6 +1262,9 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                      (next 2)
                  ]
             @@ elif
+                 (arg ==:. Primitive.id Ml_flush)
+                 [ ch_kind <--. 0; ch_nargs <--. 1; p_pop <--. 0; sm.set_next Ch_mode ]
+            @@ elif
                  (arg ==:. Primitive.id Ba_dim_1)
                  (* The length, field 3 (of a view too). *)
                  (load_late (word_of accu.value +:. 3) @ [ pc <-- pc.value +:. 2 ])
@@ -1349,6 +1366,15 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                          [ p_a <-- stk; data_raddr <-- word_of stk -:. 1; sm.set_next Make_check ]
                          [ p_a <-- stk; sm.set_next Make_check; p_c <--. 1 ]
                   ])
+            @@ elif
+                 (arg ==:. Primitive.id Ml_output_char)
+                 [ ch_kind <--. 1
+                 ; ch_nargs <--. 2
+                 ; p_pop <--. 1
+                 ; p_count <--. 1
+                 ; byte_value <-- sel_bottom (long_val stk) 8
+                 ; sm.set_next Ch_mode
+                 ]
             @@ elif
                  (arg ==:. Primitive.id Atomic_load_field)
                  (load_late (word_of accu.value +: long_val stk)
@@ -1468,6 +1494,16 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
       ]
     ; [ ( op C_CALL4
         , [ if_
+              (is_primitive arg Primitive.[ Ml_output; Ml_output_bytes ])
+              (* (channel, buf, ofs, len) *)
+              [ ch_kind <--. 2
+              ; ch_nargs <--. 4
+              ; p_pop <--. 3
+              ; p_b <-- stk
+              ; data_raddr <-- sp.value +:. 1
+              ; sm.set_next Ch_ofs
+              ]
+            @@ elif
               (arg ==:. Primitive.id Array_fill)
               (* (a, ofs, len, v) *)
               [ p_a <-- word_of accu.value +: long_val stk
@@ -2956,7 +2992,58 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
         ; (* Generic array access, with the array's header in data_q. Float
              arrays (flat doubles) and out-of-range indices are left to the
              host, which boxes the float or raises Invalid_argument. *)
-          ( Lx_lexbuf
+          ( Ch_ofs
+          , [ p_addr <-- p_b.value +: long_val data_q; data_raddr <-- sp.value +:. 2; sm.set_next Ch_len ] )
+        ; Ch_len, [ p_count <-- long_val data_q; sm.set_next Ch_mode ]
+        ; ( Ch_mode
+          , [ io_re <-- vdd; io_addr <--. Io_map.stdio; sm.set_next Ch_mode_got ] )
+        ; ( Ch_mode_got
+          , [ if_
+                (lsb i.io_rdata)
+                [ data_raddr <-- word_of accu.value; sm.set_next Ch_id ]
+                (host_call ~nargs:ch_nargs.value ~length:2)
+            ] )
+        ; ( Ch_id
+          , [ if_
+                (data_q ==:. Layout.custom_channel)
+                [ data_raddr <-- word_of accu.value +:. 1; sm.set_next Ch_fd ]
+                (host_call ~nargs:ch_nargs.value ~length:2)
+            ] )
+        ; ( Ch_fd
+          , let fd = long_val data_q in
+            [ if_
+                ((fd ==:. 1) |: (fd ==:. 2))
+                [ if_ (ch_kind.value ==:. 0) ([ accu <-- val_unit ] @ next 2) [ sm.set_next Tp_next ] ]
+                (host_call ~nargs:ch_nargs.value ~length:2)
+            ] )
+        ; ( Tp_next
+          , [ if_
+                (p_count.value ==:. 0)
+                ([ accu <-- val_unit; sp <-- sp.value +: p_pop.value ] @ next 2)
+                [ if_
+                    (ch_kind.value ==:. 2)
+                    [ data_raddr <-- word_of p_addr.value; sm.set_next Tp_byte ]
+                    [ sm.set_next Tp_wait ]
+                ]
+            ] )
+        ; ( Tp_byte
+          , [ byte_value <-- mux (sel_bottom p_addr.value 2) (split_lsb ~part_width:8 data_q)
+            ; sm.set_next Tp_wait
+            ] )
+        ; Tp_wait, [ io_re <-- vdd; io_addr <--. Io_map.tty; sm.set_next Tp_room ]
+        ; ( Tp_room
+          , [ if_
+                (lsb i.io_rdata)
+                [ io_we <-- vdd
+                ; io_addr <--. Io_map.tty
+                ; io_wdata <-- uresize byte_value.value w
+                ; p_addr <-- p_addr.value +:. 1
+                ; p_count <-- p_count.value -:. 1
+                ; sm.set_next Tp_next
+                ]
+                [ sm.set_next Tp_wait ]
+            ] )
+        ; ( Lx_lexbuf
           , [ lx_lexbuf <-- data_q; lx_i <--. 0; sm.set_next Lx_load_req ] )
         ; ( Lx_load_req
           , (* The tables' fields, then the lexbuf's. *)

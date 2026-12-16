@@ -20,6 +20,8 @@ module I = struct
     ; sd_miso : 'a
     ; sd_card_detect : 'a
     ; eth : 'a Ethernet.I.t [@rtlprefix "eth_"]
+    ; stdio_set : 'a (* from the host: the stdio register <- [stdio_value] *)
+    ; stdio_value : 'a
     }
   [@@deriving hardcaml]
 end
@@ -46,6 +48,12 @@ let create ?(ps2_idle_cycles = 100_000) ~clock ~clear (core : _ Core.O.t) (i : _
   let spec = Reg_spec.create ~clock ~clear () in
   let is a = core.io_addr ==:. a in
   let scratch = reg spec ~enable:(core.io_we &: is Io_map.scratch) core.io_wdata in
+  let stdio =
+    reg
+      spec
+      ~enable:((core.io_we &: is Io_map.stdio) |: i.stdio_set)
+      (mux2 i.stdio_set i.stdio_value (lsb core.io_wdata))
+  in
   let port = Io_port.of_core core in
   let console = Console.create ~clock ~clear port in
   let sd =
@@ -75,7 +83,7 @@ let create ?(ps2_idle_cycles = 100_000) ~clock ~clear (core : _ Core.O.t) (i : _
          (mux2
             (is Io_map.keyboard)
             (mux2 keys.empty (zero 32) (of_int ~width:24 1 @: keys.q))
-            (zero 32)))
+            (mux2 (is Io_map.stdio) (uresize stdio 32) (zero 32))))
   in
   { O.red = console.red
   ; green = console.green

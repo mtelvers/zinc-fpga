@@ -13,7 +13,15 @@
    for 2^[blink_shift] frames, hidden for as many.
 
    The program sees the cells and registers through the I/O port (Io_map);
-   cell reads, like every I/O read, are answered the cycle after. *)
+   cell reads, like every I/O read, are answered the cycle after.
+
+   It's also a terminal: characters written to the tty register (or echoed
+   by the keyboard's line editor, [echo]) go through FIFOs to a writer that
+   keeps a cursor: newline, carriage return, backspace (cursor left), tab
+   (to a multiple of 8), wrapping at the end of a line, and scrolling at
+   the bottom (the origin moves on and the new bottom row is cleared). It
+   writes in the colour in the tty colour register (light grey on black at
+   reset). The tty register reads 1 while there's room for a character. *)
 
 open! Base
 open Hardcaml
@@ -50,7 +58,16 @@ module O = struct
   [@@deriving hardcaml]
 end
 
-let create ?(cycles_per_pixel = 2) ?(blink_shift = 4) ~clock ~clear (io : _ Io_port.t) : _ O.t =
+let create
+  ?(cycles_per_pixel = 2)
+  ?(blink_shift = 4)
+  ?(echo_valid = Signal.gnd)
+  ?(echo_data = Signal.zero 8)
+  ~clock
+  ~clear
+  (io : _ Io_port.t)
+  : _ O.t
+  =
   let spec = Reg_spec.create ~clock ~clear () in
   let free = Reg_spec.create ~clock () in
   let delay = reg free in
@@ -59,14 +76,104 @@ let create ?(cycles_per_pixel = 2) ?(blink_shift = 4) ~clock ~clear (io : _ Io_p
     (io.addr >=:. Io_map.console_cells) &: (io.addr <:. Io_map.console_cells + cells)
   in
   let cell_index = sel_bottom (io.addr -:. Io_map.console_cells) 11 in
-  let origin = reg spec ~enable:(io.we &: is Io_map.console_origin) (sel_bottom io.wdata 5) in
-  let cursor =
-    reg
-      spec
-      ~enable:(io.we &: is Io_map.console_cursor)
-      (sel_bottom io.wdata 11)
-  in
   let open Always in
+  let origin_v = Variable.reg spec ~width:5 in
+  let cursor_v = Variable.reg spec ~width:11 in
+  let origin = origin_v.value
+  and cursor = cursor_v.value in
+  (* The terminal: its FIFOs, position and colour, and the writer. *)
+  let tty_take = Variable.wire ~default:gnd in
+  let echo_take = Variable.wire ~default:gnd in
+  let fifo ~wr ~d ~rd =
+    Fifo.create ~showahead:true ~capacity:64 ~clock ~clear ~wr ~d ~rd ()
+  in
+  let from_program =
+    fifo ~wr:(io.we &: is Io_map.tty) ~d:(sel_bottom io.wdata 8) ~rd:tty_take.value
+  in
+  let from_echo = fifo ~wr:echo_valid ~d:echo_data ~rd:echo_take.value in
+  let tty_row = Variable.reg spec ~width:5 in
+  let tty_col = Variable.reg spec ~width:7 in
+  (* Kept xor light grey on black, which it is at reset. *)
+  let tty_colour_x = Variable.reg spec ~width:8 in
+  let tty_colour = tty_colour_x.value ^: of_int ~width:8 0x07 in
+  let tty_used = Variable.reg spec ~width:1 in
+  let clearing = Variable.reg spec ~width:1 in
+  let clear_i = Variable.reg spec ~width:7 in
+  let tty_we = Variable.wire ~default:gnd in
+  let tty_addr = Variable.wire ~default:(zero 11) in
+  let tty_data = Variable.wire ~default:(zero 16) in
+  let cell_of ~row ~col =
+    let r = uresize row 6 +: uresize origin 6 in
+    let r = uresize (sel_bottom (mux2 (r >=:. rows) (r -:. rows) r) 5) 11 in
+    sll r 6 +: sll r 4 +: uresize col 11
+  in
+  let have_echo = ~:(from_echo.empty) in
+  let have = have_echo |: ~:(from_program.empty) in
+  let c = mux2 have_echo from_echo.q from_program.q in
+  let take = [ if_ have_echo [ echo_take <-- vdd ] [ tty_take <-- vdd ] ] in
+  let newline =
+    [ tty_col <--. 0
+    ; if_
+        (tty_row.value ==:. rows - 1)
+        [ origin_v <-- mux2 (origin ==:. rows - 1) (zero 5) (origin +:. 1)
+        ; clear_i <--. 0
+        ; clearing <--. 1
+        ]
+        [ tty_row <-- tty_row.value +:. 1 ]
+    ]
+  in
+  let port_free = ~:(io.we) in
+  compile
+    [ when_ (io.we &: is Io_map.console_origin) [ origin_v <-- sel_bottom io.wdata 5 ]
+    ; when_ (io.we &: is Io_map.console_cursor) [ cursor_v <-- sel_bottom io.wdata 11 ]
+    ; when_
+        (io.we &: is Io_map.tty_colour)
+        [ tty_colour_x <-- (sel_bottom io.wdata 8 ^: of_int ~width:8 0x07) ]
+    ; if_
+        clearing.value
+        [ (* The new bottom row, now at the old origin's place. *)
+          when_
+            port_free
+            [ tty_we <-- vdd
+            ; tty_addr <-- cell_of ~row:(of_int ~width:5 (rows - 1)) ~col:clear_i.value
+            ; tty_data <-- tty_colour @: of_int ~width:8 (Char.to_int ' ')
+            ; clear_i <-- clear_i.value +:. 1
+            ; when_ (clear_i.value ==:. columns - 1) [ clearing <--. 0 ]
+            ]
+        ]
+        [ when_
+            (have &: port_free)
+            [ tty_used <--. 1
+            ; if_ (c ==:. 10) (take @ newline)
+              @@ elif (c ==:. 13) (take @ [ tty_col <--. 0 ])
+              @@ elif
+                   (c ==:. 8)
+                   (take @ [ when_ (tty_col.value <>:. 0) [ tty_col <-- tty_col.value -:. 1 ] ])
+              @@ elif
+                   (c ==:. 9)
+                   (let next = (tty_col.value +:. 8) &: of_int ~width:7 0x78 in
+                    take @ [ if_ (next >=:. columns) newline [ tty_col <-- next ] ])
+              @@ elif
+                   (tty_col.value ==:. columns)
+                   (* Wrap first; the character waits. *)
+                   newline
+                   (take
+                    @ [ tty_we <-- vdd
+                      ; tty_addr <-- cell_of ~row:tty_row.value ~col:tty_col.value
+                      ; tty_data <-- tty_colour @: c
+                      ; tty_col <-- tty_col.value +:. 1
+                      ])
+            ]
+                ; (* The cursor follows the terminal once it's been used. *)
+          when_
+            (tty_used.value &: ~:have)
+            [ cursor_v
+              <-- cell_of
+                    ~row:tty_row.value
+                    ~col:(mux2 (tty_col.value ==:. columns) (of_int ~width:7 (columns - 1)) tty_col.value)
+            ]
+        ]
+    ];
   let divider = Variable.reg spec ~width:(Int.ceil_log2 (cycles_per_pixel + 1)) in
   let pixel_enable = divider.value ==:. cycles_per_pixel - 1 in
   let h = Variable.reg spec ~width:10 in
@@ -108,9 +215,9 @@ let create ?(cycles_per_pixel = 2) ?(blink_shift = 4) ~clock ~clear (io : _ Io_p
       ~size:2048
       ~write_ports:
         [| { write_clock = clock
-           ; write_address = cell_index
-           ; write_enable = io.we &: in_cells
-           ; write_data = sel_bottom io.wdata 16
+           ; write_address = mux2 tty_we.value tty_addr.value cell_index
+           ; write_enable = (io.we &: in_cells) |: tty_we.value
+           ; write_data = mux2 tty_we.value tty_data.value (sel_bottom io.wdata 16)
            }
         |]
       ~read_ports:
@@ -152,7 +259,10 @@ let create ?(cycles_per_pixel = 2) ?(blink_shift = 4) ~clock ~clear (io : _ Io_p
       (mux2
          (is Io_map.console_cursor)
          (uresize cursor 32)
-         (mux2 (is Io_map.console_frame) (uresize frame.value 32) (zero 32)))
+         (mux2
+            (is Io_map.console_frame)
+            (uresize frame.value 32)
+            (mux2 (is Io_map.tty) (uresize ~:(from_program.full) 32) (zero 32))))
   in
   let was_cells = reg spec ~enable:io.re in_cells in
   let reg_read = reg spec ~enable:io.re io_reg_value in

@@ -8,6 +8,14 @@
    0x0100  console origin: the row of cells shown at the top of the screen
    0x0101  console cursor: the cell it marks (none if 2000 or more)
    0x0102  console frames: counts frames (70 a second), read only
+   0x0103  stdio: 1 while the console is the program's stdin, stdout and
+           stderr (the core's channel primitives then use the terminal and
+           keyboard instead of the host); 0 at reset. The host can set it
+           too (the board's 'R' 6)
+   0x0104  tty: write a character to the console's terminal (Console);
+           read 1 while there's room for one
+   0x0106  tty colour: the terminal's colour and background (as a cell's
+           bits 15-8), light grey on black at reset
    0x0200  keyboard: read the next byte from the keyboard (PS/2 scan code
            set 2) as 0x100 + byte, or 0 if there's none
    0x0300  SD card control: write bit 0 to select the card, bit 1 for the
@@ -39,6 +47,9 @@ let id_value = 0x5A1C
 let console_origin = 0x0100
 let console_cursor = 0x0101
 let console_frame = 0x0102
+let stdio = 0x0103
+let tty = 0x0104
+let tty_colour = 0x0106
 let keyboard = 0x0200
 let sd_control = 0x0300
 let sd_data = 0x0301

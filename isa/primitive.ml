@@ -82,6 +82,12 @@ type t =
      to raise Failure. *)
   | Lex_engine
   | New_lex_engine
+  (* Channels on the console (fds 1 and 2) while the stdio register says so;
+     otherwise the host's. *)
+  | Ml_output
+  | Ml_output_bytes
+  | Ml_output_char
+  | Ml_flush
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
@@ -152,6 +158,10 @@ let name = function
   | Ba_unsafe_set_1 -> "caml_ba_unsafe_set_1"
   | Lex_engine -> "caml_lex_engine"
   | New_lex_engine -> "caml_new_lex_engine"
+  | Ml_output -> "caml_ml_output"
+  | Ml_output_bytes -> "caml_ml_output_bytes"
+  | Ml_output_char -> "caml_ml_output_char"
+  | Ml_flush -> "caml_ml_flush"
 ;;
 
 (* What the core passes as the first argument (otherwise the tables) when it

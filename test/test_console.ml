@@ -139,3 +139,79 @@ let%expect_test "console: origin scrolls, cursor blinks on its cell" =
     ########................
     |}]
 ;;
+
+(* The screen as text, top row first, through the cell registers. *)
+let screen ~read =
+  let origin = read Io_map.console_origin in
+  List.init Console.rows ~f:(fun r ->
+    let row = (origin + r) % Console.rows in
+    String.init Console.columns ~f:(fun c ->
+      let v = read (Io_map.console_cells + (row * Console.columns) + c) land 0xFF in
+      if v = 0 then '.' else Char.of_int_exn v)
+    |> String.rstrip ~drop:(Char.equal '.'))
+;;
+
+let%expect_test "console: the terminal: newline, tab, backspace, return, scrolling, wrapping" =
+  let _i, _o, cycle, write, read = create () in
+  let put s =
+    String.iter s ~f:(fun ch ->
+      while read Io_map.tty = 0 do
+        cycle ()
+      done;
+      write Io_map.tty (Char.to_int ch))
+  in
+  let settle () =
+    for _ = 1 to 2000 do
+      cycle ()
+    done
+  in
+  put "first\n\tTAB\nabcd\b\bXY\nwill be replaced\r>";
+  settle ();
+  List.iteri (screen ~read) ~f:(fun n l -> if not (String.is_empty l) then Stdio.printf "%2d|%s\n" n l);
+  [%expect {|
+     0|first
+     1|........TAB
+     2|abXY
+     3|>ill be replaced
+    |}];
+  (* 30 more lines: the first ones scroll away. *)
+  for n = 1 to 30 do
+    put (Printf.sprintf "\nline %d" n)
+  done;
+  put ("\n" ^ String.init 90 ~f:(fun k -> Char.of_int_exn (Char.to_int 'a' + (k % 26))));
+  settle ();
+  List.iteri (screen ~read) ~f:(fun n l -> if not (String.is_empty l) then Stdio.printf "%2d|%s\n" n l);
+  Stdio.printf
+    "origin %d, cursor at row %d, column %d of the cells\n"
+    (read Io_map.console_origin)
+    (read Io_map.console_cursor / 80)
+    (read Io_map.console_cursor % 80);
+  [%expect {|
+     0|line 8
+     1|line 9
+     2|line 10
+     3|line 11
+     4|line 12
+     5|line 13
+     6|line 14
+     7|line 15
+     8|line 16
+     9|line 17
+    10|line 18
+    11|line 19
+    12|line 20
+    13|line 21
+    14|line 22
+    15|line 23
+    16|line 24
+    17|line 25
+    18|line 26
+    19|line 27
+    20|line 28
+    21|line 29
+    22|line 30
+    23|abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzab
+    24|cdefghijkl
+    origin 11, cursor at row 10, column 10 of the cells
+    |}]
+;;

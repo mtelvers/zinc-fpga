@@ -9,7 +9,8 @@
    'D'  write data word [data] at [address]
    'R'  set register [address] to [data]: 0 sp, 1 heap, 2 env, 3 globals
         (the core's initial state), 4 the 7-segment display, 5 the heap pointer
-        to resume a host call with
+        to resume a host call with, 6 the stdio register (Io_map: bit 0 of
+        [data])
    'G'  start the core
    'K'  finish a host call with result [data]; with [address] 1, raise the
         exception [data] instead; with [address] 2, run the call again with
@@ -269,6 +270,7 @@ let create_with
   let bulk_data = reg 32 in
   let peek_re = Variable.wire ~default:gnd in
   let csr_start = Variable.wire ~default:gnd in
+  let stdio_set = Variable.wire ~default:gnd in
   (* With DDR2, the board brings it up itself (Ddr_init_hw), starting
      [ddr_init_delay] cycles after reset; meanwhile 'W' and 'Q' mustn't be
      used. *)
@@ -356,6 +358,8 @@ let create_with
       ; sd_miso = i.sd_dat0
       ; sd_card_detect = i.sd_cd
       ; eth = { crs_dv = i.eth_crsdv; rxd = i.eth_rxd; rx_er = i.eth_rxerr }
+      ; stdio_set = stdio_set.value
+      ; stdio_value = lsb data
       }
   in
   io_rdata <== io.rdata;
@@ -492,6 +496,7 @@ let create_with
                         ; of_int ~width:3 3, [ init_globals <-- data ]
                         ; of_int ~width:3 4, [ display <-- data; display_set <--. 1 ]
                         ; of_int ~width:3 5, [ host_heap <-- data ]
+                        ; of_int ~width:3 6, [ stdio_set <-- vdd ]
                         ]
                     ]
                     @ done_ )

@@ -49,6 +49,7 @@ type t =
   ; accu : int (* the accumulator when the core stopped *)
   ; output : string (* what the program wrote to stdout and stderr *)
   ; host_calls : int
+  ; console : string list (* the console's rows of cells at the end, in memory order, trimmed *)
   ; read_word : int -> int
   ; globals : int
   ; heap : int (* when the core stopped *)
@@ -106,6 +107,8 @@ let run
           ; sd_miso = Signal.vdd
           ; sd_card_detect = Signal.gnd
           ; eth = { crs_dv = Signal.gnd; rxd = Signal.zero 2; rx_er = Signal.gnd }
+          ; stdio_set = Signal.gnd
+          ; stdio_value = Signal.gnd
           }
         in
         Signal.(io_rdata <== io.rdata);
@@ -470,6 +473,17 @@ let run
   ; accu = get o.accu
   ; output = Buffer.contents output
   ; host_calls = !host_calls
+  ; console =
+      (match Cyclesim.lookup_mem_by_name sim "console_cells" with
+       | None -> []
+       | Some m ->
+         List.init Console.rows ~f:(fun r ->
+           String.init Console.columns ~f:(fun c ->
+             match mem_get m ((r * Console.columns) + c) land 0xFF with
+             | 0 -> ' '
+             | v -> Char.of_int_exn v)
+           |> String.rstrip)
+         |> List.filter ~f:(fun l -> not (String.is_empty l)))
   ; read_word
   ; globals = get o.globals
   ; heap = get o.heap
