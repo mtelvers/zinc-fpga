@@ -116,8 +116,8 @@ let%expect_test "console: origin scrolls, cursor blinks on its cell" =
   (* Row 1, column 1: shown at the top once the origin is 1. *)
   write (Io_map.console_cells + 81) (0x700 lor Char.to_int 'B');
   write Io_map.console_origin 1;
-  (* The cursor is drawn in the cell's colour: give it one. *)
-  write (Io_map.console_cells + 80) (0x700 lor Char.to_int ' ');
+  (* The cursor's cell has never been written (black on black): the cursor
+     shows anyway, in the terminal's colour. *)
   write Io_map.console_cursor 80;
   draw ~o ~cycle ~ink:0xAAA ~lines:16 ~width:24;
   [%expect {|

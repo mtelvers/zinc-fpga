@@ -9,7 +9,7 @@
    in the 16 colours of the CGA palette (0 black, 7 light grey, 15 white).
    Row r of the screen shows row (r + origin) mod 25 of the cells, so
    scrolling is a change of origin and a cleared row. A cursor, a blinking
-   underline, marks the cell at [cursor] (none if it's 2000 or more): shown
+   underline in the terminal's colour, marks the cell at [cursor] (none if it's 2000 or more): shown
    for 2^[blink_shift] frames, hidden for as many.
 
    The program sees the cells and registers through the I/O port (Io_map);
@@ -251,7 +251,16 @@ let create
   let foreground = colour (attribute.:[3, 0])
   and background = colour (attribute.:[7, 4]) in
   let active2 = delay (delay active) in
-  let rgb = delay (mux2 active2 (mux2 (lit |: at_cursor) foreground background) (zero 12)) in
+  (* The cursor is in the terminal's colour, not its cell's: a cell nothing
+     has written is black on black, and the cursor was invisible there. *)
+  let cursor_colour = colour (sel_bottom tty_colour 4) in
+  let rgb =
+    delay
+      (mux2
+         active2
+         (mux2 at_cursor cursor_colour (mux2 lit foreground background))
+         (zero 12))
+  in
   let io_reg_value =
     mux2
       (is Io_map.console_origin)
