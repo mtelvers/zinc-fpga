@@ -331,6 +331,20 @@ module State = struct
     | Ab_o2
     | Ab_len
     | Ab_header
+    | Ios_header
+    | Ios_last
+    | Ios_read
+    | Ios_char
+    | Fi_header
+    | Fi_word
+    | Fi_digit
+    | Fi_alloc
+    | Bc_dims
+    | Bc_length
+    | Bc_w1
+    | Bc_w2
+    | Bc_w3
+    | Bc_w4
     | Floatblock_element
     | Floatblock_lo
     | Floatblock_hi
@@ -711,6 +725,14 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   let ge_opt = flag () in
   let ge_k = reg () in
   let ge_word = reg () in
+  (* int_of_string's sign; format_int's characters so far (the last in
+     the low byte), how many, power of ten and digit. *)
+  let ios_neg = flag () in
+  let fi_buf = vreg ~width:96 in
+  let fi_len = vreg ~width:4 in
+  let fi_k = vreg ~width:4 in
+  let fi_digit = vreg ~width:4 in
+  let fi_started = flag () in
   (* caml_hash (runtime/hash.c): the rolling hash, values still to count,
      queue limit and positions (the queue is scratch space at [heap]), the
      value being hashed with its size, loop index and end, string length, a
@@ -1308,6 +1330,9 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                      (next 2)
                  ]
             @@ elif
+                 (arg ==:. Primitive.id Int_of_string)
+                 [ data_raddr <-- word_of accu.value -:. 1; sm.set_next Ios_header ]
+            @@ elif
                  (arg ==:. Primitive.id Domain_dls_get)
                  (load_late (of_int ~width:w Layout.dls_word) @ [ pc <-- pc.value +:. 2 ])
             @@ elif
@@ -1489,6 +1514,9 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                          [ p_a <-- stk; sm.set_next Make_check; p_c <--. 1 ]
                   ])
             @@ elif
+                 (arg ==:. Primitive.id Format_int)
+                 [ p_a <-- long_val stk; data_raddr <-- word_of accu.value -:. 1; sm.set_next Fi_header ]
+            @@ elif
                  (arg ==:. Primitive.id Obj_raw_field)
                  (load_late (word_of accu.value +: long_val stk)
                   @ [ sp <-- sp.value +:. 1; pc <-- pc.value +:. 2 ])
@@ -1579,6 +1607,10 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
           ] )
       ; ( op C_CALL3
         , [ if_ (is_static arg) (static_answer ~n:3)
+            @@ elif
+                 (arg ==:. Primitive.id Ba_create)
+                 (* (kind, layout, dims) *)
+                 [ p_c <-- stk; data_raddr <-- sp.value +:. 1; sm.set_next Bc_dims ]
             @@ elif
               (is_primitive arg Primitive.[ Lex_engine; New_lex_engine ])
               (* (tbl, start_state, lexbuf): the lexbuf is sp[1]. *)
@@ -3226,6 +3258,166 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                 ]
                 [ sm.set_next Tp_wait ]
             ] )
+        ; ( Ios_header
+          , (* int_of_string: [+-]?[0-9][0-9_]*, else the host. *)
+            [ p_count <-- size_of data_q
+            ; data_raddr <-- word_of accu.value +: size_of data_q -:. 1
+            ; sm.set_next Ios_last
+            ] )
+        ; ( Ios_last
+          , [ p_c <-- sll p_count.value 2 -:. 1 -: uresize (sel_top data_q 8) w
+            ; p_addr <-- accu.value
+            ; p_count <--. 0
+            ; p_a <--. 0
+            ; p_b <--. 0
+            ; ios_neg <--. 0
+            ; sm.set_next Ios_read
+            ] )
+        ; ( Ios_read
+          , [ if_
+                (p_count.value ==: p_c.value)
+                [ if_
+                    (p_b.value ==:. 0)
+                    (host_call ~nargs:(of_int ~width:w 1) ~length:2)
+                    ([ accu <-- val_long (mux2 ios_neg.value (zero w -: p_a.value) p_a.value) ] @ next 2)
+                ]
+                [ data_raddr <-- word_of p_addr.value; sm.set_next Ios_char ]
+            ] )
+        ; ( Ios_char
+          , let c = mux (sel_bottom p_addr.value 2) (split_lsb ~part_width:8 data_q) in
+            let d = uresize (c -:. Char.to_int '0') w in
+            let v = sll p_a.value 3 +: sll p_a.value 1 +: d in
+            let limit = mux2 ios_neg.value (of_int ~width:w (1 lsl 30)) (of_int ~width:w ((1 lsl 30) - 1)) in
+            let step = [ p_addr <-- p_addr.value +:. 1; p_count <-- p_count.value +:. 1; sm.set_next Ios_read ] in
+            [ if_
+                ((p_count.value ==:. 0) &: ((c ==:. Char.to_int '-') |: (c ==:. Char.to_int '+')))
+                ([ ios_neg <-- (c ==:. Char.to_int '-') ] @ step)
+              @@ elif
+                   ((c >=:. Char.to_int '0') &: (c <=:. Char.to_int '9'))
+                   [ (* Overflow (or a value too big to check this way): the host. *)
+                     if_
+                       ((p_a.value >:. 107374182) |: (v >: limit))
+                       (host_call ~nargs:(of_int ~width:w 1) ~length:2)
+                       ([ p_a <-- v; p_b <-- p_b.value +:. 1 ] @ step)
+                   ]
+              @@ elif ((c ==:. Char.to_int '_') &: (p_b.value <>:. 0)) step
+                   (host_call ~nargs:(of_int ~width:w 1) ~length:2)
+            ] )
+        ; ( Fi_header
+          , (* format_int "%d" only: the format is one word, '%' 'd' 0 1. *)
+            [ if_
+                (size_of data_q ==:. 1)
+                [ data_raddr <-- word_of accu.value; sm.set_next Fi_word ]
+                (host_call ~nargs:(of_int ~width:w 2) ~length:2)
+            ] )
+        ; ( Fi_word
+          , [ if_
+                (data_q ==:. 0x01006425)
+                [ fi_buf <-- mux2 (msb p_a.value) (of_int ~width:96 (Char.to_int '-')) (zero 96)
+                ; fi_len <-- mux2 (msb p_a.value) (of_int ~width:4 1) (zero 4)
+                ; p_a <-- mux2 (msb p_a.value) (zero w -: p_a.value) p_a.value
+                ; fi_k <--. 0
+                ; fi_digit <--. 0
+                ; fi_started <--. 0
+                ; sm.set_next Fi_digit
+                ]
+                (host_call ~nargs:(of_int ~width:w 2) ~length:2)
+            ] )
+        ; ( Fi_digit
+          , (* Decimal digits by subtracting powers of ten. *)
+            let power = mux fi_k.value (List.map [1000000000; 100000000; 10000000; 1000000; 100000; 10000; 1000; 100; 10; 1] ~f:(of_int ~width:w)) in
+            [ if_
+                (p_a.value >=: power)
+                [ p_a <-- p_a.value -: power; fi_digit <-- fi_digit.value +:. 1 ]
+                [ when_
+                    (fi_started.value |: (fi_digit.value <>:. 0) |: (fi_k.value ==:. 9))
+                    [ fi_buf <-- (sll fi_buf.value 8 |: uresize (uresize fi_digit.value 8 +:. Char.to_int '0') 96)
+                    ; fi_len <-- fi_len.value +:. 1
+                    ; fi_started <--. 1
+                    ]
+                ; fi_digit <--. 0
+                ; fi_k <-- fi_k.value +:. 1
+                ; when_ (fi_k.value ==:. 9) [ sm.set_next Fi_alloc ]
+                ]
+            ] )
+        ; ( Fi_alloc
+          , (* The string: [len] bytes, the first in fi_buf's byte len - 1,
+               then the padding, then its count in the last byte. *)
+            let len = fi_len.value in
+            let words_of l = (l + 4) / 4 in
+            let byte k = fi_buf.value.:[(8 * k) + 7, 8 * k] in
+            let word_for l j =
+              concat_lsb
+                (List.init 4 ~f:(fun i ->
+                   let pos = (4 * j) + i in
+                   if pos < l
+                   then byte (l - 1 - pos)
+                   else if pos = (4 * words_of l) - 1
+                   then of_int ~width:8 ((4 * words_of l) - 1 - l)
+                   else zero 8))
+            in
+            let word j = mux len (List.init 12 ~f:(fun l -> word_for l j)) in
+            let words = mux len (List.init 12 ~f:(fun l -> of_int ~width:w (words_of l))) in
+            allocate
+              ~words:(of_int ~width:w 4)
+              (sequence
+                 ~writes:
+                   [ heap.value, header ~size:words ~tag:(of_int ~width:w Layout.string_tag)
+                   ; heap.value +:. 1, word 0
+                   ; heap.value +:. 2, word 1
+                   ; heap.value +:. 3, word 2
+                   ]
+                 After.fetch
+               @ [ accu <-- pointer (heap.value +:. 1)
+                 ; heap <-- heap.value +:. 1 +: words
+                 ; sp <-- sp.value +:. 1
+                 ; pc <-- pc.value +:. 2
+                 ]) )
+        ; ( Bc_dims
+          , (* One dimension, a known kind: else the host. *)
+            [ p_b <-- data_q; data_raddr <-- word_of data_q -:. 1; sm.set_next Bc_length ] )
+        ; ( Bc_length
+          , let k = long_val accu.value in
+            let shift =
+              List.fold
+                [ 0, 2; 1, 3; 2, 0; 3, 0; 4, 1; 5, 1; 6, 2; 7, 3; 8, 2; 9, 2; 12, 0 ]
+                ~init:(of_int ~width:3 7)
+                ~f:(fun acc (kind, s) -> mux2 (k ==:. kind) (of_int ~width:3 s) acc)
+            in
+            [ if_
+                ((size_of data_q <>:. 1) |: (shift ==:. 7))
+                (host_call ~nargs:(of_int ~width:w 3) ~length:2)
+                [ data_raddr <-- word_of p_b.value; sm.set_next Bc_w1; p_addr <-- uresize shift w ]
+            ] )
+        ; ( Bc_w1
+          , (* data_q: the length (tagged); [p_addr]: log2 of an element's size. *)
+            let n = long_val data_q in
+            let bytes = log_shift sll n (sel_bottom p_addr.value 2) in
+            let words = srl (bytes +:. 3) 2 in
+            [ if_
+                (msb n |: (n >:. 0x7F_FFFF))
+                (host_call ~nargs:(of_int ~width:w 3) ~length:2)
+                (allocate
+                   ~words:(words +:. 5)
+                   (write heap.value (header ~size:(words +:. 4) ~tag:(of_int ~width:w Layout.custom_tag))
+                    @ [ p_b <-- heap.value; p_count <-- words; p_a <-- data_q; sm.set_next Bc_w2 ]))
+            ] )
+        ; ( Bc_w2
+          , write (p_b.value +:. 1) (of_int ~width:w Layout.custom_bigarray)
+            @ [ sm.set_next Bc_w3 ] )
+        ; Bc_w3, write (p_b.value +:. 2) accu.value @ [ sm.set_next Bc_w4 ]
+        ; ( Bc_w4
+          , write (p_b.value +:. 3) p_c.value
+            @ write (p_b.value +:. 4) p_a.value
+            @ [ if_
+                  (p_count.value ==:. 0)
+                  ([ accu <-- pointer (p_b.value +:. 1)
+                   ; heap <-- p_b.value +:. 5
+                   ; sp <-- sp.value +:. 2
+                   ]
+                   @ next 2)
+                  [ p_addr <-- p_b.value +:. 5; p_a <--. 0; p_pop <--. 2; sm.set_next Make_fill ]
+              ] )
         ; ( Otag_header
           , [ accu <-- val_long (uresize (tag_of data_q) w) ] @ next 2 )
         ; ( Dcas_read

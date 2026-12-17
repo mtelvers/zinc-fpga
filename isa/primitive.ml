@@ -110,6 +110,10 @@ type t =
   | Ml_open_descriptor_in
   | Ml_open_descriptor_out
   | Ml_close_channel
+  (* "%d" and decimal only; other formats, prefixes and errors to the host. *)
+  | Format_int
+  | Int_of_string
+  | Ba_create (* 1-D *)
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
@@ -203,6 +207,9 @@ let name = function
   | Ml_open_descriptor_in -> "caml_ml_open_descriptor_in"
   | Ml_open_descriptor_out -> "caml_ml_open_descriptor_out"
   | Ml_close_channel -> "caml_ml_close_channel"
+  | Format_int -> "caml_format_int"
+  | Int_of_string -> "caml_int_of_string"
+  | Ba_create -> "caml_ba_create"
 ;;
 
 (* What the core passes as the first argument (otherwise the tables) when it
