@@ -73,7 +73,7 @@ let add ?(environment = Host_calls.board_environment) ?(files = []) (image : Ima
             ; (if List.is_empty names then Layout.atom 0 else alloc ~tag:0 (List.map names ~f:string))
             ])));
     for k = 0 to Primitive.Static.fd_slots - 1 do
-      write_word (base + Primitive.Static.fd_table + (2 * k)) (Layout.val_int (-1));
+      write_word (base + Primitive.Static.fd_table + (2 * k)) (Layout.val_int (-1) land Layout.mask32);
       write_word (base + Primitive.Static.fd_table + (2 * k) + 1) (Layout.val_int 0)
     done;
     List.iteri Primitive.Static.names ~f:(fun k name ->

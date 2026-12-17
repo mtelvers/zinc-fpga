@@ -773,7 +773,7 @@
 
 (rule
  (targets files_test.trace)
- (deps files_test.byte (glob_files files/*))
+ (deps files_test.byte files_test.ml (glob_files files/*))
  (action
   (setenv
    OCAMLRUNPARAM

@@ -149,6 +149,33 @@ let%expect_test "conv: format_int, int_of_string, Bigarray creation" =
     |}]
 ;;
 
+(* The host's files, from programs/ (where ocamlrund ran), numbered from
+   100 so that the program's fds (shared with the core) differ from them. *)
+let programs_system () =
+  let fds = Hashtbl.create (module Int) in
+  let next = ref 100 in
+  { Host_calls.no_system with
+    open_file =
+      (fun path ~flags:_ ->
+        match Unix.openfile ("programs/" ^ path) [ Unix.O_RDONLY ] 0 with
+        | d ->
+          let n = !next in
+          Int.incr next;
+          Hashtbl.set fds ~key:n ~data:d;
+          Ok n
+        | exception Unix.Unix_error (e, _, _) -> Error (path ^ ": " ^ Unix.error_message e))
+  ; read =
+      (fun ~fd ~len ->
+        let b = Bytes.create len in
+        let got = Unix.read (Hashtbl.find_exn fds fd) b 0 len in
+        Bytes.To_string.sub b ~pos:0 ~len:got)
+  ; close =
+      (fun ~fd ->
+        Option.iter (Hashtbl.find fds fd) ~f:Unix.close;
+        Hashtbl.remove fds fd)
+  }
+;;
+
 let%expect_test "files: the image's files and directories" =
   let files =
     (* In the directory's own order, as ocamlrund's readdir saw it (it
@@ -161,15 +188,20 @@ let%expect_test "files: the image's files and directories" =
       ~layout:Zinc_isa.Layout.ddr
       ~environment:(environment "files_test")
       ~files
+      ~system:(programs_system ())
       ~byte:"programs/files_test.byte"
       ~trace:"programs/files_test.trace"
       ()
   in
   Stdio.print_s [%sexp (t.outcome : Lockstep.outcome)];
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
+  Stdio.print_s [%sexp (t.host_primitives : string list)];
   [%expect {|
-    (Matched (steps 6472))
-    output: "true true false | a.txt b.txt | \"beta\" \" beta\\n\" \"bet\" \"alpha\\n\"\n", host calls: 14
+    (Matched (steps 10336))
+    output: "true true false | a.txt b.txt | \"beta\" \" beta\\n\" \"bet\" \"alpha\\n\" | 3,4,5 4 \"alpha\" \"(* The image's files: exists, readdir, open, read and close, in the core. *)\"\n", host calls: 26
+    (caml_sys_open caml_ml_input_scan_line caml_ml_input caml_ml_input_char
+     caml_channel_descriptor caml_ml_close_channel caml_ml_output
+     caml_ml_output_char caml_ml_flush)
     |}]
 ;;
 

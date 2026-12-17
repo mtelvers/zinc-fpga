@@ -381,6 +381,7 @@ module State = struct
     | Rnv_6
     | Rnv_7
     | Cc_fd
+    | Cc_slot
     | Ab_a2
     | Ab_o2
     | Ab_len
@@ -966,8 +967,11 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   (* The open files' table (Primitive.Static), and whether an fd is one. *)
   let fd_table = of_int ~width:w (Layout.static_base l + Primitive.Static.fd_table) in
   let is_file_fd fd =
-    (fd >=:. Primitive.Static.first_fd)
-    &: (fd <:. Primitive.Static.first_fd + Primitive.Static.fd_slots)
+    if l.static_words = 0
+    then gnd
+    else
+      (fd >=:. Primitive.Static.first_fd)
+      &: (fd <:. Primitive.Static.first_fd + Primitive.Static.fd_slots)
   in
   (* The table search's kinds (Ge_ states). *)
   let ge_getenv = 0
@@ -3672,13 +3676,23 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
           , (* The standard channels have nothing to close; files go to the
                host. *)
             let fd = long_val data_q in
-            [ if_ (is_file_fd fd)
-                (* Free its slot. *)
-                (write (fd_table +: sll (fd -:. Primitive.Static.first_fd) 1) (val_int (-1))
-                 @ [ accu <-- val_unit ]
-                 @ next 2)
+            [ ch_fd <-- fd
+            ; if_ (is_file_fd fd)
+                [ data_raddr <-- fd_table +: sll (fd -:. Primitive.Static.first_fd) 1
+                ; sm.set_next Cc_slot
+                ]
               @@ elif (fd <=:. 2) ([ accu <-- val_unit ] @ next 2)
                    (host_call ~nargs:(of_int ~width:w 1) ~length:2)
+            ] )
+        ; ( Cc_slot
+          , (* One of the image's files: free its slot. The host's own (-2)
+               it closes itself. *)
+            [ if_
+                (msb (long_val data_q))
+                (host_call ~nargs:(of_int ~width:w 1) ~length:2)
+                (write (fd_table +: sll (ch_fd.value -:. Primitive.Static.first_fd) 1) (val_int (-1))
+                 @ [ accu <-- val_unit ]
+                 @ next 2)
             ] )
         ; Ab_a2, [ p_b <-- data_q; data_raddr <-- sp.value +:. 2; sm.set_next Ab_o2 ]
         ; ( Ab_o2
@@ -3765,7 +3779,16 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                    (* getenv, read_directory: the value. *)
                    ([ accu <-- data_q ] @ next 2)
             ] )
-        ; Fr_index, [ p_a <-- long_val data_q; data_raddr <-- fd_table +: sll (ch_fd.value -:. Primitive.Static.first_fd) 1 +:. 1; sm.set_next Fr_pos ]
+        ; ( Fr_index
+          , (* A slot the host opened (-2), or a closed one: the host's. *)
+            [ if_
+                (msb (long_val data_q))
+                (host_call ~nargs:ch_nargs.value ~length:2)
+                [ p_a <-- long_val data_q
+                ; data_raddr <-- fd_table +: sll (ch_fd.value -:. Primitive.Static.first_fd) 1 +:. 1
+                ; sm.set_next Fr_pos
+                ]
+            ] )
         ; ( Fr_pos
           , [ fr_pos <-- long_val data_q
             ; data_raddr <--. Layout.static_base l + Primitive.Static.files_slot

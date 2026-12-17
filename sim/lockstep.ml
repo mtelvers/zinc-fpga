@@ -76,6 +76,7 @@ let run
   ?environment
   ?(keyboard = "")
   ?files
+  ?system
   ~byte
   ~trace
   ()
@@ -292,6 +293,7 @@ let run
     let result, heap =
       Host_calls.handle
         ?environment
+        ?system
         ~image
         ~memory
         ~output:host_output

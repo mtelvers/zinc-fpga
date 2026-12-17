@@ -852,9 +852,14 @@ module State = struct
   let primitives_at : (int, string) Hashtbl.t = Hashtbl.create (module Int)
   let code : (int, int) Hashtbl.t = Hashtbl.create (module Int) (* pc -> word *)
   let next_oid = ref (1 lsl 28)
+
+  (* Files the host opened, by the fd the program sees (Unix-style, in the
+     core's open-file table when the image has one) -> the host's. *)
+  let host_fds : (int, int) Hashtbl.t = Hashtbl.create (module Int)
   let collect_requested : int option ref = ref None
 
   let reset () =
+    Hashtbl.clear host_fds;
     Hashtbl.clear inputs;
     code_top := None;
     Hashtbl.clear primitives_at;
@@ -958,6 +963,7 @@ let public_method c obj tag =
    programs in the test suite don't use. *)
 let run_more ~(output : output) ~environment ~system ~(image : Image.t) c name args =
   ignore output;
+
   let arg n = List.nth_exn args n in
   let iarg n = int (arg n) in
   let return v = Some (Return v) in
@@ -1318,7 +1324,119 @@ let run_more ~(output : output) ~environment ~system ~(image : Image.t) c name a
   | _ -> None
 ;;
 
-let run ~(output : output) ~environment ?(system = no_system) ?image c name (args : int list) =
+(* The fds a program sees share the core's open-file table (Primitive.
+   Static) with the image's files: the host takes the lowest free slot
+   too, marked as its own (-2), so that numbering is Unix's (the lowest
+   free fd) whoever opened the file. The host's primitives on a channel
+   the core opened (input_scan_line, seek, ...) read the image's file from
+   the slot's position, and leave the position after what they consumed,
+   with nothing buffered, for the core to carry on from. Returns the
+   system, and what to do when the primitive has returned. *)
+let share_fds c (system : system) =
+  let layout = c.layout in
+  let slot_word k = Layout.static_base layout + Primitive.Static.fd_table + (2 * k) in
+  let slot k = c.memory.read_word (slot_word k) land Layout.mask32 in
+  let set_slot k v = c.memory.write_word (slot_word k) (Layout.val_int v land Layout.mask32) in
+  let free = Layout.val_int (-1) land Layout.mask32 in
+  let slots = if layout.static_words = 0 then 0 else Primitive.Static.fd_slots in
+  (* The image's file [index] at an fd, if the core opened it. *)
+  let core_file fd =
+    let k = fd - Primitive.Static.first_fd in
+    if k < 0 || k >= slots
+    then None
+    else (
+      let v = slot k in
+      if v land 0x8000_0001 = 1 then Some (k, v lsr 1) else None)
+  in
+  let contents index =
+    let files = c.memory.read_word (Layout.static_base layout + Primitive.Static.files_slot) in
+    string_value c (field c files ((2 * index) + 1))
+  in
+  (* Where each of the core's files is read to in this call. *)
+  let cursors = Hashtbl.create (module Int) in
+  List.iter (List.init slots ~f:Fn.id) ~f:(fun k ->
+    let fd = Primitive.Static.first_fd + k in
+    match core_file fd with
+    | Some _ ->
+      let pos = (c.memory.read_word (slot_word k + 1) land Layout.mask32) lsr 1 in
+      Hashtbl.set cursors ~key:k ~data:pos;
+      Hashtbl.set State.inputs ~key:fd ~data:{ State.buf = ""; pos = 0; offset = pos }
+    | None -> ());
+  let real fd = Option.value (Hashtbl.find State.host_fds fd) ~default:fd in
+  let system =
+    { system with
+      read =
+        (fun ~fd ~len ->
+          match core_file fd with
+          | Some (k, index) ->
+            let data = contents index in
+            let at = Hashtbl.find_exn cursors k in
+            let n = Int.max 0 (Int.min len (String.length data - at)) in
+            Hashtbl.set cursors ~key:k ~data:(at + n);
+            String.sub data ~pos:at ~len:n
+          | None -> system.read ~fd:(real fd) ~len)
+    ; seek =
+        (fun ~fd pos ->
+          match core_file fd with
+          | Some (k, _) -> Hashtbl.set cursors ~key:k ~data:pos
+          | None -> system.seek ~fd:(real fd) pos)
+    ; size =
+        (fun ~fd ->
+          match core_file fd with
+          | Some (_, index) -> String.length (contents index)
+          | None -> system.size ~fd:(real fd))
+    ; isatty =
+        (fun ~fd ->
+          match core_file fd with
+          | Some _ -> false
+          | None -> system.isatty ~fd:(real fd))
+    ; close =
+        (fun ~fd ->
+          match core_file fd with
+          | Some (k, _) ->
+            set_slot k (-1);
+            Hashtbl.remove cursors k
+          | None ->
+            system.close ~fd:(real fd);
+            if Hashtbl.mem State.host_fds fd
+            then (
+              Hashtbl.remove State.host_fds fd;
+              let k = fd - Primitive.Static.first_fd in
+              if k >= 0 && k < slots then set_slot k (-1)))
+    ; open_file =
+        (fun path ~flags ->
+          Result.map (system.open_file path ~flags) ~f:(fun fd ->
+            let seen =
+              if slots = 0
+              then fd
+              else (
+                match List.find (List.init slots ~f:Fn.id) ~f:(fun k -> slot k = free) with
+                | Some k ->
+                  set_slot k (-2);
+                  Primitive.Static.first_fd + k
+                | None -> fd + 1000 (* beyond the table: never the core's *))
+            in
+            if slots > 0 then Hashtbl.set State.host_fds ~key:seen ~data:fd;
+            seen))
+    }
+  in
+  (* Afterwards: each of the core's files still open at the position after
+     what was consumed (read, less what's still buffered). *)
+  let finish () =
+    Hashtbl.iteri cursors ~f:(fun ~key:k ~data:_ ->
+      let fd = Primitive.Static.first_fd + k in
+      (match core_file fd, Hashtbl.find State.inputs fd with
+       | Some _, Some st ->
+         c.memory.write_word
+           (slot_word k + 1)
+           (Layout.val_int (st.offset - available st) land Layout.mask32)
+       | _ -> ());
+      Hashtbl.remove State.inputs fd)
+  in
+  system, finish
+;;
+
+let run_primitive ~(output : output) ~environment ~system ?image c name (args : int list) =
   let arg n = List.nth_exn args n in
   let iarg n = int (arg n) in
   let return v = Return v in
@@ -1888,6 +2006,13 @@ let run ~(output : output) ~environment ?(system = no_system) ?image c name (arg
      with
      | Some r -> r
      | None -> raise (Unsupported name))
+;;
+
+let run ~output ~environment ?(system = no_system) ?image c name args =
+  let system, finish = share_fds c system in
+  let result = run_primitive ~output ~environment ~system ?image c name args in
+  finish ();
+  result
 ;;
 
 (* The arguments of the C call at [pc]: accu, then the stack from [sp]. *)
