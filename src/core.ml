@@ -315,6 +315,17 @@ module State = struct
     | Ge_compare
     | Ge_found
     | Ge_not_found
+    | Ge_some
+    | Op_slot
+    | Op_check
+    | Op_claim
+    | Fr_index
+    | Fr_pos
+    | Fr_files
+    | Fr_data
+    | Fr_header
+    | Fr_last
+    | Fr_char
     | Otag_header
     | Dcas_read
     | Ud_dummy
@@ -720,9 +731,19 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
      bytes from memory) and how many arguments, for the host if not. *)
   let ch_kind = vreg ~width:3 (* and 3 a character in, 4 bytes in *) in
   let ch_nargs = reg () in
+  (* The console's mode (the stdio register) when the call began; the
+     channel's fd; a file's read position; a byte copy that's a read,
+     answering how many bytes. *)
+  let ch_stdio = flag () in
+  let ch_fd = reg () in
+  let fr_pos = reg () in
+  let bl_input = flag () in
+  let bl_n = reg () in
   (* getenv: the option form?, the word being compared, and the argument's
      and the entry's words. *)
-  let ge_opt = flag () in
+  (* The table search's kind (Ge_kind) and the table's first word. *)
+  let ge_kind = vreg ~width:3 in
+  let ge_table0 = reg () in
   let ge_k = reg () in
   let ge_word = reg () in
   (* int_of_string's sign; format_int's characters so far (the last in
@@ -854,6 +875,19 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   let store_late addr data =
     [ mem_addr <-- addr; mem_wdata <-- data; mem_store <--. 1; sm.set_next Memory ]
   in
+  (* The open files' table (Primitive.Static), and whether an fd is one. *)
+  let fd_table = of_int ~width:w (Layout.static_base l + Primitive.Static.fd_table) in
+  let is_file_fd fd =
+    (fd >=:. Primitive.Static.first_fd)
+    &: (fd <:. Primitive.Static.first_fd + Primitive.Static.fd_slots)
+  in
+  (* The table search's kinds (Ge_ states). *)
+  let ge_getenv = 0
+  and ge_getenv_opt = 1
+  and ge_file_exists = 2
+  and ge_directory_exists = 3
+  and ge_read_directory = 4
+  and ge_sys_open = 5 in
   (* Static answers (Primitive.Static): the word at the static area's
      [arg - base], popping [n - 1] arguments. *)
   let is_static id =
@@ -1402,11 +1436,25 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                  (arg ==:. Primitive.id Ml_flush)
                  [ ch_kind <--. 0; ch_nargs <--. 1; p_pop <--. 0; sm.set_next Ch_mode ]
             @@ elif
-                 (is_primitive arg Primitive.[ Getenv; Getenv_opt ])
-                 [ ge_opt <-- (arg ==:. Primitive.id Getenv_opt)
-                 ; data_raddr <--. Layout.static_base l + Primitive.Static.environment_slot
-                 ; sm.set_next Ge_table
-                 ]
+                 (is_primitive
+                    arg
+                    Primitive.[ Getenv; Getenv_opt; Sys_file_exists; Sys_read_directory ])
+                 (let kind, slot =
+                    List.fold
+                      Primitive.
+                        [ Getenv, ge_getenv, Static.environment_slot
+                        ; Getenv_opt, ge_getenv_opt, Static.environment_slot
+                        ; Sys_file_exists, ge_file_exists, Static.files_slot
+                        ; Sys_read_directory, ge_read_directory, Static.directories_slot ]
+                      ~init:(zero 3, zero w)
+                      ~f:(fun (k, s) (p, kind, slot) ->
+                        ( mux2 (arg ==:. Primitive.id p) (of_int ~width:3 kind) k
+                        , mux2
+                            (arg ==:. Primitive.id p)
+                            (of_int ~width:w (Layout.static_base l + slot))
+                            s ))
+                  in
+                  [ ge_kind <-- kind; data_raddr <-- slot; sm.set_next Ge_table ])
             @@ elif
                  (arg ==:. Primitive.id Ml_input_char)
                  [ ch_kind <--. 3; ch_nargs <--. 1; p_pop <--. 0; sm.set_next Ch_mode ]
@@ -1608,6 +1656,12 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
       ; ( op C_CALL3
         , [ if_ (is_static arg) (static_answer ~n:3)
             @@ elif
+                 (arg ==:. Primitive.id Sys_open)
+                 (* (path, flags, perm): the path in the image's files. *)
+                 [ ge_kind <--. ge_sys_open
+                 ; data_raddr <--. Layout.static_base l + Primitive.Static.files_slot
+                 ; sm.set_next Ge_table
+                 ]            @@ elif
                  (arg ==:. Primitive.id Ba_create)
                  (* (kind, layout, dims) *)
                  [ p_c <-- stk; data_raddr <-- sp.value +:. 1; sm.set_next Bc_dims ]
@@ -3088,7 +3142,12 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
         ; ( Blit_loop
           , [ if_
                 (bl_len.value ==:. 0 |: msb bl_len.value)
-                ([ accu <-- val_unit; sp <-- sp.value +:. 4 ] @ next 2)
+                [ if_
+                    bl_input.value
+                    (* A file read (Fr_last): how many bytes, three arguments. *)
+                    ([ accu <-- val_long bl_n.value; sp <-- sp.value +:. 3; bl_input <--. 0 ] @ next 2)
+                    ([ accu <-- val_unit; sp <-- sp.value +:. 4 ] @ next 2)
+                ]
                 [ if_
                     bl_words.value
                     [ data_raddr <-- bl_src.value; sm.set_next Wblit_word ]
@@ -3173,11 +3232,7 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
         ; ( Ch_mode
           , [ io_re <-- vdd; io_addr <--. Io_map.stdio; sm.set_next Ch_mode_got ] )
         ; ( Ch_mode_got
-          , [ if_
-                (lsb i.io_rdata)
-                [ data_raddr <-- word_of accu.value; sm.set_next Ch_id ]
-                (host_call ~nargs:ch_nargs.value ~length:2)
-            ] )
+          , [ ch_stdio <-- lsb i.io_rdata; data_raddr <-- word_of accu.value; sm.set_next Ch_id ] )
         ; ( Ch_id
           , [ if_
                 (data_q ==:. Layout.custom_channel)
@@ -3187,8 +3242,15 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
         ; ( Ch_fd
           , let fd = long_val data_q in
             let input = ch_kind.value >=:. 3 in
-            [ if_
-                (mux2 input (fd ==:. 0) ((fd ==:. 1) |: (fd ==:. 2)))
+            [ ch_fd <-- fd
+            ; if_
+                (input &: is_file_fd fd)
+                (* One of the image's files: its slot. *)
+                [ data_raddr <-- fd_table +: sll (fd -:. Primitive.Static.first_fd) 1
+                ; sm.set_next Fr_index
+                ]
+              @@ elif
+                (ch_stdio.value &: mux2 input (fd ==:. 0) ((fd ==:. 1) |: (fd ==:. 2)))
                 [ if_ (ch_kind.value ==:. 0) ([ accu <-- val_unit ] @ next 2)
                   @@ elif
                        (ch_kind.value ==:. 4 &: (p_count.value ==:. 0))
@@ -3469,10 +3531,13 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
           , (* The standard channels have nothing to close; files go to the
                host. *)
             let fd = long_val data_q in
-            [ if_
-                (fd <=:. 2)
-                ([ accu <-- val_unit ] @ next 2)
-                (host_call ~nargs:(of_int ~width:w 1) ~length:2)
+            [ if_ (is_file_fd fd)
+                (* Free its slot. *)
+                (write (fd_table +: sll (fd -:. Primitive.Static.first_fd) 1) (val_int (-1))
+                 @ [ accu <-- val_unit ]
+                 @ next 2)
+              @@ elif (fd <=:. 2) ([ accu <-- val_unit ] @ next 2)
+                   (host_call ~nargs:(of_int ~width:w 1) ~length:2)
             ] )
         ; Ab_a2, [ p_b <-- data_q; data_raddr <-- sp.value +:. 2; sm.set_next Ab_o2 ]
         ; ( Ab_o2
@@ -3499,7 +3564,11 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
             ] )
         ; ( Ge_table
           , (* The table [name 0; value 0; ...]: its header for the count. *)
-            [ p_b <-- word_of data_q; data_raddr <-- word_of data_q -:. 1; sm.set_next Ge_header ] )
+            [ p_b <-- word_of data_q
+            ; ge_table0 <-- word_of data_q
+            ; data_raddr <-- word_of data_q -:. 1
+            ; sm.set_next Ge_header
+            ] )
         ; ( Ge_header
           , [ p_count <-- srl (size_of data_q) 1
             ; data_raddr <-- word_of accu.value -:. 1
@@ -3537,27 +3606,110 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                 [ p_b <-- p_b.value +:. 2; p_count <-- p_count.value -:. 1; sm.set_next Ge_entry ]
             ] )
         ; ( Ge_found
-          , [ if_
-                ge_opt.value
+          , (* data_q: the entry's value. *)
+            let index = srl (p_b.value -: ge_table0.value) 1 in
+            let kind k = ge_kind.value ==:. k in
+            [ if_ (kind ge_getenv_opt)
                 (allocate
                    ~words:(of_int ~width:w 2)
                    (write heap.value (header ~size:(of_int ~width:w 1) ~tag:(zero w))
-                    @ [ p_addr <-- data_q; sm.set_next Ge_not_found ]))
-                ([ accu <-- data_q ] @ next 2)
+                    @ [ p_addr <-- data_q; sm.set_next Ge_some ]))
+              @@ elif
+                   (kind ge_file_exists |: kind ge_directory_exists)
+                   ([ accu <-- val_int 1 ] @ next 2)
+              @@ elif
+                   (kind ge_sys_open)
+                   (* The lowest free slot of the open files. *)
+                   [ p_a <-- index; p_count <--. 0; sm.set_next Op_slot ]
+                   (* getenv, read_directory: the value. *)
+                   ([ accu <-- data_q ] @ next 2)
             ] )
-        ; ( Ge_not_found
-          , [ if_
-                ge_opt.value
-                (* None, or (from Ge_found) Some [p_addr]. *)
+        ; Fr_index, [ p_a <-- long_val data_q; data_raddr <-- fd_table +: sll (ch_fd.value -:. Primitive.Static.first_fd) 1 +:. 1; sm.set_next Fr_pos ]
+        ; ( Fr_pos
+          , [ fr_pos <-- long_val data_q
+            ; data_raddr <--. Layout.static_base l + Primitive.Static.files_slot
+            ; sm.set_next Fr_files
+            ] )
+        ; ( Fr_files
+          , [ data_raddr <-- word_of data_q +: sll p_a.value 1 +:. 1; sm.set_next Fr_data ] )
+        ; ( Fr_data
+          , [ p_b <-- data_q; data_raddr <-- word_of data_q -:. 1; sm.set_next Fr_header ] )
+        ; ( Fr_header
+          , [ ge_k <-- size_of data_q
+            ; data_raddr <-- word_of p_b.value +: size_of data_q -:. 1
+            ; sm.set_next Fr_last
+            ] )
+        ; ( Fr_last
+          , (* data_q: the contents' last word, whose last byte counts the
+               padding. *)
+            let length = sll ge_k.value 2 -:. 1 -: uresize (sel_top data_q 8) w in
+            let avail = length -: fr_pos.value in
+            let pos_word = fd_table +: sll (ch_fd.value -:. Primitive.Static.first_fd) 1 +:. 1 in
+            [ if_
+                (ch_kind.value ==:. 3)
                 [ if_
-                    (p_count.value ==:. 0)
-                    ([ accu <-- val_int 0 ] @ next 2)
-                    (write (heap.value +:. 1) p_addr.value
-                     @ [ accu <-- pointer (heap.value +:. 1); heap <-- heap.value +:. 2 ]
-                     @ next 2)
+                    (avail ==:. 0 |: msb avail)
+                    (* End_of_file: predefined exception slot 4. *)
+                    (load_late (word_of globals.value +:. 4) @ [ raise_after_load <--. 1 ])
+                    (write pos_word (val_long (fr_pos.value +:. 1))
+                     @ [ data_raddr <-- word_of (p_b.value +: fr_pos.value); sm.set_next Fr_char ])
                 ]
-                (* Not_found: predefined exception slot 6. *)
-                (load_late (word_of globals.value +:. 6) @ [ raise_after_load <--. 1 ])
+                (let n = mux2 (avail <+ p_count.value) avail p_count.value in
+                 write pos_word (val_long (fr_pos.value +: n))
+                 @ [ bl_src <-- p_b.value +: fr_pos.value
+                   ; bl_dst <-- p_addr.value
+                   ; bl_len <-- n
+                   ; bl_n <-- n
+                   ; bl_down <--. 0
+                   ; bl_words <--. 0
+                   ; bl_input <--. 1
+                   ; sm.set_next Blit_loop
+                   ])
+            ] )
+        ; ( Fr_char
+          , [ accu
+              <-- val_long
+                    (uresize (mux (sel_bottom (p_b.value +: fr_pos.value) 2) (split_lsb ~part_width:8 data_q)) w)
+            ]
+            @ next 2 )
+        ; ( Op_slot
+          , [ if_
+                (p_count.value ==:. Primitive.Static.fd_slots)
+                (host_call ~nargs:(of_int ~width:w 3) ~length:2)
+                [ data_raddr <-- fd_table +: sll p_count.value 1; sm.set_next Op_check ]
+            ] )
+        ; ( Op_check
+          , [ if_
+                (data_q ==: val_int (-1))
+                (write (fd_table +: sll p_count.value 1) (val_long p_a.value)
+                 @ [ sm.set_next Op_claim ])
+                [ p_count <-- p_count.value +:. 1; sm.set_next Op_slot ]
+            ] )
+        ; ( Op_claim
+          , write (fd_table +: sll p_count.value 1 +:. 1) (val_int 0)
+            @ [ accu <-- val_long (p_count.value +:. Primitive.Static.first_fd)
+              ; sp <-- sp.value +:. 2
+              ]
+            @ next 2 )
+        ; ( Ge_some
+          , write (heap.value +:. 1) p_addr.value
+            @ [ accu <-- pointer (heap.value +:. 1); heap <-- heap.value +:. 2 ]
+            @ next 2 )
+        ; ( Ge_not_found
+          , let kind k = ge_kind.value ==:. k in
+            [ if_ (kind ge_getenv_opt) ([ accu <-- val_int 0 ] @ next 2)
+              @@ elif
+                   (kind ge_file_exists)
+                   (* Not a file: a directory? *)
+                   [ ge_kind <--. ge_directory_exists
+                   ; data_raddr <--. Layout.static_base l + Primitive.Static.directories_slot
+                   ; sm.set_next Ge_table
+                   ]
+              @@ elif (kind ge_directory_exists) ([ accu <-- val_int 0 ] @ next 2)
+              @@ elif (kind ge_read_directory) (host_call ~nargs:(of_int ~width:w 1) ~length:2)
+              @@ elif (kind ge_sys_open) (host_call ~nargs:(of_int ~width:w 3) ~length:2)
+                   (* Not_found: predefined exception slot 6. *)
+                   (load_late (word_of globals.value +:. 6) @ [ raise_after_load <--. 1 ])
             ] )
         ; ( Lx_lexbuf
           , [ lx_lexbuf <-- data_q; lx_i <--. 0; sm.set_next Lx_load_req ] )

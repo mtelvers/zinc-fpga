@@ -5,6 +5,7 @@
   (deps
    (glob_files programs/*.byte)
    (glob_files programs/*.trace)
+   (glob_files programs/files/*)
    programs/gcstress.byte
    ../tools/i686/ocamlrund))
  (preprocess

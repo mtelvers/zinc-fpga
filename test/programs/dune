@@ -764,3 +764,20 @@
    (with-stdout-to
     %{targets}
     (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))
+
+(rule
+ (targets files_test.byte)
+ (deps files_test.ml)
+ (action
+  (run %{bin:ocamlc} %{deps} -o %{targets})))
+
+(rule
+ (targets files_test.trace)
+ (deps files_test.byte (glob_files files/*))
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   t=2,v=0
+   (with-stdout-to
+    %{targets}
+    (run %{dep:../../tools/i686/ocamlrund} ././files_test.byte)))))

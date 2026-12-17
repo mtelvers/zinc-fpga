@@ -7,7 +7,7 @@
 open! Base
 open Zinc_isa
 
-let add ?(environment = Host_calls.board_environment) (image : Image.t) =
+let add ?(environment = Host_calls.board_environment) ?(files = []) (image : Image.t) =
   let layout = image.layout in
   if layout.static_words = 0
   then image
@@ -36,7 +36,7 @@ let add ?(environment = Host_calls.board_environment) (image : Image.t) =
       }
     in
     let output = { Host_calls.write = (fun ~fd:_ _ -> ()); flush = (fun ~fd:_ -> ()) } in
-    let heap = ref (base + Primitive.Static.count + 1) in
+    let heap = ref (base + Primitive.Static.fd_table + (2 * Primitive.Static.fd_slots)) in
     let alloc ~tag fields =
       let block = !heap in
       write_word block (Layout.header ~size:(List.length fields) ~tag);
@@ -50,6 +50,32 @@ let add ?(environment = Host_calls.board_environment) (image : Image.t) =
       (alloc
          ~tag:0
          (List.concat_map environment.getenv ~f:(fun (name, value) -> [ string name; string value ])));
+    (* Files, their directories, and their read positions. *)
+    write_word
+      (base + Primitive.Static.files_slot)
+      (alloc ~tag:0 (List.concat_map files ~f:(fun (path, contents) -> [ string path; string contents ])));
+    let directories =
+      List.map files ~f:(fun (path, _) -> Stdlib.Filename.dirname path)
+      |> List.dedup_and_sort ~compare:String.compare
+    in
+    write_word
+      (base + Primitive.Static.directories_slot)
+      (alloc
+         ~tag:0
+         (List.concat_map directories ~f:(fun dir ->
+            let names =
+              List.filter_map files ~f:(fun (path, _) ->
+                if String.equal (Stdlib.Filename.dirname path) dir
+                then Some (Stdlib.Filename.basename path)
+                else None)
+            in
+            [ string dir
+            ; (if List.is_empty names then Layout.atom 0 else alloc ~tag:0 (List.map names ~f:string))
+            ])));
+    for k = 0 to Primitive.Static.fd_slots - 1 do
+      write_word (base + Primitive.Static.fd_table + (2 * k)) (Layout.val_int (-1));
+      write_word (base + Primitive.Static.fd_table + (2 * k) + 1) (Layout.val_int 0)
+    done;
     List.iteri Primitive.Static.names ~f:(fun k name ->
       let result, next =
         Host_calls.handle

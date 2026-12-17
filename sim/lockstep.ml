@@ -74,11 +74,14 @@ let run
   ?(memory = Bram)
   ?environment
   ?(keyboard = "")
+  ?files
   ~byte
   ~trace
   ()
   =
-  let image = Static_answers.add ?environment (Image.create ~layout (Bytecode_exe.read byte)) in
+  let image =
+    Static_answers.add ?environment ?files (Image.create ~layout (Bytecode_exe.read byte))
+  in
   Host_calls.State.reset ();
   (* Steps outside the program are the runtime's own code: raise_unhandled_effect
      (ACC 0; RAISE), which the core does directly. *)

@@ -114,6 +114,10 @@ type t =
   | Format_int
   | Int_of_string
   | Ba_create (* 1-D *)
+  (* The image's files (needs a static area): unknown paths to the host. *)
+  | Sys_file_exists
+  | Sys_read_directory
+  | Sys_open
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
@@ -210,6 +214,9 @@ let name = function
   | Format_int -> "caml_format_int"
   | Int_of_string -> "caml_int_of_string"
   | Ba_create -> "caml_ba_create"
+  | Sys_file_exists -> "caml_sys_file_exists"
+  | Sys_read_directory -> "caml_sys_read_directory"
+  | Sys_open -> "caml_sys_open"
 ;;
 
 (* What the core passes as the first argument (otherwise the tables) when it
@@ -366,12 +373,25 @@ module Static = struct
   let base = 768
   let count = List.length names
 
-  (* The static area's word after the answers: the environment table, a
-     block [name 0; value 0; name 1; ...] of strings. *)
+  (* The static area's words after the answers: tables of [key 0; value 0;
+     key 1; ...] (strings, but for directories' values, arrays of names):
+     the environment; files, path to contents; directories, path to the
+     names of their files. Then the open files: [fd_slots] pairs of words
+     from [fd_table], fd [first_fd] + k being slot k's: the file's index
+     (-1, free) and the read position (ints). Opening takes the lowest free
+     slot, as Unix gives the lowest free fd. *)
   let environment_slot = count
+  let files_slot = count + 1
+  let directories_slot = count + 2
+  let fd_table = count + 3
+  let fd_slots = 16
+  let first_fd = 3
 
   (* Primitives that need the static area besides these. *)
-  let also_needed_by = [ "caml_sys_getenv"; "caml_sys_getenv_opt" ]
+  let also_needed_by =
+    [ "caml_sys_getenv"; "caml_sys_getenv_opt"; "caml_sys_file_exists"; "caml_sys_read_directory"
+    ; "caml_sys_open" ]
+  ;;
   let id name = Option.map (List.findi names ~f:(fun _ n -> String.equal n name)) ~f:(fun (i, _) -> base + i)
 end
 
