@@ -40,9 +40,11 @@ let string_body s =
 let renumber_primitives ~(layout : Layout.t) code primitives =
   let id name =
     (* Static answers need the layout's static area (see Static_answers). *)
-    match Primitive.Static.id name with
-    | Some _ when layout.static_words = 0 -> None
-    | _ -> Primitive.id_of_name name
+    let needs_static =
+      Option.is_some (Primitive.Static.id name)
+      || List.mem Primitive.Static.also_needed_by name ~equal:String.equal
+    in
+    if needs_static && layout.static_words = 0 then None else Primitive.id_of_name name
   in
   let code = Array.copy code in
   let found = ref [] in

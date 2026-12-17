@@ -34,7 +34,20 @@ let add ?(environment = Host_calls.board_environment) (image : Image.t) =
       }
     in
     let output = { Host_calls.write = (fun ~fd:_ _ -> ()); flush = (fun ~fd:_ -> ()) } in
-    let heap = ref (base + Primitive.Static.count) in
+    let heap = ref (base + Primitive.Static.count + 1) in
+    let alloc ~tag fields =
+      let block = !heap in
+      write_word block (Layout.header ~size:(List.length fields) ~tag);
+      List.iteri fields ~f:(fun n v -> write_word (block + 1 + n) v);
+      heap := block + 1 + List.length fields;
+      Layout.pointer_of_word (block + 1)
+    in
+    let string s = alloc ~tag:Layout.string_tag (Array.to_list (Image.string_body s)) in
+    write_word
+      (base + Primitive.Static.environment_slot)
+      (alloc
+         ~tag:0
+         (List.concat_map environment.getenv ~f:(fun (name, value) -> [ string name; string value ])));
     List.iteri Primitive.Static.names ~f:(fun k name ->
       let result, next =
         Host_calls.handle

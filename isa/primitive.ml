@@ -90,6 +90,9 @@ type t =
   | Ml_flush
   | Ml_input_char (* fd 0: the console's line editor *)
   | Ml_input
+  (* The image's environment table (needs a static area). *)
+  | Getenv
+  | Getenv_opt
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
@@ -166,6 +169,8 @@ let name = function
   | Ml_flush -> "caml_ml_flush"
   | Ml_input_char -> "caml_ml_input_char"
   | Ml_input -> "caml_ml_input"
+  | Getenv -> "caml_sys_getenv"
+  | Getenv_opt -> "caml_sys_getenv_opt"
 ;;
 
 (* What the core passes as the first argument (otherwise the tables) when it
@@ -313,6 +318,13 @@ module Static = struct
 
   let base = 768
   let count = List.length names
+
+  (* The static area's word after the answers: the environment table, a
+     block [name 0; value 0; name 1; ...] of strings. *)
+  let environment_slot = count
+
+  (* Primitives that need the static area besides these. *)
+  let also_needed_by = [ "caml_sys_getenv"; "caml_sys_getenv_opt" ]
   let id name = Option.map (List.findi names ~f:(fun _ n -> String.equal n name)) ~f:(fun (i, _) -> base + i)
 end
 

@@ -304,6 +304,17 @@ module State = struct
     | In_poll
     | In_got
     | In_store
+    | Ge_table
+    | Ge_header
+    | Ge_name_header
+    | Ge_entry
+    | Ge_entry_name
+    | Ge_entry_header
+    | Ge_word_arg
+    | Ge_word_entry
+    | Ge_compare
+    | Ge_found
+    | Ge_not_found
     | Floatblock_element
     | Floatblock_lo
     | Floatblock_hi
@@ -679,6 +690,11 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
      bytes from memory) and how many arguments, for the host if not. *)
   let ch_kind = vreg ~width:3 (* and 3 a character in, 4 bytes in *) in
   let ch_nargs = reg () in
+  (* getenv: the option form?, the word being compared, and the argument's
+     and the entry's words. *)
+  let ge_opt = flag () in
+  let ge_k = reg () in
+  let ge_word = reg () in
   (* caml_hash (runtime/hash.c): the rolling hash, values still to count,
      queue limit and positions (the queue is scratch space at [heap]), the
      value being hashed with its size, loop index and end, string length, a
@@ -1278,6 +1294,12 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
             @@ elif
                  (arg ==:. Primitive.id Ml_flush)
                  [ ch_kind <--. 0; ch_nargs <--. 1; p_pop <--. 0; sm.set_next Ch_mode ]
+            @@ elif
+                 (is_primitive arg Primitive.[ Getenv; Getenv_opt ])
+                 [ ge_opt <-- (arg ==:. Primitive.id Getenv_opt)
+                 ; data_raddr <--. Layout.static_base l + Primitive.Static.environment_slot
+                 ; sm.set_next Ge_table
+                 ]
             @@ elif
                  (arg ==:. Primitive.id Ml_input_char)
                  [ ch_kind <--. 3; ch_nargs <--. 1; p_pop <--. 0; sm.set_next Ch_mode ]
@@ -3101,6 +3123,68 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                 ; sm.set_next Tp_next
                 ]
                 [ sm.set_next Tp_wait ]
+            ] )
+        ; ( Ge_table
+          , (* The table [name 0; value 0; ...]: its header for the count. *)
+            [ p_b <-- word_of data_q; data_raddr <-- word_of data_q -:. 1; sm.set_next Ge_header ] )
+        ; ( Ge_header
+          , [ p_count <-- srl (size_of data_q) 1
+            ; data_raddr <-- word_of accu.value -:. 1
+            ; sm.set_next Ge_name_header
+            ] )
+        ; Ge_name_header, [ p_c <-- size_of data_q; sm.set_next Ge_entry ]
+        ; ( Ge_entry
+          , [ if_
+                (p_count.value ==:. 0)
+                [ sm.set_next Ge_not_found ]
+                [ data_raddr <-- p_b.value; sm.set_next Ge_entry_name ]
+            ] )
+        ; ( Ge_entry_name
+          , [ p_addr <-- word_of data_q; data_raddr <-- word_of data_q -:. 1; sm.set_next Ge_entry_header ] )
+        ; ( Ge_entry_header
+          , (* Strings of the same size in words, with equal words, are
+               equal: the last byte counts the padding. *)
+            [ if_
+                (size_of data_q ==: p_c.value)
+                [ ge_k <--. 0; sm.set_next Ge_word_arg ]
+                [ p_b <-- p_b.value +:. 2; p_count <-- p_count.value -:. 1; sm.set_next Ge_entry ]
+            ] )
+        ; ( Ge_word_arg
+          , [ if_
+                (ge_k.value ==: p_c.value)
+                [ data_raddr <-- p_b.value +:. 1; sm.set_next Ge_found ]
+                [ data_raddr <-- word_of accu.value +: ge_k.value; sm.set_next Ge_word_entry ]
+            ] )
+        ; ( Ge_word_entry
+          , [ ge_word <-- data_q; data_raddr <-- p_addr.value +: ge_k.value; sm.set_next Ge_compare ] )
+        ; ( Ge_compare
+          , [ if_
+                (data_q ==: ge_word.value)
+                [ ge_k <-- ge_k.value +:. 1; sm.set_next Ge_word_arg ]
+                [ p_b <-- p_b.value +:. 2; p_count <-- p_count.value -:. 1; sm.set_next Ge_entry ]
+            ] )
+        ; ( Ge_found
+          , [ if_
+                ge_opt.value
+                (allocate
+                   ~words:(of_int ~width:w 2)
+                   (write heap.value (header ~size:(of_int ~width:w 1) ~tag:(zero w))
+                    @ [ p_addr <-- data_q; sm.set_next Ge_not_found ]))
+                ([ accu <-- data_q ] @ next 2)
+            ] )
+        ; ( Ge_not_found
+          , [ if_
+                ge_opt.value
+                (* None, or (from Ge_found) Some [p_addr]. *)
+                [ if_
+                    (p_count.value ==:. 0)
+                    ([ accu <-- val_int 0 ] @ next 2)
+                    (write (heap.value +:. 1) p_addr.value
+                     @ [ accu <-- pointer (heap.value +:. 1); heap <-- heap.value +:. 2 ]
+                     @ next 2)
+                ]
+                (* Not_found: predefined exception slot 6. *)
+                (load_late (word_of globals.value +:. 6) @ [ raise_after_load <--. 1 ])
             ] )
         ; ( Lx_lexbuf
           , [ lx_lexbuf <-- data_q; lx_i <--. 0; sm.set_next Lx_load_req ] )

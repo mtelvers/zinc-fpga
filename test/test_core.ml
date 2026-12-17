@@ -122,6 +122,15 @@ let%expect_test "input: stdin from the console's keyboard, edited" =
     |}]
 ;;
 
+let%expect_test "getenv: the image's environment table, and Not_found from the core" =
+  let t = run ~layout:Zinc_isa.Layout.ddr "getenv_test" in
+  Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
+  [%expect {|
+    ((Matched (steps 3451)) (t.cycles 19565))
+    output: "t=2,v=0 None Some t=2,v=0 Not_found\n", host calls: 22
+    |}]
+;;
+
 let%expect_test "loop: while loop over refs" =
   let t = run "loop" in
   Stdio.print_s [%sexp (Lockstep.main_module t () : Heap.value)];
@@ -358,8 +367,8 @@ let%expect_test "calc_test: ocamlyacc and ocamllex automata (host primitives), f
   in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 16204)) (t.cycles 149075))
-    output: "7 9 -2 \n42 80 0 \nparse error\n5 \n", host calls: 178
+    ((Matched (steps 16204)) (t.cycles 149315))
+    output: "7 9 -2 \n42 80 0 \nparse error\n5 \n", host calls: 177
     |}]
 ;;
 
@@ -423,7 +432,7 @@ let%expect_test "weak_test: weak arrays and ephemerons in hardware" =
   in
   Stdio.printf "%s\nhost calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 216733)) (t.cycles 1128757))
+    ((Matched (steps 216733)) (t.cycles 1123658))
     -.-.-.-.-.-.-.-.-.-.
     -.v1+v2+-.v4+v5+-.v7+v8+-.
     -.v1+v2+-.-.v5+-.v7+v8+-.
@@ -437,7 +446,7 @@ let%expect_test "weak_test: weak arrays and ephemerons in hardware" =
     49 49 no
     49
 
-    host calls: 634
+    host calls: 633
     |}]
 ;;
 
@@ -453,7 +462,7 @@ let%expect_test "weakgc_test: the collector clears dead weak keys and ephemeron 
   in
   Stdio.printf "%s\ncollections: %d\n" t.output t.collections;
   [%expect {|
-    ((Matched (steps 88771)) (t.cycles 1564225))
+    ((Matched (steps 88771)) (t.cycles 1564427))
     AAA BBB CCC DDD EEE FFF GGG HHH
     AAA --- CCC --- EEE --- GGG ---
     4

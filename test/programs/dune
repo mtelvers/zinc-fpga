@@ -713,3 +713,20 @@
     (with-stdout-to
      %{targets}
      (run %{dep:../../tools/i686/ocamlrund} ././input_test.byte))))))
+
+(rule
+ (targets getenv_test.byte)
+ (deps getenv_test.ml)
+ (action
+  (run %{bin:ocamlc} %{deps} -o %{targets})))
+
+(rule
+ (targets getenv_test.trace)
+ (deps getenv_test.byte)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   t=2,v=0
+   (with-stdout-to
+    %{targets}
+    (run %{dep:../../tools/i686/ocamlrund} ./%{deps})))))

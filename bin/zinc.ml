@@ -123,12 +123,31 @@ let debug = flag "ZINC_DEBUG"
 (* [byte]'s image for [layout], kept in [byte].image-KEY and used again
    while that's newer than [byte]: building the toplevel's takes seconds on
    the Pi. *)
+(* What the program sees of the environment: ours, but only the variables
+   that matter to OCaml programs, so that images (which hold it) stay the
+   same from run to run. *)
+let environment () =
+  { Host_calls.board_environment with
+    getenv =
+      Array.to_list (Unix.environment ())
+      |> List.filter_map ~f:(String.lsplit2 ~on:'=')
+      |> List.filter ~f:(fun (name, _) ->
+        String.is_prefix name ~prefix:"OCAML"
+        || String.is_prefix name ~prefix:"CAML"
+        || List.mem [ "TERM"; "HOME" ] name ~equal:String.equal)
+  }
+;;
+
 let image_of ~(layout : Layout.t) byte =
   (* Keyed by the layout and the hardware's primitives too: an image built
      before a primitive moved into the core would still call the host. *)
   let key =
     Stdlib.Marshal.to_string
-      (layout, List.map Primitive.all ~f:Primitive.name, Primitive.Boxed.base)
+      ( layout
+      , List.map Primitive.all ~f:Primitive.name
+      , Primitive.Boxed.base
+      , Primitive.Static.names
+      , (environment ()).getenv )
       []
   in
   let cache = Printf.sprintf "%s.image-%s" byte (Stdlib.Digest.to_hex (Stdlib.Digest.string key)) in
@@ -140,7 +159,9 @@ let image_of ~(layout : Layout.t) byte =
   with
   | Some image -> image
   | None ->
-    let image = Static_answers.add (Image.create ~layout (Bytecode_exe.read byte)) in
+    let image =
+      Static_answers.add ~environment:(environment ()) (Image.create ~layout (Bytecode_exe.read byte))
+    in
     (try
        Stdlib.Out_channel.with_open_bin cache (fun oc ->
          Stdlib.Marshal.to_channel oc image [])
@@ -246,13 +267,7 @@ let run ?(from_sd = false) ?(console = false) byte globals =
     in
     let system = unix_system () in
     (* The program sees our environment variables (OCAMLLIB, say). *)
-    let environment =
-      { Host_calls.board_environment with
-        getenv =
-          Array.to_list (Unix.environment ())
-          |> List.filter_map ~f:(String.lsplit2 ~on:'=')
-      }
-    in
+    let environment = environment () in
     Host_calls.State.reset ();
     link.send (Protocol.go ^ Protocol.await_packet);
     (* Run until the core stops, or the program calls exit. *)
@@ -451,7 +466,11 @@ let () =
   match List.tl_exn (Array.to_list (Sys.get_argv ())) with
   | [ "ping" ] -> ping ()
   | [ "image"; byte; out ] ->
-    let image = Static_answers.add (Image.create ~layout:Layout.ddr (Bytecode_exe.read byte)) in
+    let image =
+      Static_answers.add
+        ~environment:(environment ())
+        (Image.create ~layout:Layout.ddr (Bytecode_exe.read byte))
+    in
     Stdio.Out_channel.write_all out ~data:(Protocol.sd_image image)
   | "run" :: byte :: rest ->
     let from_sd = List.mem rest "--sd" ~equal:String.equal in
