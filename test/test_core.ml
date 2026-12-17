@@ -61,7 +61,7 @@ let%expect_test "blocks: array, block, atomic, bytes and byte-bigarray primitive
   let t = run ~layout:Zinc_isa.Layout.ddr "blocks_test" in
   Stdio.print_s [%sexp (Lockstep.main_module t ~depth:2 () : Heap.value)];
   [%expect {|
-    ((Matched (steps 138)) (t.cycles 635))
+    ((Matched (steps 138)) (t.cycles 637))
     (Block (tag 0)
      (fields
       ((Block (tag 0) (fields ((Int 7) (Int 7) (Int 9) (Int 9) (Int 7))))
@@ -144,7 +144,7 @@ let%expect_test "conv: format_int, int_of_string, Bigarray creation" =
   let t = run ~layout:Zinc_isa.Layout.ddr "conv_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 6818)) (t.cycles 35114))
+    ((Matched (steps 6818)) (t.cycles 35118))
     output: "0 7 -42 1000000000 1073741823 -1073741824 123456\n-17|   42|ff\n123 -45 6 1000 1073741823 -1073741824 F 31 F F F\n5 z 3 77 2 0\n", host calls: 31
     |}]
 ;;
@@ -170,6 +170,28 @@ let%expect_test "files: the image's files and directories" =
   [%expect {|
     (Matched (steps 6472))
     output: "true true false | a.txt b.txt | \"beta\" \" beta\\n\" \"bet\" \"alpha\\n\"\n", host calls: 14
+    |}]
+;;
+
+let%expect_test "unmarshal: input_value from the image's files" =
+  let files = [ "data/data.bin", Stdio.In_channel.read_all "programs/data/data.bin" ] in
+  let t =
+    Lockstep.run
+      ~layout:Zinc_isa.Layout.ddr
+      ~environment:(environment "unmarshal_test")
+      ~files
+      ~byte:"programs/unmarshal_test.byte"
+      ~trace:"programs/unmarshal_test.trace"
+      ()
+  in
+  Stdio.print_s [%sexp (t.outcome : Lockstep.outcome)];
+  Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
+  Stdio.print_s [%sexp (t.host_primitives : string list)];
+  [%expect {|
+    (Matched (steps 8447))
+    output: "0 63 64 -1 200 -129 40000 -40000 1000000000 -1000000000\n\"\" \"short\" 40 300 L\n1,2,3 true true AB5\n3.25 1.5 -2 1e+100 7 -8 9\n12 121 second\n", host calls: 70
+    (caml_ml_output caml_ml_output_char caml_floatarray_get caml_format_float
+     caml_int32_format caml_int64_format caml_nativeint_format caml_ml_flush)
     |}]
 ;;
 

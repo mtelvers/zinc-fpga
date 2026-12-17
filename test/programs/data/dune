@@ -1,0 +1,7 @@
+; data.bin: marshalled values for unmarshal_test, made by the 64-bit ocaml.
+
+(rule
+ (targets data.bin)
+ (deps ../gen_data.ml)
+ (action
+  (run %{bin:ocaml} ../gen_data.ml data.bin)))

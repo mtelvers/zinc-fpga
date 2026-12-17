@@ -326,6 +326,47 @@ module State = struct
     | Fr_header
     | Fr_last
     | Fr_char
+    | Iv_start
+    | Iv_bytes
+    | Iv_fill
+    | Iv_magic
+    | Iv_len
+    | Iv_nobj
+    | Iv_words
+    | Iv_reserve
+    | Iv_code
+    | Iv_int
+    | Iv_shared
+    | Iv_shared_got
+    | Iv_block32
+    | Iv_block
+    | Iv_block2
+    | Iv_store
+    | Iv_spill
+    | Iv_spill2
+    | Iv_pop
+    | Iv_pop1
+    | Iv_pop2
+    | Iv_strlen
+    | Iv_string
+    | Iv_string2
+    | Iv_strbyte
+    | Iv_double
+    | Iv_double2
+    | Iv_darray_n
+    | Iv_darray2
+    | Iv_darray_elem
+    | Iv_darray_hi
+    | Iv_name
+    | Iv_custom
+    | Iv_cn
+    | Iv_c1
+    | Iv_c2
+    | Iv_c3
+    | Iv_c4
+    | Iv_c5
+    | Iv_done
+    | Iv_done2
     | Otag_header
     | Dcas_read
     | Ud_dummy
@@ -356,6 +397,7 @@ module State = struct
     | Bc_w2
     | Bc_w3
     | Bc_w4
+    | Bc_w5
     | Floatblock_element
     | Floatblock_lo
     | Floatblock_hi
@@ -739,6 +781,50 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   let fr_pos = reg () in
   let bl_input = flag () in
   let bl_n = reg () in
+  (* input_value (Iv_ states): the stream's byte address, a one-word cache
+     of it, where a byte read returns to, a big-endian number being read
+     (how many bytes left, and where to go after), the header's fields, the
+     heap pointer to go back to, the objects' table and their count, the
+     stack of fields to fill (its base and top) and the current ones (the
+     next field's address and how many), the value to store, and the
+     strings', doubles' and custom blocks' work. *)
+  let iv_p = reg () in
+  let iv_cache = reg () in
+  let iv_cache_addr = reg () in
+  let iv_cache_ok = flag () in
+  let iv_ret = vreg ~width:2 in
+  let iv_n = vreg ~width:4 in
+  let iv_acc = vreg ~width:64 in
+  let iv_after = vreg ~width:4 in
+  let iv_len = reg () in
+  let iv_nobj = reg () in
+  let iv_words = reg () in
+  let iv_heap0 = reg () in
+  let iv_table = reg () in
+  let iv_count = reg () in
+  let iv_stack = reg () in
+  let iv_ssp = reg () in
+  let iv_dest = reg () in
+  let iv_cnt = reg () in
+  let iv_result = reg () in
+  let iv_v = reg () in
+  let iv_push = flag () in
+  let iv_new_dest = reg () in
+  let iv_new_cnt = reg () in
+  let iv_code = vreg ~width:8 in
+  let iv_tag = vreg ~width:8 in
+  let iv_size = reg () in
+  let iv_strlen = reg () in
+  let iv_strw = reg () in
+  let iv_strk = reg () in
+  let iv_strwords = reg () in
+  let iv_word = reg () in
+  let iv_little = flag () in
+  let iv_dn = reg () in
+  let iv_dw = reg () in
+  let iv_name = vreg ~width:16 in
+  let iv_name_len = vreg ~width:3 in
+  let iv_with_len = flag () in
   (* getenv: the option form?, the word being compared, and the argument's
      and the entry's words. *)
   (* The table search's kind (Ge_kind) and the table's first word. *)
@@ -1091,6 +1177,51 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
     allocate
       ~words:host_need.value
       [ host_pop <-- nargs -:. 1; host_length <--. length; sm.set_next Host_call ]
+  in
+  (* input_value's helpers: where a byte read returns to; what follows a
+     big-endian number; giving up (the heap as it was, and the host); a
+     byte from the stream, through the one-word cache. *)
+  let iv_ret_code = 0
+  and iv_ret_bytes = 1
+  and iv_ret_strbyte = 2
+  and iv_ret_name = 3 in
+  let iv_after_list =
+    State.
+      [ Iv_magic; Iv_len; Iv_nobj; Iv_words; Iv_reserve; Iv_int; Iv_shared; Iv_block32; Iv_strlen
+      ; Iv_double; Iv_darray_n; Iv_darray_elem; Iv_custom; Iv_c1; Iv_cn ]
+  in
+  let iv_after_index st =
+    Option.value_exn (List.findi iv_after_list ~f:(fun _ s -> State.compare s st = 0)) |> fst
+  in
+  let iv_after_magic = iv_after_index Iv_magic
+  and iv_after_len = iv_after_index Iv_len
+  and iv_after_nobj = iv_after_index Iv_nobj
+  and iv_after_words = iv_after_index Iv_words
+  and iv_after_reserve = iv_after_index Iv_reserve
+  and iv_after_int = iv_after_index Iv_int
+  and iv_after_shared = iv_after_index Iv_shared
+  and iv_after_block32 = iv_after_index Iv_block32
+  and iv_after_strlen = iv_after_index Iv_strlen
+  and iv_after_double = iv_after_index Iv_double
+  and iv_after_darray = iv_after_index Iv_darray_n
+  and iv_after_delem = iv_after_index Iv_darray_elem
+  and iv_after_custom = iv_after_index Iv_custom
+  and iv_after_c1 = iv_after_index Iv_c1
+  and iv_after_cn = iv_after_index Iv_cn in
+  let iv_afters = List.mapi iv_after_list ~f:(fun n s -> of_int ~width:4 n, [ sm.set_next s ]) in
+  let iv_read ~n ~after = [ iv_n <--. n; iv_after <--. after; sm.set_next Iv_bytes ] in
+  let iv_give_up = [ heap <-- iv_heap0.value ] @ host_call ~nargs:(of_int ~width:w 1) ~length:2 in
+  let iv_with_byte ~ret f =
+    let hit = iv_cache_ok.value &: (iv_cache_addr.value ==: word_of iv_p.value) in
+    let b = mux (sel_bottom iv_p.value 2) (split_lsb ~part_width:8 iv_cache.value) in
+    [ if_
+        hit
+        (f b @ [ iv_p <-- iv_p.value +:. 1 ])
+        [ data_raddr <-- word_of iv_p.value; iv_ret <--. ret; sm.set_next Iv_fill ]
+    ]
+  in
+  let iv_remember =
+    write (iv_table.value +: iv_count.value) iv_v.value @ [ iv_count <-- iv_count.value +:. 1 ]
   in
   (* caml_compare's helpers. Only compare itself is total (NaN = NaN). The
      work stack has 64 entries of 4 words in the 256 reserved words. *)
@@ -1455,6 +1586,9 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                             s ))
                   in
                   [ ge_kind <-- kind; data_raddr <-- slot; sm.set_next Ge_table ])
+            @@ elif
+                 (arg ==:. Primitive.id Input_value)
+                 [ ch_kind <--. 5; ch_nargs <--. 1; p_pop <--. 0; sm.set_next Ch_mode ]
             @@ elif
                  (arg ==:. Primitive.id Ml_input_char)
                  [ ch_kind <--. 3; ch_nargs <--. 1; p_pop <--. 0; sm.set_next Ch_mode ]
@@ -3250,7 +3384,9 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                 ; sm.set_next Fr_index
                 ]
               @@ elif
-                (ch_stdio.value &: mux2 input (fd ==:. 0) ((fd ==:. 1) |: (fd ==:. 2)))
+                (ch_stdio.value
+                 &: (ch_kind.value <>:. 5)
+                 &: mux2 input (fd ==:. 0) ((fd ==:. 1) |: (fd ==:. 2)))
                 [ if_ (ch_kind.value ==:. 0) ([ accu <-- val_unit ] @ next 2)
                   @@ elif
                        (ch_kind.value ==:. 4 &: (p_count.value ==:. 0))
@@ -3468,9 +3604,9 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
           , write (p_b.value +:. 1) (of_int ~width:w Layout.custom_bigarray)
             @ [ sm.set_next Bc_w3 ] )
         ; Bc_w3, write (p_b.value +:. 2) accu.value @ [ sm.set_next Bc_w4 ]
-        ; ( Bc_w4
-          , write (p_b.value +:. 3) p_c.value
-            @ write (p_b.value +:. 4) p_a.value
+        ; Bc_w4, write (p_b.value +:. 3) p_c.value @ [ sm.set_next Bc_w5 ]
+        ; ( Bc_w5
+          , write (p_b.value +:. 4) p_a.value
             @ [ if_
                   (p_count.value ==:. 0)
                   ([ accu <-- pointer (p_b.value +:. 1)
@@ -3646,6 +3782,13 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
             let avail = length -: fr_pos.value in
             let pos_word = fd_table +: sll (ch_fd.value -:. Primitive.Static.first_fd) 1 +:. 1 in
             [ if_
+                (ch_kind.value ==:. 5)
+                [ if_
+                    (avail <+. 20)
+                    (host_call ~nargs:(of_int ~width:w 1) ~length:2)
+                    [ iv_p <-- p_b.value +: fr_pos.value; iv_cache_ok <--. 0; sm.set_next Iv_start ]
+                ]
+              @@ elif
                 (ch_kind.value ==:. 3)
                 [ if_
                     (avail ==:. 0 |: msb avail)
@@ -3671,6 +3814,295 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
               <-- val_long
                     (uresize (mux (sel_bottom (p_b.value +: fr_pos.value) 2) (split_lsb ~part_width:8 data_q)) w)
             ]
+            @ next 2 )
+        ; (* ---- input_value from one of the image's files (Fr_last) ---- *)
+          ( Iv_start
+          , (* The header: magic, data length, objects, words (32-bit),
+               words (64-bit, ignored). *)
+            iv_read ~n:4 ~after:iv_after_magic )
+        ; ( Iv_bytes
+          , (* A big-endian number, a byte at a time, into [iv_acc]. *)
+            iv_with_byte ~ret:iv_ret_bytes (fun b ->
+              [ iv_acc <-- (sel_bottom iv_acc.value 56 @: b)
+              ; iv_n <-- iv_n.value -:. 1
+              ; when_ (iv_n.value ==:. 1) [ switch iv_after.value iv_afters ]
+              ]) )
+        ; ( Iv_fill
+          , [ iv_cache <-- data_q
+            ; iv_cache_addr <-- word_of iv_p.value
+            ; iv_cache_ok <--. 1
+            ; switch
+                iv_ret.value
+                [ of_int ~width:2 iv_ret_code, [ sm.set_next Iv_code ]
+                ; of_int ~width:2 iv_ret_bytes, [ sm.set_next Iv_bytes ]
+                ; of_int ~width:2 iv_ret_strbyte, [ sm.set_next Iv_strbyte ]
+                ; of_int ~width:2 iv_ret_name, [ sm.set_next Iv_name ]
+                ]
+            ] )
+        ; ( Iv_magic
+          , [ if_
+                (sel_bottom iv_acc.value 32 ==:. 0x8495A6BE)
+                (iv_read ~n:4 ~after:iv_after_len)
+                (host_call ~nargs:(of_int ~width:w 1) ~length:2)
+            ] )
+        ; Iv_len, [ iv_len <-- sel_bottom iv_acc.value 32 ] @ iv_read ~n:4 ~after:iv_after_nobj
+        ; Iv_nobj, [ iv_nobj <-- sel_bottom iv_acc.value 32 ] @ iv_read ~n:4 ~after:iv_after_words
+        ; Iv_words, [ iv_words <-- sel_bottom iv_acc.value 32 ] @ iv_read ~n:4 ~after:iv_after_reserve
+        ; ( Iv_reserve
+          , (* Room for the value, the objects' table and the stack of
+               fields to fill (a pair per block at most): collect first if
+               need be (and start again: nothing has moved yet). *)
+            let need = iv_words.value +: iv_nobj.value +: sll iv_nobj.value 1 +:. 8 in
+            allocate
+              ~words:need
+              [ iv_heap0 <-- heap.value
+              ; iv_result <-- heap.value +: iv_words.value +:. 2
+              ; iv_table <-- heap.value +: iv_words.value +:. 4
+              ; iv_stack <-- heap.value +: iv_words.value +:. 4 +: iv_nobj.value
+              ; iv_ssp <-- heap.value +: iv_words.value +:. 4 +: iv_nobj.value
+              ; iv_dest <-- heap.value +: iv_words.value +:. 2
+              ; iv_cnt <--. 1
+              ; iv_count <--. 0
+              ; iv_push <--. 0
+              ; sm.set_next Iv_code
+              ] )
+        ; ( Iv_code
+          , iv_with_byte ~ret:iv_ret_code (fun b ->
+              let small_tag = uresize b.:[3, 0] 8
+              and small_size = uresize b.:[6, 4] w in
+              [ iv_code <-- b
+              ; iv_acc <--. 0
+              ; if_ (msb b) [ iv_tag <-- small_tag; iv_size <-- small_size; sm.set_next Iv_block ]
+                @@ elif b.:(6) [ iv_v <-- val_long (uresize b.:[5, 0] w); sm.set_next Iv_store ]
+                @@ elif b.:(5) [ iv_strlen <-- uresize b.:[4, 0] w; sm.set_next Iv_string ]
+                @@ elif (b ==:. 0x00) (iv_read ~n:1 ~after:iv_after_int)
+                @@ elif (b ==:. 0x01) (iv_read ~n:2 ~after:iv_after_int)
+                @@ elif (b ==:. 0x02) (iv_read ~n:4 ~after:iv_after_int)
+                @@ elif (b ==:. 0x04) (iv_read ~n:1 ~after:iv_after_shared)
+                @@ elif (b ==:. 0x05) (iv_read ~n:2 ~after:iv_after_shared)
+                @@ elif (b ==:. 0x06) (iv_read ~n:4 ~after:iv_after_shared)
+                @@ elif (b ==:. 0x08) (iv_read ~n:4 ~after:iv_after_block32)
+                @@ elif (b ==:. 0x09) (iv_read ~n:1 ~after:iv_after_strlen)
+                @@ elif (b ==:. 0x0A) (iv_read ~n:4 ~after:iv_after_strlen)
+                @@ elif
+                     ((b ==:. 0x0B) |: (b ==:. 0x0C))
+                     ([ iv_little <-- (b ==:. 0x0C) ] @ iv_read ~n:8 ~after:iv_after_double)
+                @@ elif
+                     ((b ==:. 0x0D) |: (b ==:. 0x0E))
+                     ([ iv_little <-- (b ==:. 0x0E) ] @ iv_read ~n:1 ~after:iv_after_darray)
+                @@ elif
+                     ((b ==:. 0x0F) |: (b ==:. 0x07))
+                     ([ iv_little <-- (b ==:. 0x07) ] @ iv_read ~n:4 ~after:iv_after_darray)
+                @@ elif
+                     ((b ==:. 0x12) |: (b ==:. 0x19) |: (b ==:. 0x18))
+                     [ iv_with_len <-- (b ==:. 0x18)
+                     ; iv_name <--. 0
+                     ; iv_name_len <--. 0
+                     ; sm.set_next Iv_name
+                     ]
+                     iv_give_up
+              ]) )
+        ; ( Iv_int
+          , (* 8, 16 or 32 bits, signed: into 31 bits, or the host. *)
+            let x =
+              mux2
+                (iv_code.value ==:. 0x00)
+                (sresize (sel_bottom iv_acc.value 8) w)
+                (mux2
+                   (iv_code.value ==:. 0x01)
+                   (sresize (sel_bottom iv_acc.value 16) w)
+                   (sel_bottom iv_acc.value 32))
+            in
+            [ if_
+                (x.:(31) ^: x.:(30))
+                iv_give_up
+                [ iv_v <-- val_long x; sm.set_next Iv_store ]
+            ] )
+        ; ( Iv_shared
+          , [ data_raddr <-- iv_table.value +: iv_count.value -: sel_bottom iv_acc.value 32
+            ; sm.set_next Iv_shared_got
+            ] )
+        ; Iv_shared_got, [ iv_v <-- data_q; sm.set_next Iv_store ]
+        ; ( Iv_block32
+          , [ iv_tag <-- sel_bottom iv_acc.value 8
+            ; iv_size <-- uresize (iv_acc.value.:[31, 10]) w
+            ; sm.set_next Iv_block
+            ] )
+        ; ( Iv_block
+          , [ if_
+                (iv_size.value ==:. 0)
+                [ iv_v <-- (of_int ~width:w Layout.(atom 0) +: sll (uresize iv_tag.value w) 2)
+                ; sm.set_next Iv_store
+                ]
+              @@ elif
+                   (iv_tag.value ==:. 248)
+                   (* Objects want fresh ids: the host. *)
+                   iv_give_up
+                   (write heap.value (header ~size:iv_size.value ~tag:(uresize iv_tag.value w))
+                    @ [ iv_v <-- pointer (heap.value +:. 1)
+                      ; iv_new_dest <-- heap.value +:. 1
+                      ; iv_new_cnt <-- iv_size.value
+                      ; heap <-- heap.value +:. 1 +: iv_size.value
+                      ; sm.set_next Iv_block2
+                      ])
+            ] )
+        ; ( Iv_block2
+          , iv_remember @ [ iv_push <--. 1; sm.set_next Iv_store ] )
+        ; ( Iv_store
+          , (* The value into the current field; then the new block's
+               fields, if it has some, the current ones kept on the stack if
+               any are left; or the next field, or back to the last ones. *)
+            write iv_dest.value iv_v.value
+            @ [ iv_dest <-- iv_dest.value +:. 1
+              ; iv_cnt <-- iv_cnt.value -:. 1
+              ; if_
+                  iv_push.value
+                  [ iv_push <--. 0
+                  ; if_
+                      (iv_cnt.value ==:. 1)
+                      [ iv_dest <-- iv_new_dest.value; iv_cnt <-- iv_new_cnt.value; sm.set_next Iv_code ]
+                      [ sm.set_next Iv_spill ]
+                  ]
+                  [ if_ (iv_cnt.value ==:. 1) [ sm.set_next Iv_pop ] [ sm.set_next Iv_code ] ]
+              ] )
+        ; (* One write a cycle: the data port takes one. *)
+          Iv_spill, write iv_ssp.value iv_dest.value @ [ sm.set_next Iv_spill2 ]
+        ; ( Iv_spill2
+          , write (iv_ssp.value +:. 1) iv_cnt.value
+            @ [ iv_ssp <-- iv_ssp.value +:. 2
+              ; iv_dest <-- iv_new_dest.value
+              ; iv_cnt <-- iv_new_cnt.value
+              ; sm.set_next Iv_code
+              ] )
+        ; ( Iv_pop
+          , [ if_
+                (iv_ssp.value ==: iv_stack.value)
+                [ data_raddr <-- iv_result.value; sm.set_next Iv_done ]
+                [ data_raddr <-- iv_ssp.value -:. 2; sm.set_next Iv_pop1 ]
+            ] )
+        ; Iv_pop1, [ iv_dest <-- data_q; data_raddr <-- iv_ssp.value -:. 1; sm.set_next Iv_pop2 ]
+        ; Iv_pop2, [ iv_cnt <-- data_q; iv_ssp <-- iv_ssp.value -:. 2; sm.set_next Iv_code ]
+        ; Iv_strlen, [ iv_strlen <-- sel_bottom iv_acc.value 32; sm.set_next Iv_string ]
+        ; ( Iv_string
+          , let words = srl iv_strlen.value 2 +:. 1 in
+            write heap.value (header ~size:words ~tag:(of_int ~width:w Layout.string_tag))
+            @ [ iv_v <-- pointer (heap.value +:. 1)
+              ; iv_strw <-- heap.value +:. 1
+              ; iv_strwords <-- words
+              ; heap <-- heap.value +:. 1 +: words
+              ; sm.set_next Iv_string2
+              ] )
+        ; ( Iv_string2
+          , iv_remember @ [ iv_strk <--. 0; iv_word <--. 0; sm.set_next Iv_strbyte ] )
+        ; ( Iv_strbyte
+          , (* Byte k of the block: the string's, then zeros, then the last
+               byte counting them. *)
+            let k = iv_strk.value in
+            let total = sll iv_strwords.value 2 in
+            let put byte =
+              let word = iv_word.value |: log_shift sll (uresize byte w) (sll (uresize (sel_bottom k 2) 5) 3) in
+              [ iv_strk <-- k +:. 1
+              ; if_
+                  (sel_bottom k 2 ==:. 3)
+                  (write (iv_strw.value +: srl k 2) word @ [ iv_word <--. 0 ])
+                  [ iv_word <-- word ]
+              ]
+            in
+            [ if_ (k ==: total) [ sm.set_next Iv_store ]
+              @@ elif (k <: iv_strlen.value) (iv_with_byte ~ret:iv_ret_strbyte put)
+              @@ elif (k ==: total -:. 1) (put (sel_bottom (total -:. 1 -: iv_strlen.value) 8))
+                   (put (zero 8))
+            ] )
+        ; ( Iv_double
+          , write heap.value (header ~size:(of_int ~width:w 2) ~tag:(of_int ~width:w Layout.double_tag))
+            @ [ iv_v <-- pointer (heap.value +:. 1)
+              ; iv_dw <-- heap.value +:. 1
+              ; heap <-- heap.value +:. 3
+              ; iv_dn <--. 1
+              ; sm.set_next Iv_double2
+              ] )
+        ; Iv_double2, iv_remember @ [ sm.set_next Iv_darray_elem ]
+        ; ( Iv_darray_n
+          , let n = sel_bottom iv_acc.value 32 in
+            [ if_
+                (n ==:. 0)
+                [ iv_v <-- of_int ~width:w (Layout.atom 0); sm.set_next Iv_store ]
+                (write heap.value (header ~size:(sll n 1) ~tag:(of_int ~width:w 254))
+                 @ [ iv_v <-- pointer (heap.value +:. 1)
+                   ; iv_dw <-- heap.value +:. 1
+                   ; iv_dn <-- n
+                   ; heap <-- heap.value +:. 1 +: sll n 1
+                   ; sm.set_next Iv_darray2
+                   ])
+            ] )
+        ; Iv_darray2, iv_remember @ iv_read ~n:8 ~after:iv_after_delem
+        ; ( Iv_darray_elem
+          , (* A double's 8 bytes (big-endian in [iv_acc], or little and so
+               reversed): low word, then high. *)
+            let x = mux2 iv_little.value (concat_lsb (List.rev (split_lsb ~part_width:8 iv_acc.value))) iv_acc.value in
+            write iv_dw.value (sel_bottom x 32)
+            @ [ iv_acc <-- x; sm.set_next Iv_darray_hi ] )
+        ; ( Iv_darray_hi
+          , write (iv_dw.value +:. 1) (sel_top iv_acc.value 32)
+            @ [ iv_dw <-- iv_dw.value +:. 2
+              ; iv_dn <-- iv_dn.value -:. 1
+              ; if_ (iv_dn.value ==:. 1) [ sm.set_next Iv_store ] (iv_read ~n:8 ~after:iv_after_delem)
+              ] )
+        ; ( Iv_name
+          , (* A custom block's identifier, up to its 0. *)
+            iv_with_byte ~ret:iv_ret_name (fun b ->
+              [ if_
+                  (b ==:. 0)
+                  [ if_ iv_with_len.value (iv_read ~n:12 ~after:iv_after_custom) [ sm.set_next Iv_custom ] ]
+                  [ iv_name <-- (sel_bottom iv_name.value 8 @: b)
+                  ; iv_name_len <-- iv_name_len.value +:. 1
+                  ]
+              ]) )
+        ; ( Iv_custom
+          , let named s = (iv_name_len.value ==:. 2) &: (iv_name.value ==:. (Char.to_int s.[0] lsl 8) lor Char.to_int s.[1]) in
+            [ if_ (named "_j") ([ iv_size <--. 2 ] @ iv_read ~n:8 ~after:iv_after_c1)
+              @@ elif (named "_i") ([ iv_size <--. 1 ] @ iv_read ~n:4 ~after:iv_after_c1)
+              @@ elif (named "_n") ([ iv_size <--. 1 ] @ iv_read ~n:1 ~after:iv_after_cn)
+                   iv_give_up
+            ] )
+        ; ( Iv_cn
+          , (* A nativeint: 1 then 4 bytes (32-bit), else too large. *)
+            [ if_ (sel_bottom iv_acc.value 8 ==:. 1) (iv_read ~n:4 ~after:iv_after_c1) iv_give_up ] )
+        ; ( Iv_c1
+          , write heap.value (header ~size:(iv_size.value +:. 1) ~tag:(of_int ~width:w Layout.custom_tag))
+            @ [ iv_v <-- pointer (heap.value +:. 1)
+              ; iv_dw <-- heap.value +:. 1
+              ; heap <-- heap.value +:. 2 +: iv_size.value
+              ; sm.set_next Iv_c2
+              ] )
+        ; ( Iv_c2
+          , write
+              iv_dw.value
+              (mux2
+                 (iv_size.value ==:. 2)
+                 (of_int ~width:w Layout.custom_int64)
+                 (mux2
+                    (iv_name.value ==:. (Char.to_int '_' lsl 8) lor Char.to_int 'n')
+                    (of_int ~width:w Layout.custom_nativeint)
+                    (of_int ~width:w Layout.custom_int32)))
+            @ [ sm.set_next Iv_c3 ] )
+        ; Iv_c3, write (iv_dw.value +:. 1) (sel_bottom iv_acc.value 32) @ [ sm.set_next Iv_c4 ]
+        ; ( Iv_c4
+          , [ when_ (iv_size.value ==:. 2) (write (iv_dw.value +:. 2) (sel_top iv_acc.value 32))
+            ; sm.set_next Iv_c5
+            ] )
+        ; Iv_c5, iv_remember @ [ sm.set_next Iv_store ]
+        ; ( Iv_done
+          , (* The value, and the file's position after the object. *)
+            [ accu <-- data_q
+            ; data_raddr <-- iv_result.value
+            ; sm.set_next Iv_done2
+            ] )
+        ; ( Iv_done2
+          , write
+              (fd_table +: sll (ch_fd.value -:. Primitive.Static.first_fd) 1 +:. 1)
+              (val_long (fr_pos.value +:. 20 +: iv_len.value))
+            @ [ accu <-- data_q ]
             @ next 2 )
         ; ( Op_slot
           , [ if_

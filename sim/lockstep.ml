@@ -49,6 +49,7 @@ type t =
   ; accu : int (* the accumulator when the core stopped *)
   ; output : string (* what the program wrote to stdout and stderr *)
   ; host_calls : int
+  ; host_primitives : string list (* the primitives the host ran, each once, in order *)
   ; console : string list (* the console's rows of cells at the end, in memory order, trimmed *)
   ; read_word : int -> int
   ; globals : int
@@ -274,6 +275,7 @@ let run
   let get s = Bits.to_int !s in
   let output = Buffer.create 64 in
   let host_calls = ref 0 in
+  let host_primitives = ref [] in
   let host_output =
     { Host_calls.write = (fun ~fd:_ s -> Buffer.add_string output s); flush = (fun ~fd:_ -> ()) }
   in
@@ -283,6 +285,10 @@ let run
   (* Run the C primitive the core is waiting on, then let it continue. *)
   let host_call () =
     Int.incr host_calls;
+    (match Host_calls.primitive_name image (get o.pc) with
+     | Some name when not (List.mem !host_primitives name ~equal:String.equal) ->
+       host_primitives := name :: !host_primitives
+     | _ -> ());
     let result, heap =
       Host_calls.handle
         ?environment
@@ -520,6 +526,7 @@ let run
   ; accu = get o.accu
   ; output = Buffer.contents output
   ; host_calls = !host_calls
+  ; host_primitives = List.rev !host_primitives
   ; console =
       (match Cyclesim.lookup_mem_by_name sim "console_cells" with
        | None -> []

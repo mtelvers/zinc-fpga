@@ -781,3 +781,20 @@
    (with-stdout-to
     %{targets}
     (run %{dep:../../tools/i686/ocamlrund} ././files_test.byte)))))
+
+(rule
+ (targets unmarshal_test.byte)
+ (deps unmarshal_test.ml)
+ (action
+  (run %{bin:ocamlc} %{deps} -o %{targets})))
+
+(rule
+ (targets unmarshal_test.trace)
+ (deps unmarshal_test.byte data/data.bin)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   t=2,v=0
+   (with-stdout-to
+    %{targets}
+    (run %{dep:../../tools/i686/ocamlrund} ././unmarshal_test.byte)))))
