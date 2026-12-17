@@ -339,6 +339,7 @@ let run ?(from_sd = false) ?(console = false) byte globals =
           try
           Host_calls.handle
             ~call:s.call
+            ~opcode:s.opcode
             ~environment
             ~system
             ~image

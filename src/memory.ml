@@ -1,7 +1,8 @@
 (* The core's memories. Code and data each answer a read the cycle after it
    is issued; a write issued in one cycle is seen by reads from the next.
    While the core isn't running, the host owns the data ports (loading,
-   peeking, host calls); code is written only by the host.
+   peeking, host calls); code is written by the host, or by the core while
+   it runs (code it compiles), through the load port.
 
    [create]: block RAM, which never stalls. [create_cached]: caches in block
    RAM in front of a larger backing memory (the DDR2) reached through a
@@ -169,7 +170,7 @@ let create_cached ~clear ~code_index_bits ~data_index_bits (i : _ I.t) : _ O.t =
       1
       ~re:(i.running &: ~:(no_read i.code_raddr))
       ~raddr:i.code_raddr
-      ~we:(~:(i.running) &: i.load_code_we)
+      ~we:i.load_code_we
       ~waddr:(uresize i.load_code_addr 32)
       ~wdata:i.load_code_data
   in

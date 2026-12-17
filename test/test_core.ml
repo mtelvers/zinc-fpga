@@ -259,9 +259,9 @@ let%expect_test "reify: caml_reify_bytecode" =
   Stdio.print_s [%sexp (t.host_primitives : string list)];
   [%expect {|
     (Matched (steps 26908))
-    output: "2.5\n10 20 30 \n", host calls: 19
-    (caml_reify_bytecode caml_float_of_string caml_format_float caml_ml_output
-     caml_ml_output_char caml_ml_flush)
+    output: "2.5\n10 20 30 \n", host calls: 15
+    (caml_float_of_string caml_format_float caml_ml_output caml_ml_output_char
+     caml_ml_flush)
     |}]
 ;;
 
@@ -542,7 +542,7 @@ let%expect_test "calc_test: ocamlyacc and ocamllex automata (host primitives), f
   in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 16204)) (t.cycles 149971))
+    ((Matched (steps 16204)) (t.cycles 149914))
     output: "7 9 -2 \n42 80 0 \nparse error\n5 \n", host calls: 140
     |}]
 ;;
@@ -607,7 +607,7 @@ let%expect_test "weak_test: weak arrays and ephemerons in hardware" =
   in
   Stdio.printf "%s\nhost calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 216733)) (t.cycles 1134528))
+    ((Matched (steps 216733)) (t.cycles 1134503))
     -.-.-.-.-.-.-.-.-.-.
     -.v1+v2+-.v4+v5+-.v7+v8+-.
     -.v1+v2+-.-.v5+-.v7+v8+-.
@@ -637,7 +637,7 @@ let%expect_test "weakgc_test: the collector clears dead weak keys and ephemeron 
   in
   Stdio.printf "%s\ncollections: %d\n" t.output t.collections;
   [%expect {|
-    ((Matched (steps 88771)) (t.cycles 1568219))
+    ((Matched (steps 88771)) (t.cycles 1568094))
     AAA BBB CCC DDD EEE FFF GGG HHH
     AAA --- CCC --- EEE --- GGG ---
     4

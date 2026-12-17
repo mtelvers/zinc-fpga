@@ -97,9 +97,12 @@ let create ~layout ?semispace_words ?(memory = Bram) (i : _ I.t) : _ O.t =
       ; data_we = core.data_we
       ; data_waddr = core.data_waddr
       ; data_wdata = core.data_wdata
-      ; load_code_we = i.load_code_we
-      ; load_code_addr = i.load_code_addr
-      ; load_code_data = i.load_code_data
+      ; (* Code is the host's to write, or the core's while it runs
+           (caml_reify_bytecode). *)
+        load_code_we = mux2 core.running core.code_we i.load_code_we
+      ; load_code_addr =
+          mux2 core.running (sel_bottom core.code_waddr Layout.code_bits) i.load_code_addr
+      ; load_code_data = mux2 core.running core.code_wdata i.load_code_data
       ; load_data_we = i.load_data_we
       ; load_data_addr = i.load_data_addr
       ; load_data_data = i.load_data_data

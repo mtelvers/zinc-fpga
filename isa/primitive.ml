@@ -128,6 +128,7 @@ type t =
   | Obj_block
   | Ba_sub
   | Ba_blit
+  | Reify_bytecode
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
@@ -235,6 +236,7 @@ let name = function
   | Obj_block -> "caml_obj_block"
   | Ba_sub -> "caml_ba_sub"
   | Ba_blit -> "caml_ba_blit"
+  | Reify_bytecode -> "caml_reify_bytecode"
 ;;
 
 (* What the core passes as the first argument (otherwise the tables) when it
@@ -406,6 +408,14 @@ module Static = struct
   let fd_table = count + 3
   let fd_slots = 16
   let first_fd = 3
+
+  (* Then for caml_reify_bytecode: the top of the code (an int: where the
+     next compiled code goes), the number of the program's primitives, and
+     the id each is renumbered to, by its index in the program's PRIM
+     table (as [Image.renumber_primitives]). *)
+  let code_top = fd_table + (2 * fd_slots)
+  let primitive_count = code_top + 1
+  let primitive_ids = code_top + 2
 
   (* Primitives that need the static area besides these. *)
   let also_needed_by =

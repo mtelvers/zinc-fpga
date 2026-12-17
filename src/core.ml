@@ -98,6 +98,9 @@ module O = struct
     ; data_we : 'a
     ; data_waddr : 'a [@bits 32]
     ; data_wdata : 'a [@bits 32]
+    ; code_we : 'a (* code the core compiles (caml_reify_bytecode) *)
+    ; code_waddr : 'a [@bits 32]
+    ; code_wdata : 'a [@bits 32]
     ; io_addr : 'a [@bits 16] (* Io_map: a register, for one cycle of ... *)
     ; io_re : 'a (* ... zinc_io_read (the value comes back in [io_rdata]) *)
     ; io_we : 'a (* ... or zinc_io_write of [io_wdata] *)
@@ -340,6 +343,22 @@ module State = struct
     | Bb_f3
     | Bb_f4
     | Bb_f5
+    | Rf_f0
+    | Rf_f1
+    | Rf_f3
+    | Rf_top
+    | Rf_count
+    | Rf_read
+    | Rf_word
+    | Rf_prim
+    | Rf_ret1
+    | Rf_ret2
+    | Rf_b1
+    | Rf_b2
+    | Rf_b3
+    | Rf_b4
+    | Rf_b5
+    | Rf_b6
     | Rg_fill
     | Op_check
     | Op_claim
@@ -816,6 +835,19 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   let ba_shift = reg () in
   let ba_parent = reg () in
   let ba_ofs = reg () in
+  (* caml_reify_bytecode (Rf_ states): the code's word address (in its
+     bigarray), its length in words, where it goes, the word being copied,
+     where the next instruction starts, a primitive's operand to renumber,
+     and an operand that the instruction's length depends on (1 SWITCH,
+     2 CLOSUREREC) next. *)
+  let rf_src = reg () in
+  let rf_n = reg () in
+  let rf_base = reg () in
+  let rf_k = reg () in
+  let rf_next = reg () in
+  let rf_prim = reg () in
+  let rf_special = vreg ~width:2 in
+  let rf_count = reg () in
   (* input_value (Iv_ states): the stream's byte address, a one-word cache
      of it, where a byte read returns to, a big-endian number being read
      (how many bytes left, and where to go after), the header's fields, the
@@ -975,6 +1007,9 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   let data_we = Variable.wire ~default:gnd in
   let data_waddr = wire w in
   let data_wdata = wire w in
+  let code_we = Variable.wire ~default:gnd in
+  let code_waddr = wire w in
+  let code_wdata = wire w in
   let io_addr = wire 16 in
   let io_re = Variable.wire ~default:gnd in
   let io_we = Variable.wire ~default:gnd in
@@ -1217,6 +1252,31 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
       ~words:host_need.value
       [ host_pop <-- nargs -:. 1; host_length <--. length; sm.set_next Host_call ]
   in
+  (* caml_reify_bytecode's helpers: a code write; a static area word; an
+     instruction's length (0: not an opcode), the operands SWITCH and
+     CLOSUREREC add to it aside; the C_CALLs (operand 1, or 2 for C_CALLN);
+     the number of the program's primitives. *)
+  let write_code addr data = [ code_we <-- vdd; code_waddr <-- addr; code_wdata <-- data ] in
+  let static_word slot = of_int ~width:w (Layout.static_base l + slot) in
+  let rf_length op =
+    mux
+      op
+      (List.init 256 ~f:(fun n ->
+         of_int
+           ~width:3
+           (match Opcode.of_int n with
+            | None -> 0
+            | Some o ->
+              (match Opcode.shape o with
+               | Switch -> 2
+               | Closurerec -> 3
+               | Primitive -> 2
+               | Uint_Primitive -> 3
+               | _ -> 1 + Option.value_exn (Opcode.operand_words o)))))
+  in
+  let rf_primitive1 = Opcode.[ C_CALL1; C_CALL2; C_CALL3; C_CALL4; C_CALL5 ] in
+  let rf_primitive2 = Opcode.[ C_CALLN ] in
+  let rf_is opc ops = List.fold ops ~init:gnd ~f:(fun acc o -> acc |: (opc ==: op o)) in
   (* A bigarray kind's log2 element size (7: not one the core knows). *)
   let ba_element_shift k =
     List.fold
@@ -1923,6 +1983,11 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                  ; data_raddr <--. Layout.static_base l + Primitive.Static.files_slot
                  ; sm.set_next Ge_table
                  ]
+            @@ elif
+                 (arg ==:. Primitive.id Reify_bytecode)
+                 (* (code, debug events, digest): the code, a char
+                    bigarray of whole words. *)
+                 [ data_raddr <-- word_of accu.value; sm.set_next Rf_f0 ]
             @@ elif
                  (arg ==:. Primitive.id Ba_sub)
                  (* (ba, ofs, len) *)
@@ -4269,6 +4334,149 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
               (val_long (fr_pos.value +:. 20 +: iv_len.value))
             @ [ accu <-- data_q ]
             @ next 2 )
+        ; (* caml_reify_bytecode: copy the code after the top of the code,
+             renumbering its C_CALLs' operands through the static area's
+             table, then RETURN 1, as the host does; then the (bytecode,
+             closure) pair. Anything unexpected (an unknown opcode, a
+             primitive beyond the table, a view): the host, before the
+             code's top or the heap have moved. *)
+          ( Rf_f0
+          , [ if_
+                (data_q ==:. Layout.custom_bigarray)
+                [ data_raddr <-- word_of accu.value +:. 1; sm.set_next Rf_f1 ]
+                (host_call ~nargs:(of_int ~width:w 3) ~length:2)
+            ] )
+        ; ( Rf_f1
+          , [ if_
+                (ba_element_shift (long_val data_q) ==:. 0)
+                [ data_raddr <-- word_of accu.value +:. 3; sm.set_next Rf_f3 ]
+                (host_call ~nargs:(of_int ~width:w 3) ~length:2)
+            ] )
+        ; ( Rf_f3
+          , let bytes = long_val data_q in
+            [ if_
+                (sel_bottom bytes 2 <>:. 0)
+                (host_call ~nargs:(of_int ~width:w 3) ~length:2)
+                [ rf_n <-- srl bytes 2
+                ; rf_src <-- word_of accu.value +:. 4
+                ; data_raddr <-- static_word Primitive.Static.code_top
+                ; sm.set_next Rf_top
+                ]
+            ] )
+        ; ( Rf_top
+          , [ rf_base <-- long_val data_q
+            ; data_raddr <-- static_word Primitive.Static.primitive_count
+            ; sm.set_next Rf_count
+            ] )
+        ; ( Rf_count
+          , let base = rf_base.value in
+            [ rf_count <-- data_q
+            ; if_
+                (base +: rf_n.value +:. 2 >:. l.code_words)
+                (host_call ~nargs:(of_int ~width:w 3) ~length:2)
+                (allocate
+                   ~words:(of_int ~width:w 9)
+                   [ rf_k <--. 0
+                   ; rf_next <--. 0
+                   ; rf_prim <-- ones w
+                   ; rf_special <--. 0
+                   ; sm.set_next Rf_read
+                   ])
+            ] )
+        ; ( Rf_read
+          , [ if_
+                (rf_k.value ==: rf_n.value)
+                [ sm.set_next Rf_ret1 ]
+                [ data_raddr <-- rf_src.value +: rf_k.value; sm.set_next Rf_word ]
+            ] )
+        ; ( Rf_word
+          , let word = data_q in
+            let k = rf_k.value in
+            let copy = write_code (rf_base.value +: k) word @ [ rf_k <-- k +:. 1; sm.set_next Rf_read ] in
+            let opc = sel_bottom word 8 in
+            let length = rf_length opc in
+            [ if_
+                (k ==: rf_next.value)
+                [ if_
+                    ((sel_top word (w - 8) <>:. 0) |: (length ==:. 0))
+                    (host_call ~nargs:(of_int ~width:w 3) ~length:2)
+                    (copy
+                     @ [ rf_next <-- k +: uresize length w
+                       ; rf_prim
+                         <-- mux2
+                               (rf_is opc rf_primitive1)
+                               (k +:. 1)
+                               (mux2 (rf_is opc rf_primitive2) (k +:. 2) (ones w))
+                       ; rf_special
+                         <-- mux2
+                               (opc ==: op Opcode.SWITCH)
+                               (of_int ~width:2 1)
+                               (mux2 (opc ==: op Opcode.CLOSUREREC) (of_int ~width:2 2) (zero 2))
+                       ])
+                ]
+              @@ elif
+                   (k ==: rf_prim.value)
+                   [ if_
+                       (word >=: rf_count.value)
+                       (host_call ~nargs:(of_int ~width:w 3) ~length:2)
+                       [ data_raddr <-- static_word Primitive.Static.primitive_ids +: word
+                       ; sm.set_next Rf_prim
+                       ]
+                   ]
+                   (copy
+                    @ [ when_
+                          (rf_special.value <>:. 0)
+                          [ rf_next
+                            <-- rf_next.value
+                                +: mux2
+                                     (rf_special.value ==:. 1)
+                                     (uresize (sel_bottom word 16) w +: srl word 16)
+                                     word
+                          ; rf_special <--. 0
+                          ]
+                      ])
+            ] )
+        ; ( Rf_prim
+          , write_code (rf_base.value +: rf_k.value) data_q
+            @ [ rf_k <-- rf_k.value +:. 1; sm.set_next Rf_read ] )
+        ; ( Rf_ret1
+          , write_code (rf_base.value +: rf_n.value) (of_int ~width:w (Opcode.to_int RETURN))
+            @ [ sm.set_next Rf_ret2 ] )
+        ; ( Rf_ret2
+          , write_code (rf_base.value +: rf_n.value +:. 1) (one w)
+            @ write
+                (static_word Primitive.Static.code_top)
+                (val_long (rf_base.value +: rf_n.value +:. 2))
+            @ [ sm.set_next Rf_b1 ] )
+        ; (* The closure, the bytecode (an abstract block: where and how
+             long) and the pair. *)
+          ( Rf_b1
+          , write heap.value (header ~size:(of_int ~width:w 2) ~tag:(of_int ~width:w Layout.closure_tag))
+            @ [ sm.set_next Rf_b2 ] )
+        ; ( Rf_b2
+          , write (heap.value +:. 1) (of_int ~width:w Layout.code_pointer_base |: sll rf_base.value 2)
+            @ [ sm.set_next Rf_b3 ] )
+        ; ( Rf_b3
+          , write (heap.value +:. 2) (of_int ~width:w (Layout.closinfo ~arity:0 ~delta:2))
+            @ [ sm.set_next Rf_b4 ] )
+        ; ( Rf_b4
+          , write (heap.value +:. 3) (header ~size:(of_int ~width:w 2) ~tag:(of_int ~width:w 251))
+            @ [ sm.set_next Rf_b5 ] )
+        ; Rf_b5, write (heap.value +:. 4) (val_long rf_base.value) @ [ sm.set_next Rf_b6 ]
+        ; ( Rf_b6
+          , write (heap.value +:. 5) (val_long (rf_n.value +:. 2))
+            @ sequence
+                ~writes:
+                  [ heap.value +:. 6, header ~size:(of_int ~width:w 2) ~tag:(zero w)
+                  ; heap.value +:. 7, pointer (heap.value +:. 4)
+                  ; heap.value +:. 8, pointer (heap.value +:. 1)
+                  ]
+                After.fetch
+            @ [ accu <-- pointer (heap.value +:. 7)
+              ; heap <-- heap.value +:. 9
+              ; sp <-- sp.value +:. 2
+              ; pc <-- pc.value +:. 2
+              ] )
         ; (* caml_ba_sub (ba, ofs, len), C layout: a view of [len]
              elements from [ofs], onto [ba]'s parent if it's a view itself. *)
           Bs_len, [ p_count <-- long_val data_q; data_raddr <-- word_of accu.value; sm.set_next Bs_f0 ]
@@ -5354,6 +5562,9 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   ; data_we = data_we.value &: enable
   ; data_waddr = data_waddr.value
   ; data_wdata = data_wdata.value
+  ; code_we = code_we.value &: enable
+  ; code_waddr = code_waddr.value
+  ; code_wdata = code_wdata.value
   ; io_addr = io_addr.value
   ; io_re = io_re.value &: enable
   ; io_we = io_we.value &: enable

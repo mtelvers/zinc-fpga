@@ -37,22 +37,25 @@ let string_body s =
 
 (* Walk the code instruction by instruction, renumbering C_CALL operands from
    the executable's PRIM table to [Primitive.id]. *)
-let renumber_primitives ~(layout : Layout.t) code primitives =
-  let id name =
-    (* Static answers need the layout's static area (see Static_answers). *)
-    let needs_static =
-      Option.is_some (Primitive.Static.id name)
-      || List.mem Primitive.Static.also_needed_by name ~equal:String.equal
-    in
-    if needs_static && layout.static_words = 0 then None else Primitive.id_of_name name
+(* What a C_CALL to the program's primitive [index] becomes. *)
+let primitive_id ~(layout : Layout.t) primitives index =
+  let name = primitives.(index) in
+  (* Static answers need the layout's static area (see Static_answers). *)
+  let needs_static =
+    Option.is_some (Primitive.Static.id name)
+    || List.mem Primitive.Static.also_needed_by name ~equal:String.equal
   in
+  let id = if needs_static && layout.static_words = 0 then None else Primitive.id_of_name name in
+  Option.value id ~default:(Primitive.host_base + index)
+;;
+
+let renumber_primitives ~(layout : Layout.t) code primitives =
   let code = Array.copy code in
   let found = ref [] in
   let remap ~pc ~at =
     let name = primitives.(code.(at)) in
     found := (pc, name) :: !found;
-    code.(at)
-    <- Option.value (id name) ~default:(Primitive.host_base + code.(at))
+    code.(at) <- primitive_id ~layout primitives code.(at)
   in
   let rec walk pc =
     if pc < Array.length code

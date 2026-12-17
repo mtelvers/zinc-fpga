@@ -1154,7 +1154,14 @@ let run_more ~(output : output) ~environment ~system ~(image : Image.t) c name a
                  | Some op when w < 200 -> Printf.sprintf "%d(%s)" w (Opcode.to_string op)
                  | _ -> Int.to_string w))));
     let code, found = Image.renumber_primitives ~layout:image.layout words image.primitives in
-    let base = Option.value !State.code_top ~default:(Array.length image.code) in
+    (* The top of the code: shared with the core, which compiles too, when
+       the layout has a static area. *)
+    let top_word = Layout.static_base image.layout + Primitive.Static.code_top in
+    let base =
+      if image.layout.static_words > 0
+      then int (c.memory.read_word top_word)
+      else Option.value !State.code_top ~default:(Array.length image.code)
+    in
     if base + Array.length code > image.layout.code_words
     then failwith "caml_reify_bytecode: out of code memory";
     Array.iteri code ~f:(fun k w ->
@@ -1163,6 +1170,8 @@ let run_more ~(output : output) ~environment ~system ~(image : Image.t) c name a
     List.iter found ~f:(fun (pc, name) ->
       Hashtbl.set State.primitives_at ~key:(base + pc) ~data:name);
     State.code_top := Some (base + Array.length code);
+    if image.layout.static_words > 0
+    then c.memory.write_word top_word (val_int (base + Array.length code));
     let closure =
       alloc c ~tag:Layout.closure_tag [ Layout.code_pointer base; Layout.closinfo ~arity:0 ~delta:2 ]
     in
@@ -2058,6 +2067,7 @@ let arguments ?call ~(image : Image.t) ~memory ~pc ~accu ~sp () =
    pointer. *)
 let handle
   ?(environment = board_environment)
+  ?opcode
   ?call
   ?system
   ?(collections = 0)
@@ -2088,7 +2098,11 @@ let handle
     }
   in
   let effect_call () =
-    match Opcode.of_int (code_at image pc) with
+    (* Code the core compiled itself the host hasn't seen: the opcode the
+       core reports. *)
+    let code = code_at image pc in
+    let code = if code < 0 then Option.value opcode ~default:code else code in
+    match Opcode.of_int code with
     | Some PERFORM -> Some (fun () -> Raise (unhandled_effect c accu))
     | Some (RESUME | RESUMETERM) ->
       Some (fun () -> Raise (named_exception c "Effect.Continuation_already_resumed"))

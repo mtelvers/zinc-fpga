@@ -337,6 +337,7 @@ let run
     let result, heap =
       Host_calls.handle
         ~call:(get o.call)
+        ~opcode:(get o.opcode)
         ?environment
         ?system
         ~image

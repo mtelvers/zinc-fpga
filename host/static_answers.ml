@@ -36,7 +36,7 @@ let add ?(environment = Host_calls.board_environment) ?(files = []) (image : Ima
       }
     in
     let output = { Host_calls.write = (fun ~fd:_ _ -> ()); flush = (fun ~fd:_ -> ()) } in
-    let heap = ref (base + Primitive.Static.fd_table + (2 * Primitive.Static.fd_slots)) in
+    let heap = ref (base + Primitive.Static.primitive_ids + Array.length image.primitives) in
     let alloc ~tag fields =
       let block = !heap in
       write_word block (Layout.header ~size:(List.length fields) ~tag);
@@ -72,6 +72,12 @@ let add ?(environment = Host_calls.board_environment) ?(files = []) (image : Ima
             [ string dir
             ; (if List.is_empty names then Layout.atom 0 else alloc ~tag:0 (List.map names ~f:string))
             ])));
+    write_word (base + Primitive.Static.code_top) (Layout.val_int (Array.length image.code));
+    write_word (base + Primitive.Static.primitive_count) (Array.length image.primitives);
+    Array.iteri image.primitives ~f:(fun k _ ->
+      write_word
+        (base + Primitive.Static.primitive_ids + k)
+        (Image.primitive_id ~layout image.primitives k));
     for k = 0 to Primitive.Static.fd_slots - 1 do
       write_word (base + Primitive.Static.fd_table + (2 * k)) (Layout.val_int (-1) land Layout.mask32);
       write_word (base + Primitive.Static.fd_table + (2 * k) + 1) (Layout.val_int 0)
