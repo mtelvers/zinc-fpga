@@ -344,6 +344,13 @@ module State = struct
     | Bb_f3
     | Bb_f4
     | Bb_f5
+    | Fl_a0
+    | Fl_a1
+    | Fl_b0
+    | Fl_b1
+    | Fl_op
+    | Fl_wait
+    | Fl_alloc
     | Rf_f0
     | Rf_f1
     | Rf_f3
@@ -849,6 +856,25 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   let rf_prim = reg () in
   let rf_special = vreg ~width:2 in
   let rf_count = reg () in
+  (* Floats (Fl_ states): which primitive (its index in
+     [Primitive.float_kinds]), the second argument, the operands' bits and
+     the result's. *)
+  let fl_kind = vreg ~width:4 in
+  let fl_b = reg () in
+  let fa = vreg ~width:64 in
+  let fb = vreg ~width:64 in
+  let fl_r = vreg ~width:64 in
+  let fpu_start = Variable.wire ~default:gnd in
+  let fpu =
+    Fpu.create
+      { Fpu.I.clock = i.clock
+      ; clear = i.clear
+      ; start = fpu_start.value
+      ; op = sel_bottom fl_kind.value 3
+      ; a = fa.value
+      ; b = fb.value
+      }
+  in
   (* input_value (Iv_ states): the stream's byte address, a one-word cache
      of it, where a byte read returns to, a big-endian number being read
      (how many bytes left, and where to go after), the header's fields, the
@@ -1445,9 +1471,27 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
      [Ccall], the cycle after [Execute], from the operand latched in [call]
      and sp[0] read again (straight from the code RAM, the comparisons with
      every primitive's id were the critical path). *)
+  (* A float primitive: its kind, and what to do first: [float_of_int]
+     goes straight to the FPU; the others read their arguments' bits. *)
+  let first_float = Primitive.id (List.hd_exn Primitive.float_kinds) in
+  let is_float id =
+    (id >=:. first_float) &: (id <:. first_float + List.length Primitive.float_kinds)
+  in
+  let fl_binary k = (k <=:. 3) |: (k >=:. 8) in
+  let float_start ~arg ~stk =
+    let kind = sel_bottom (arg -:. first_float) 4 in
+    [ fl_kind <-- kind
+    ; fl_b <-- stk
+    ; if_
+        (kind ==:. 4)
+        [ fa <-- sresize (long_val accu.value) 64; sm.set_next Fl_op ]
+        [ data_raddr <-- word_of accu.value; sm.set_next Fl_a0 ]
+    ]
+  in
   let ccall_arms ~arg ~stk =
     [ ( op C_CALL1
         , [ if_ (is_static arg) (static_answer ~arg ~n:1)
+            @@ elif (is_float arg) (float_start ~arg ~stk)
             @@ elif (is_boxed arg) (boxed_start ~stk arg)
             @@ elif
                  (arg ==:. Primitive.Device.id Io_read)
@@ -1661,6 +1705,7 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
           ] )
       ; ( op C_CALL2
         , [ if_ (is_static arg) (static_answer ~arg ~n:2)
+            @@ elif (is_float arg) (float_start ~arg ~stk)
             @@ elif
                  (arg ==:. Primitive.id Ba_blit)
                  (* (src, dst): each resolved to its data's byte address
@@ -4348,6 +4393,72 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
               (val_long (fr_pos.value +:. 20 +: iv_len.value))
             @ [ accu <-- data_q ]
             @ next 2 )
+        ; (* Floats: the arguments' bits (a double's low word first), then
+             the FPU, a new sign or a comparison. *)
+          Fl_a0, [ fa <-- (fa.value.:[63, 32] @: data_q); data_raddr <-- word_of accu.value +:. 1; sm.set_next Fl_a1 ]
+        ; ( Fl_a1
+          , [ fa <-- (data_q @: fa.value.:[31, 0])
+            ; if_
+                (fl_binary fl_kind.value)
+                [ data_raddr <-- word_of fl_b.value; sm.set_next Fl_b0 ]
+                [ sm.set_next Fl_op ]
+            ] )
+        ; Fl_b0, [ fb <-- (fb.value.:[63, 32] @: data_q); data_raddr <-- word_of fl_b.value +:. 1; sm.set_next Fl_b1 ]
+        ; Fl_b1, [ fb <-- (data_q @: fb.value.:[31, 0]); sm.set_next Fl_op ]
+        ; ( Fl_op
+          , let k = fl_kind.value in
+            let a = fa.value
+            and b = fb.value in
+            let nan x = (x.:[62, 52] ==:. 2047) &: (x.:[51, 0] <>:. 0) in
+            let unordered = nan a |: nan b in
+            (* Keys ordered as the values are (not NaNs; +0 = -0). *)
+            let key x = mux2 (msb x) ~:x (x |: of_int64 ~width:64 Int64.min_value) in
+            let zeros = (a.:[62, 0] ==:. 0) &: (b.:[62, 0] ==:. 0) in
+            let eq = ~:unordered &: (zeros |: (a ==: b)) in
+            let lt = ~:unordered &: ~:zeros &: (key a <: key b) in
+            let gt = ~:unordered &: ~:zeros &: (key a >: key b) in
+            let answer v = [ accu <-- v; sp <-- sp.value +:. 1 ] @ next 2 in
+            [ if_ (k <=:. 5) [ fpu_start <-- vdd; sm.set_next Fl_wait ]
+              @@ elif (k ==:. 6) [ fl_r <-- (a ^: of_int64 ~width:64 Int64.min_value); sm.set_next Fl_alloc ]
+              @@ elif (k ==:. 7) [ fl_r <-- (gnd @: a.:[62, 0]); sm.set_next Fl_alloc ]
+              @@ elif (k ==:. 8) (answer (val_bool eq))
+              @@ elif (k ==:. 9) (answer (val_bool ~:eq))
+              @@ elif (k ==:. 10) (answer (val_bool lt))
+              @@ elif (k ==:. 11) (answer (val_bool (lt |: eq)))
+              @@ elif (k ==:. 12) (answer (val_bool gt))
+              @@ elif (k ==:. 13) (answer (val_bool (gt |: eq)))
+                   (* caml_float_compare: a total order, NaNs equal and
+                      below everything. *)
+                   (answer
+                      (mux2
+                         unordered
+                         (mux2 (nan a &: nan b) (val_int 0) (mux2 (nan a) (val_int (-1)) (val_int 1)))
+                         (mux2 lt (val_int (-1)) (mux2 gt (val_int 1) (val_int 0)))))
+            ] )
+        ; ( Fl_wait
+          , [ when_
+                fpu.done_
+                [ if_
+                    (fl_kind.value ==:. 5)
+                    ([ accu <-- val_long (sel_bottom fpu.result 32) ] @ next 2)
+                    [ fl_r <-- fpu.result; sm.set_next Fl_alloc ]
+                ]
+            ] )
+        ; ( Fl_alloc
+          , allocate
+              ~words:(of_int ~width:w 3)
+              (sequence
+                 ~writes:
+                   [ heap.value, header ~size:(of_int ~width:w 2) ~tag:(of_int ~width:w Layout.double_tag)
+                   ; heap.value +:. 1, fl_r.value.:[31, 0]
+                   ; heap.value +:. 2, fl_r.value.:[63, 32]
+                   ]
+                 After.fetch
+               @ [ accu <-- pointer (heap.value +:. 1)
+                 ; heap <-- heap.value +:. 3
+                 ; sp <-- sp.value +: uresize (fl_binary fl_kind.value) w
+                 ; pc <-- pc.value +:. 2
+                 ]) )
         ; (* caml_reify_bytecode: copy the code after the top of the code,
              renumbering its C_CALLs' operands through the static area's
              table, then RETURN 1, as the host does; then the (bytecode,

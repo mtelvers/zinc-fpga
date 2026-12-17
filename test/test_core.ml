@@ -135,8 +135,8 @@ let%expect_test "small: dummies, domain-local storage, Obj, blits, named values"
   let t = run ~layout:Zinc_isa.Layout.ddr "small_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 7833)) (t.cycles 39821))
-    output: "1,2,1,2,1 | 5 7 | 252 1000 247 | true | 3 | 0,1,0,1,2,3,4,7 | 0,3,4,5,6,5,6,7\n", host calls: 23
+    ((Matched (steps 7833)) (t.cycles 39825))
+    output: "1,2,1,2,1 | 5 7 | 252 1000 247 | true | 3 | 0,1,0,1,2,3,4,7 | 0,3,4,5,6,5,6,7\n", host calls: 22
     |}]
 ;;
 
@@ -262,6 +262,27 @@ let%expect_test "reify: caml_reify_bytecode" =
     output: "2.5\n10 20 30 \n", host calls: 15
     (caml_float_of_string caml_format_float caml_ml_output caml_ml_output_char
      caml_ml_flush)
+    |}]
+;;
+
+let%expect_test "float: float primitives in the core" =
+  let t =
+    Lockstep.run
+      ~max_cycles:20_000_000
+      ~layout:Zinc_isa.Layout.ddr
+      ~environment:(environment "float_test")
+      ~byte:"programs/float_test.byte"
+      ~trace:"programs/float_test.trace"
+      ()
+  in
+  Stdio.print_s [%sexp (t.outcome : Lockstep.outcome)];
+  Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
+  Stdio.print_s [%sexp (t.host_primitives : string list)];
+  [%expect {|
+    (Matched (steps 79354))
+    output: "truefalsefalsetruefalsetrue 0|truefalsefalsetruefalsetrue 0|falsetruetruetruefalsefalse -1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|falsetruetruetruefalsefalse -1|\ntruefalsefalsetruefalsetrue 0|truefalsefalsetruefalsetrue 0|falsetruetruetruefalsefalse -1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|falsetruetruetruefalsefalse -1|\nfalsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|truefalsefalsetruefalsetrue 0|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|falsetruetruetruefalsefalse -1|\nfalsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|truefalsefalsetruefalsetrue 0|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|falsetruetruetruefalsefalse -1|\nfalsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|truefalsefalsetruefalsetrue 0|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|falsetruefalsefalsetruetrue 1|\nfalsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|truefalsefalsetruefalsetrue 0|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|falsetruetruetruefalsefalse -1|\nfalsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|truefalsefalsetruefalsetrue 0|falsetruefalsefalsefalsefalse 1|falsetruefalsefalsetruetrue 1|\nfalsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse 0|falsetruefalsefalsefalsefalse -1|\nfalsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|truefalsefalsetruefalsetrue 0|\n-nan\n-0x1.4p+1 0x1.8p+1 -0x1.d6f3454p+26\n3 -3 1000000000 0\n0x1.07774ffbd3a82p+9\n0x1.5555555555555p-2 0x1.0000000000001p+1\n", host calls: 780
+    (caml_ml_output caml_ml_output_char caml_ml_flush caml_hexstring_of_float
+     caml_power_float)
     |}]
 ;;
 
@@ -486,8 +507,8 @@ let%expect_test "prims_test: hardware primitives and their host fallbacks" =
   let t = run "prims_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 5267)) (t.cycles 27342))
-    output: "376 19 5.5 1,3,5,7,9 0 12\n", host calls: 36
+    ((Matched (steps 5267)) (t.cycles 27374))
+    output: "376 19 5.5 1,3,5,7,9 0 12\n", host calls: 34
     |}]
 ;;
 
@@ -495,8 +516,8 @@ let%expect_test "hash_test: caml_hash in hardware" =
   let t = run "hash_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 19143)) (t.cycles 331146))
-    output: "129913994 883721435 911466517 600019664 208076259 0 721651713 856662637 767105082 65890154 335633756 640011927 723237272 256347020 256347020 819188451 841516429 841516429 602560251 94337138 1014741498 282433907 468619635 129913994 771557183 54494416 678737325 742229647 719568011 1043574520 1058613066 181395 1043574520 77309637 1176184 828515708 77309637 182325193 \n958285513 958285513 332890686 \n126479342 1014741498\n", host calls: 107
+    ((Matched (steps 19143)) (t.cycles 331153))
+    output: "129913994 883721435 911466517 600019664 208076259 0 721651713 856662637 767105082 65890154 335633756 640011927 723237272 256347020 256347020 819188451 841516429 841516429 602560251 94337138 1014741498 282433907 468619635 129913994 771557183 54494416 678737325 742229647 719568011 1043574520 1058613066 181395 1043574520 77309637 1176184 828515708 77309637 182325193 \n958285513 958285513 332890686 \n126479342 1014741498\n", host calls: 106
     |}]
 ;;
 
@@ -504,8 +525,8 @@ let%expect_test "compare_test: caml_compare in hardware, with host fallbacks" =
   let t = run "compare_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 17238)) (t.cycles 85720))
-    output: "-1<0=-1<0=-1<1>-1<-1<1>0=-1<0=0>-1>1>1>1>-1<-1<-1<0=1>-1<1>0=1>-1<-1<0=-1<1>0=\nfalsefalsefalse falsefalsefalse falsefalsefalse falsefalsefalse falsefalsefalse truefalsetrue falsefalsetrue falsefalsetrue falsefalsefalse falsetruefalse truefalsetrue truefalsetrue falsefalsefalse falsetruefalse truefalsetrue truefalsetrue \n-1 true true 5\ncompare: functional value\n", host calls: 209
+    ((Matched (steps 17238)) (t.cycles 85912))
+    output: "-1<0=-1<0=-1<1>-1<-1<1>0=-1<0=0>-1>1>1>1>-1<-1<-1<0=1>-1<1>0=1>-1<-1<0=-1<1>0=\nfalsefalsefalse falsefalsefalse falsefalsefalse falsefalsefalse falsefalsefalse truefalsetrue falsefalsetrue falsefalsetrue falsefalsefalse falsetruefalse truefalsetrue truefalsetrue falsefalsefalse falsetruefalse truefalsetrue truefalsetrue \n-1 true true 5\ncompare: functional value\n", host calls: 161
     |}]
 ;;
 

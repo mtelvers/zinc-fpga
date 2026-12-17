@@ -129,6 +129,22 @@ type t =
   | Ba_sub
   | Ba_blit
   | Reify_bytecode
+  (* Floats (Fpu); in [float_kinds]' order. *)
+  | Add_float
+  | Sub_float
+  | Mul_float
+  | Div_float
+  | Float_of_int
+  | Int_of_float
+  | Neg_float
+  | Abs_float
+  | Eq_float
+  | Neq_float
+  | Lt_float
+  | Le_float
+  | Gt_float
+  | Ge_float
+  | Float_compare
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
@@ -237,6 +253,21 @@ let name = function
   | Ba_sub -> "caml_ba_sub"
   | Ba_blit -> "caml_ba_blit"
   | Reify_bytecode -> "caml_reify_bytecode"
+  | Add_float -> "caml_add_float"
+  | Sub_float -> "caml_sub_float"
+  | Mul_float -> "caml_mul_float"
+  | Div_float -> "caml_div_float"
+  | Float_of_int -> "caml_float_of_int"
+  | Int_of_float -> "caml_int_of_float"
+  | Neg_float -> "caml_neg_float"
+  | Abs_float -> "caml_abs_float"
+  | Eq_float -> "caml_eq_float"
+  | Neq_float -> "caml_neq_float"
+  | Lt_float -> "caml_lt_float"
+  | Le_float -> "caml_le_float"
+  | Gt_float -> "caml_gt_float"
+  | Ge_float -> "caml_ge_float"
+  | Float_compare -> "caml_float_compare"
 ;;
 
 (* What the core passes as the first argument (otherwise the tables) when it
@@ -436,6 +467,13 @@ let id_of_name n =
        (match Device.of_name n with
         | Some d -> Some (Device.id d)
         | None -> Static.id n))
+;;
+
+(* The float primitives in the core's order of kinds: the four
+   arithmetic ones (the FPU's ops), the conversions, sign changes, then
+   comparisons. *)
+let float_kinds =
+  [ Add_float; Sub_float; Mul_float; Div_float; Float_of_int; Int_of_float; Neg_float; Abs_float; Eq_float; Neq_float; Lt_float; Le_float; Gt_float; Ge_float; Float_compare ]
 ;;
 
 let unsupported = 0xFFFF

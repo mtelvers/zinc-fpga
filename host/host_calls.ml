@@ -1603,6 +1603,18 @@ let run_primitive ~(output : output) ~environment ~system ?image c name (args : 
       return unit)
   | "caml_add_float" -> return (float c (Float.( + ) (float_value c (arg 0)) (float_value c (arg 1))))
   | "caml_sub_float" -> return (float c (Float.( - ) (float_value c (arg 0)) (float_value c (arg 1))))
+  | "caml_hexstring_of_float" ->
+    (* (x, precision or -1, sign style '-', '+' or ' ') *)
+    let f = float_value c (arg 0) in
+    let p = iarg 1 in
+    let digits = if p < 0 then Printf.sprintf "%h" f else Printf.sprintf "%.*h" p f in
+    let digits =
+      match Char.of_int_exn (iarg 2) with
+      | ('+' | ' ') as sign when not (String.is_prefix digits ~prefix:"-") ->
+        String.of_char sign ^ digits
+      | _ -> digits
+    in
+    return (string c digits)
   | "caml_mul_float" -> return (float c (Float.( * ) (float_value c (arg 0)) (float_value c (arg 1))))
   | "caml_div_float" -> return (float c (Float.( / ) (float_value c (arg 0)) (float_value c (arg 1))))
   | "caml_neg_float" -> return (float c (Float.neg (float_value c (arg 0))))
