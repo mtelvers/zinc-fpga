@@ -70,7 +70,9 @@ opam exec --switch=zinc -- dune build --root . bin/zinc.exe bin/ddrtest.exe 2>&1
     byte=${2:?usage: $0 sd-write PROG.byte}
     name=/tmp/zinc-$$-$(basename "$byte")
     $pi_scp "$byte" "mtelvers@localhost:$name"
-    $pi "$remote/_build/default/bin/zinc.exe image $name $name.img && rm -f $name" < /dev/null
+    # The image holds the program's environment (getenv answers from it):
+    # pass on the variables a run would.
+    $pi "${OCAMLLIB:+OCAMLLIB=$OCAMLLIB} $remote/_build/default/bin/zinc.exe image $name $name.img && rm -f $name" < /dev/null
     ZINC_IMAGE=$name.img "$0" run "$root/_build/default/board/sdwrite.bc"
     $pi "rm -f $name.img" < /dev/null
     ;;
