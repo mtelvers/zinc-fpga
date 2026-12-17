@@ -84,6 +84,8 @@ module O = struct
     ; host_call : 'a (* waiting for the host to run a C primitive *)
     ; heap : 'a [@bits 32] (* allocation pointer (word address) *)
     ; host_reserved : 'a [@bits 32] (* heap words reserved for this host call *)
+    ; call : 'a [@bits 32]
+      (* the last C_CALL: arguments (high 16 bits) and primitive id *)
     ; at_instruction : 'a (* high for one cycle as each instruction starts *)
     ; pc : 'a [@bits 32]
     ; accu : 'a [@bits 32]
@@ -319,6 +321,25 @@ module State = struct
     | Op_slot
     | Rg_check
     | Lz_header
+    | Bs_len
+    | Bs_f0
+    | Bs_f1
+    | Bs_f2
+    | Bs_f3
+    | Bs_f4
+    | Bs_f5
+    | Bs_w1
+    | Bs_w2
+    | Bs_w3
+    | Bs_w4
+    | Bs_w5
+    | Bs_w6
+    | Bs_w7
+    | Bb_f0
+    | Bb_f1
+    | Bb_f3
+    | Bb_f4
+    | Bb_f5
     | Rg_fill
     | Op_check
     | Op_claim
@@ -785,6 +806,16 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   let fr_pos = reg () in
   let bl_input = flag () in
   let bl_n = reg () in
+  (* How many stack words a byte copy pops at the end (beyond accu). *)
+  let bl_pop = reg () in
+  (* Bigarray views and blits (Bs_, Bb_ states): the second argument's turn;
+     whether the bigarray is a view; log2 of an element's size; its parent
+     and byte offset. *)
+  let ba_second = flag () in
+  let ba_view = flag () in
+  let ba_shift = reg () in
+  let ba_parent = reg () in
+  let ba_ofs = reg () in
   (* input_value (Iv_ states): the stream's byte address, a one-word cache
      of it, where a byte read returns to, a big-endian number being read
      (how many bytes left, and where to go after), the header's fields, the
@@ -899,6 +930,7 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   let fb_src = reg () in
   (* Operands kept for [Execute2] and [Execute3]. *)
   let arg1 = reg () in
+  let call = reg () in
   let arg2 = reg () in
   (* A memory access whose address depends on the instruction's operand is
      done a cycle later, from registers: the operand comes straight out of the
@@ -1184,6 +1216,33 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
     allocate
       ~words:host_need.value
       [ host_pop <-- nargs -:. 1; host_length <--. length; sm.set_next Host_call ]
+  in
+  (* A bigarray kind's log2 element size (7: not one the core knows). *)
+  let ba_element_shift k =
+    List.fold
+      [ 0, 2; 1, 3; 2, 0; 3, 0; 4, 1; 5, 1; 6, 2; 7, 3; 8, 2; 9, 2; 12, 0 ]
+      ~init:(of_int ~width:3 7)
+      ~f:(fun acc (kind, s) -> mux2 (k ==:. kind) (of_int ~width:3 s) acc)
+  in
+  (* caml_ba_blit: an argument's data found at byte address [addr]: the
+     source's, then the destination's, and the copy (as memmove). *)
+  let ba_found addr =
+    [ if_
+        ba_second.value
+        (let down = (addr >: bl_src.value) &: (addr <: bl_src.value +: bl_len.value) in
+         [ bl_dst <-- mux2 down (addr +: bl_len.value -:. 1) addr
+         ; bl_down <-- down
+         ; when_ down [ bl_src <-- bl_src.value +: bl_len.value -:. 1 ]
+         ; bl_words <--. 0
+         ; bl_pop <--. 1
+         ; sm.set_next Blit_loop
+         ])
+        [ bl_src <-- addr
+        ; ba_second <--. 1
+        ; data_raddr <-- word_of p_addr.value
+        ; sm.set_next Bb_f0
+        ]
+    ]
   in
   (* input_value's helpers: where a byte read returns to; what follows a
      big-endian number; giving up (the heap as it was, and the host); a
@@ -1535,34 +1594,6 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                      ]
                  ]
             @@ elif
-                 (arg ==:. Primitive.id Obj_block)
-                 (* (tag, size): fields () when scanned, else 0. Custom
-                    blocks, empty strings and closures (closure info) to the
-                    host, which refuses or fills them. *)
-                 (let t = long_val accu.value
-                  and n = long_val stk in
-                  [ if_
-                      ((t ==:. Layout.custom_tag)
-                       |: (t ==:. Layout.closure_tag)
-                       |: ((t ==:. Layout.string_tag) &: (n ==:. 0))
-                       |: msb n
-                       |: (t >=:. 256))
-                      (host_call ~nargs:(of_int ~width:w 2) ~length:2)
-                    @@ elif
-                         (n ==:. 0)
-                         ([ accu <-- (atom0 +: sll t 2); sp <-- sp.value +:. 1 ] @ next 2)
-                         (allocate
-                            ~words:(n +:. 1)
-                            (write heap.value (header ~size:n ~tag:t)
-                             @ [ p_a <-- mux2 (t <:. Layout.no_scan_tag) val_unit (zero w)
-                               ; p_addr <-- heap.value +:. 1
-                               ; p_count <-- n
-                               ; p_b <-- heap.value
-                               ; p_pop <--. 1
-                               ; sm.set_next Make_fill
-                               ]))
-                  ])
-            @@ elif
                  (arg ==:. Primitive.id Obj_tag)
                  [ if_ (lsb accu.value) ([ accu <-- val_int 1000 ] @ next 2)
                    @@ elif (msb accu.value) ([ accu <-- val_int 1001 ] @ next 2)
@@ -1728,6 +1759,43 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
           ] )
       ; ( op C_CALL2
         , [ if_ (is_static arg) (static_answer ~n:2)
+            @@ elif
+                 (arg ==:. Primitive.id Ba_blit)
+                 (* (src, dst): each resolved to its data's byte address
+                    (a view's parent's, plus its offset); src's bytes. *)
+                 [ ba_second <--. 0
+                 ; p_addr <-- stk
+                 ; data_raddr <-- word_of accu.value
+                 ; sm.set_next Bb_f0
+                 ]
+            @@ elif
+                 (arg ==:. Primitive.id Obj_block)
+                 (* (tag, size): fields () when scanned, else 0. Custom
+                    blocks, empty strings and closures (closure info) to the
+                    host, which refuses or fills them. *)
+                 (let t = long_val accu.value
+                  and n = long_val stk in
+                  [ if_
+                      ((t ==:. Layout.custom_tag)
+                       |: (t ==:. Layout.closure_tag)
+                       |: ((t ==:. Layout.string_tag) &: (n ==:. 0))
+                       |: msb n
+                       |: (t >=:. 256))
+                      (host_call ~nargs:(of_int ~width:w 2) ~length:2)
+                    @@ elif
+                         (n ==:. 0)
+                         ([ accu <-- (atom0 +: sll t 2); sp <-- sp.value +:. 1 ] @ next 2)
+                         (allocate
+                            ~words:(n +:. 1)
+                            (write heap.value (header ~size:n ~tag:t)
+                             @ [ p_a <-- mux2 (t <:. Layout.no_scan_tag) val_unit (zero w)
+                               ; p_addr <-- heap.value +:. 1
+                               ; p_count <-- n
+                               ; p_b <-- heap.value
+                               ; p_pop <--. 1
+                               ; sm.set_next Make_fill
+                               ]))
+                  ])
             @@ elif (is_boxed arg) (boxed_start arg)
             @@ elif
                  (arg ==:. Primitive.Device.id Io_write)
@@ -1854,7 +1922,12 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                  [ ge_kind <--. ge_sys_open
                  ; data_raddr <--. Layout.static_base l + Primitive.Static.files_slot
                  ; sm.set_next Ge_table
-                 ]            @@ elif
+                 ]
+            @@ elif
+                 (arg ==:. Primitive.id Ba_sub)
+                 (* (ba, ofs, len) *)
+                 [ p_a <-- long_val stk; data_raddr <-- sp.value +:. 1; sm.set_next Bs_len ]
+            @@ elif
                  (arg ==:. Primitive.id Ba_create)
                  (* (kind, layout, dims) *)
                  [ p_c <-- stk; data_raddr <-- sp.value +:. 1; sm.set_next Bc_dims ]
@@ -1969,6 +2042,7 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
               (* (src, srcoff, dst, dstoff, len): accu and sp[0..3]. *)
               [ bl_src <-- accu.value +: long_val stk
               ; bl_words <--. 0
+              ; bl_pop <--. 4
               ; data_raddr <-- sp.value +:. 1
               ; sm.set_next Blit_dst
               ]
@@ -1977,6 +2051,7 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                  (* The same arguments, in keys: a word copy. *)
                  [ bl_src <-- word_of accu.value +:. 2 +: long_val stk
                  ; bl_words <--. 1
+                 ; bl_pop <--. 4
                  ; data_raddr <-- sp.value +:. 1
                  ; sm.set_next Blit_dst
                  ]
@@ -2295,13 +2370,24 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
             ; sm.set_next Execute
             ] )
         ; ( Execute
-          , [ switch opcode.value execute
+          , [ (* The C_CALL being made, for the host. *)
+              List.fold
+                Opcode.[ C_CALL1, 1; C_CALL2, 2; C_CALL3, 3; C_CALL4, 4; C_CALL5, 5 ]
+                ~init:(proc [])
+                ~f:(fun acc (o, n) ->
+                  if_ (opcode.value ==: op o) [ call <-- (of_int ~width:16 n @: sel_bottom arg 16) ] [ acc ])
+            ; switch opcode.value execute
             ; (* Anything not in [execute] lands here: stop and report it. *)
               when_
                 (List.fold execute ~init:vdd ~f:(fun acc (o, _) -> acc &: (opcode.value <>: o)))
                 [ unimplemented <--. 1; sm.set_next Halted ]
             ] )
-        ; Execute2, [ switch opcode.value execute2 ]
+        ; ( Execute2
+          , [ when_
+                (opcode.value ==: op Opcode.C_CALLN)
+                [ call <-- (sel_bottom arg1.value 16 @: sel_bottom arg 16) ]
+            ; switch opcode.value execute2
+            ] )
         ; Execute3, [ switch opcode.value execute3 ]
         ; ( Memory
           , [ if_
@@ -3339,7 +3425,7 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                     bl_input.value
                     (* A file read (Fr_last): how many bytes, three arguments. *)
                     ([ accu <-- val_long bl_n.value; sp <-- sp.value +:. 3; bl_input <--. 0 ] @ next 2)
-                    ([ accu <-- val_unit; sp <-- sp.value +:. 4 ] @ next 2)
+                    ([ accu <-- val_unit; sp <-- sp.value +: bl_pop.value ] @ next 2)
                 ]
                 [ if_
                     bl_words.value
@@ -4183,6 +4269,84 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
               (val_long (fr_pos.value +:. 20 +: iv_len.value))
             @ [ accu <-- data_q ]
             @ next 2 )
+        ; (* caml_ba_sub (ba, ofs, len), C layout: a view of [len]
+             elements from [ofs], onto [ba]'s parent if it's a view itself. *)
+          Bs_len, [ p_count <-- long_val data_q; data_raddr <-- word_of accu.value; sm.set_next Bs_f0 ]
+        ; ( Bs_f0
+          , [ ba_view <-- (data_q ==:. Layout.custom_bigarray_view)
+            ; data_raddr <-- word_of accu.value +:. 1
+            ; sm.set_next Bs_f1
+            ] )
+        ; Bs_f1, [ p_b <-- data_q; data_raddr <-- word_of accu.value +:. 2; sm.set_next Bs_f2 ]
+        ; Bs_f2, [ p_c <-- data_q; data_raddr <-- word_of accu.value +:. 3; sm.set_next Bs_f3 ]
+        ; ( Bs_f3
+          , let length = long_val data_q in
+            let shift = ba_element_shift (long_val p_b.value) in
+            [ ba_shift <-- uresize shift w
+            ; if_
+                ((p_c.value <>: val_int 0)
+                 |: (shift ==:. 7)
+                 |: msb p_a.value
+                 |: msb p_count.value
+                 |: (p_a.value +: p_count.value >: length))
+                (* Fortran layout, bad bounds: the host. *)
+                ([ p_c <--. 0 ] @ host_call ~nargs:(of_int ~width:w 3) ~length:2)
+                [ p_c <--. 0
+                ; if_
+                    ba_view.value
+                    [ data_raddr <-- word_of accu.value +:. 4; sm.set_next Bs_f4 ]
+                    [ ba_parent <-- accu.value; ba_ofs <--. 0; sm.set_next Bs_w1 ]
+                ]
+            ] )
+        ; Bs_f4, [ ba_parent <-- data_q; data_raddr <-- word_of accu.value +:. 5; sm.set_next Bs_f5 ]
+        ; Bs_f5, [ ba_ofs <-- long_val data_q; sm.set_next Bs_w1 ]
+        ; ( Bs_w1
+          , allocate
+              ~words:(of_int ~width:w 7)
+              (write heap.value (header ~size:(of_int ~width:w 6) ~tag:(zero w))
+               @ [ p_c <-- heap.value; heap <-- heap.value +:. 7; sm.set_next Bs_w2 ]) )
+        ; ( Bs_w2
+          , write (p_c.value +:. 1) (of_int ~width:w Layout.custom_bigarray_view)
+            @ [ sm.set_next Bs_w3 ] )
+        ; Bs_w3, write (p_c.value +:. 2) p_b.value @ [ sm.set_next Bs_w4 ]
+        ; Bs_w4, write (p_c.value +:. 3) (val_int 0) @ [ sm.set_next Bs_w5 ]
+        ; Bs_w5, write (p_c.value +:. 4) (val_long p_count.value) @ [ sm.set_next Bs_w6 ]
+        ; Bs_w6, write (p_c.value +:. 5) ba_parent.value @ [ sm.set_next Bs_w7 ]
+        ; ( Bs_w7
+          , write
+              (p_c.value +:. 6)
+              (val_long (ba_ofs.value +: log_shift sll p_a.value (sel_bottom ba_shift.value 2)))
+            @ [ accu <-- pointer (p_c.value +:. 1); sp <-- sp.value +:. 2; p_c <--. 0 ]
+            @ next 2 )
+        ; (* caml_ba_blit (src, dst): resolve src, then dst, then copy. *)
+          ( Bb_f0
+          , let cur = mux2 ba_second.value p_addr.value accu.value in
+            [ ba_view <-- (data_q ==:. Layout.custom_bigarray_view)
+            ; data_raddr <-- word_of cur +:. 1
+            ; sm.set_next Bb_f1
+            ] )
+        ; ( Bb_f1
+          , let cur = mux2 ba_second.value p_addr.value accu.value in
+            [ ba_shift <-- uresize (ba_element_shift (long_val data_q)) w
+            ; data_raddr <-- word_of cur +:. 3
+            ; sm.set_next Bb_f3
+            ] )
+        ; ( Bb_f3
+          , let cur = mux2 ba_second.value p_addr.value accu.value in
+            [ if_
+                (ba_shift.value ==:. 7)
+                (host_call ~nargs:(of_int ~width:w 2) ~length:2)
+                [ when_
+                    ~:(ba_second.value)
+                    [ bl_len <-- log_shift sll (long_val data_q) (sel_bottom ba_shift.value 2) ]
+                ; if_
+                    ba_view.value
+                    [ data_raddr <-- word_of cur +:. 4; sm.set_next Bb_f4 ]
+                    (ba_found (cur +:. 16))
+                ]
+            ] )
+        ; Bb_f4, [ ba_parent <-- data_q; data_raddr <-- word_of (mux2 ba_second.value p_addr.value accu.value) +:. 5; sm.set_next Bb_f5 ]
+        ; Bb_f5, ba_found (ba_parent.value +:. 16 +: long_val data_q)
         ; ( Lz_header
           , let with_tag t = write (word_of accu.value -:. 1) (header ~size:(size_of data_q) ~tag:(of_int ~width:w t)) in
             [ if_ (p_c.value ==:. 0) (with_tag 250 @ [ accu <-- val_unit ] @ next 2)
@@ -5177,6 +5341,7 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   ; host_call = sm.is Host_call
   ; heap = heap.value
   ; host_reserved = host_need.value
+  ; call = call.value
   ; at_instruction = sm.is Fetch &: enable
   ; pc = pc.value
   ; accu = accu.value

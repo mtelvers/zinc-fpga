@@ -177,7 +177,7 @@ let%expect_test "load, run and read back arith over the UART" =
     ((running false) (halted true) (unimplemented false) (uncaught false)
      (out_of_memory false) (host_call false) (dram_ready false) (has_dram false)
      (opcode 143) (pc 12) (accu 1) (steps 10) (cycles 35) (collections 0)
-     (globals 1040) (sp 32760) (heap 371) (host_reserved 256))
+     (globals 1040) (sp 32760) (heap 371) (host_reserved 256) (call 0))
     (Block (tag 0) (fields ((Int 7))))
     |}]
 ;;

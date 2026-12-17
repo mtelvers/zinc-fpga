@@ -1827,9 +1827,9 @@ let run_primitive ~(output : output) ~environment ~system ?image c name (args : 
     and dst = arg 1 in
     let n = Bigarray.length c src * Bigarray.element_bytes (Bigarray.kind c src) in
     Bigarray.write c dst ~ofs:0 ~n:0 0L;
-    for k = 0 to n - 1 do
-      Bigarray.write c dst ~ofs:k ~n:1 (Bigarray.read c src ~ofs:k ~n:1)
-    done;
+    (* Read first: views of one parent may overlap (memmove). *)
+    let bytes = Array.init n ~f:(fun k -> Bigarray.read c src ~ofs:k ~n:1) in
+    Array.iteri bytes ~f:(fun k b -> Bigarray.write c dst ~ofs:k ~n:1 b);
     return unit
   | "caml_ba_sub" ->
     (* A view sharing the data (blits through it must land). *)
@@ -1838,7 +1838,7 @@ let run_primitive ~(output : output) ~environment ~system ?image c name (args : 
     let ofs = Bigarray.index c ba (iarg 1)
     and len = iarg 2 in
     if ofs < 0 || len < 0 || ofs + len > Bigarray.length c ba
-    then Raise (invalid_argument c "Bigarray.Array1.sub: bad sub-array")
+    then Raise (invalid_argument c "Bigarray.sub: bad sub-array")
     else (
       let parent, byte_ofs = Bigarray.resolve c ba ~ofs:(ofs * Bigarray.element_bytes kind) in
       return
@@ -2017,10 +2017,16 @@ let run ~output ~environment ?(system = no_system) ?image c name args =
 
 (* The arguments of the C call at [pc]: accu, then the stack from [sp]. *)
 (* The primitive a C_CALL at [pc] calls, if any. *)
-let primitive_name (image : Image.t) pc =
-  match List.Assoc.find image.primitive_at pc ~equal:Int.equal with
+let primitive_name ?call (image : Image.t) pc =
+  match
+    Option.bind call ~f:(fun call ->
+      Primitive.name_of_id ~primitives:image.primitives (call land 0xFFFF))
+  with
   | Some name -> Some name
-  | None -> Hashtbl.find State.primitives_at pc
+  | None ->
+    (match List.Assoc.find image.primitive_at pc ~equal:Int.equal with
+     | Some name -> Some name
+     | None -> Hashtbl.find State.primitives_at pc)
 ;;
 
 (* A code word: the image's, or code the toplevel compiled since. *)
@@ -2030,8 +2036,11 @@ let code_at (image : Image.t) pc =
   else Option.value (Hashtbl.find State.code pc) ~default:(-1)
 ;;
 
-let arguments ~(image : Image.t) ~memory ~pc ~accu ~sp =
+let arguments ?call ~(image : Image.t) ~memory ~pc ~accu ~sp () =
   let nargs =
+    match call with
+    | Some call when call lsr 16 > 0 -> call lsr 16
+    | _ ->
     match Opcode.of_int (code_at image pc) with
     | Some C_CALL1 -> 1
     | Some C_CALL2 -> 2
@@ -2049,6 +2058,7 @@ let arguments ~(image : Image.t) ~memory ~pc ~accu ~sp =
    pointer. *)
 let handle
   ?(environment = board_environment)
+  ?call
   ?system
   ?(collections = 0)
   ~image
@@ -2063,9 +2073,8 @@ let handle
   ()
   =
   let name () =
-    match List.Assoc.find image.Image.primitive_at pc ~equal:Int.equal with
+    match primitive_name ?call image pc with
     | Some name -> name
-    | None when Hashtbl.mem State.primitives_at pc -> Hashtbl.find_exn State.primitives_at pc
     | None -> failwith (Printf.sprintf "host call at pc %d: no primitive recorded" pc)
   in
   let c =
@@ -2102,7 +2111,7 @@ let handle
     match effect_call () with
     | Some f -> f ()
     | None ->
-      run ~output ~environment ?system ~image c (name ()) (arguments ~image ~memory ~pc ~accu ~sp)
+      run ~output ~environment ?system ~image c (name ()) (arguments ?call ~image ~memory ~pc ~accu ~sp ())
   in
   match call () with
   | result -> result, c.heap

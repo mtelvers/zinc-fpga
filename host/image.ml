@@ -52,7 +52,7 @@ let renumber_primitives ~(layout : Layout.t) code primitives =
     let name = primitives.(code.(at)) in
     found := (pc, name) :: !found;
     code.(at)
-    <- Option.value (id name) ~default:Primitive.unsupported
+    <- Option.value (id name) ~default:(Primitive.host_base + code.(at))
   in
   let rec walk pc =
     if pc < Array.length code

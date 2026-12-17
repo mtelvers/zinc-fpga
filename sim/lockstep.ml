@@ -87,10 +87,54 @@ let run
   Host_calls.State.reset ();
   (* Steps outside the program are the runtime's own code: raise_unhandled_effect
      (ACC 0; RAISE), which the core does directly. *)
+  let all_steps = Trace.read trace |> Array.of_list in
   let reference =
-    Trace.read trace
-    |> List.filter ~f:(fun (r : Trace.step) -> r.pc < Array.length image.code)
-    |> Array.of_list
+    Array.filter all_steps ~f:(fun (r : Trace.step) -> r.pc < Array.length image.code)
+  in
+  (* Code compiled at run time (caml_reify_bytecode) is elsewhere in
+     ocamlrund than in the core: each fragment's offset (theirs - ours) is
+     learnt from the first closure or code pointer into it compared, and
+     their steps there are compared with ours. Their other steps outside
+     the program are the runtime's own code. *)
+  let code_length = Array.length image.code in
+  let in_program pc = pc >= 0 && pc < code_length in
+  (* (our start, theirs - ours) per fragment; ours are contiguous, so each
+     runs to the next one's start. *)
+  let offsets = ref [] in
+  let ours their =
+    List.find_map !offsets ~f:(fun (start, d) ->
+      let pc = their - d in
+      let next =
+        List.fold !offsets ~init:layout.code_words ~f:(fun acc (s, _) ->
+          if s > start && s < acc then s else acc)
+      in
+      if pc >= start && pc < next then Some pc else None)
+  in
+  let next_step = ref 0 in
+  let skip_runtime () =
+    while
+      !next_step < Array.length all_steps
+      && (let pc = all_steps.(!next_step).pc in
+          (not (in_program pc)) && Option.is_none (ours pc))
+    do
+      Int.incr next_step
+    done
+  in
+  let finished () =
+    skip_runtime ();
+    !next_step >= Array.length all_steps
+  in
+  let same_code their mine =
+    their = mine
+    || ((not (in_program their))
+        && mine >= code_length
+        &&
+        match ours their with
+        | Some pc when pc = mine -> true
+        | _ ->
+          (* A new fragment: its closure points at its start. *)
+          offsets := (mine, their - mine) :: !offsets;
+          true)
   in
   let machine_memory =
     match memory with
@@ -286,12 +330,13 @@ let run
   (* Run the C primitive the core is waiting on, then let it continue. *)
   let host_call () =
     Int.incr host_calls;
-    (match Host_calls.primitive_name image (get o.pc) with
+    (match Host_calls.primitive_name ~call:(get o.call) image (get o.pc) with
      | Some name when not (List.mem !host_primitives name ~equal:String.equal) ->
        host_primitives := name :: !host_primitives
      | _ -> ());
     let result, heap =
       Host_calls.handle
+        ~call:(get o.call)
         ?environment
         ?system
         ~image
@@ -351,7 +396,8 @@ let run
         if tag = Layout.closure_tag
         then Closure { size; code = Layout.pc_of_code_pointer (read_word word) }
         else if tag = Layout.custom_tag
-        then Custom
+                || (tag = 0 && size = 6 && read_word word = Layout.custom_bigarray_view)
+        then (* a bigarray view is a scanned block here (its parent) *) Custom
         else if tag = 254
         then Float_array
         else if tag = Layout.double_tag
@@ -408,6 +454,11 @@ let run
     let value what (expected : Trace.Value.t) v =
       let got = describe v in
       if Trace.Value.equal expected got
+         || (match expected, got with
+             | Closure { size; code }, Closure { size = size'; code = code' } ->
+               size = size' && same_code code code'
+             | Code their, Code mine -> same_code their mine
+             | _ -> false)
          || stack_handle_matches expected v
          || weak_block_matches expected got
       then None
@@ -423,10 +474,12 @@ let run
     in
     let checks =
       [ (fun () ->
-          if pc = r.pc then None else mismatch "pc" (Int.sexp_of_t r.pc) (Int.sexp_of_t pc))
+          if pc = r.pc || Option.equal Int.equal (ours r.pc) (Some pc)
+          then None
+          else mismatch "pc" (Int.sexp_of_t r.pc) (Int.sexp_of_t pc))
       ; (fun () ->
           let name = Trace.opcode_name r in
-          if String.equal name opcode_name
+          if String.equal name opcode_name || not (in_program pc)
           then None
           else mismatch "opcode" (String.sexp_of_t name) (String.sexp_of_t opcode_name))
       ]
@@ -462,7 +515,12 @@ let run
       in
       (* For a C call, name the primitive rather than the instruction. *)
       let opcode =
-        match List.Assoc.find image.primitive_at (get o.pc) ~equal:Int.equal with
+        match
+          match Opcode.of_int (get o.opcode) with
+          | Some (C_CALL1 | C_CALL2 | C_CALL3 | C_CALL4 | C_CALL5 | C_CALLN) ->
+            Host_calls.primitive_name ~call:(get o.call) image (get o.pc)
+          | _ -> None
+        with
         | Some name -> opcode ^ " " ^ name
         | None -> opcode
       in
@@ -472,7 +530,7 @@ let run
     else if get o.uncaught = 1
     then
       ( cycles
-      , if steps = Array.length reference
+      , if finished ()
         then Uncaught_exception { steps }
         else
           Mismatch
@@ -485,7 +543,7 @@ let run
     else if get o.halted = 1
     then
       ( cycles
-      , if steps = Array.length reference
+      , if finished ()
         then Matched { steps }
         else
           Mismatch
@@ -499,12 +557,13 @@ let run
     then cycles, Out_of_cycles { steps }
     else if get o.at_instruction = 1
     then
-      if steps >= Array.length reference
+      if finished ()
       then cycles, Ran_off_end_of_trace { steps }
       else (
-        match check (steps + 1) reference.(steps) with
+        match check (steps + 1) all_steps.(!next_step) with
         | Some failure -> cycles, failure
         | None ->
+          Int.incr next_step;
           cycle ();
           loop ~cycles:(cycles + 1) ~steps:(steps + 1))
     else (

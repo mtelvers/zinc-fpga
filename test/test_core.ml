@@ -219,9 +219,49 @@ let%expect_test "obj_lazy: Obj.new_block and lazy values in the core" =
   Stdio.print_s [%sexp (t.host_primitives : string list)];
   [%expect {|
     (Matched (steps 4960))
-    output: "0 3 true\n254 1\n7 0\nObj.new_block\n10 10 0\nundefined\nboom\nagain boom\ntrue\n", host calls: 42
-    (caml_obj_block caml_ml_output caml_ml_output_char caml_ml_flush
+    output: "0 3 true\n254 1\n7 0\nObj.new_block\n10 10 0\nundefined\nboom\nagain boom\ntrue\n", host calls: 39
+    (caml_ml_output caml_ml_output_char caml_obj_block caml_ml_flush
      caml_alloc_dummy_lazy caml_update_dummy_lazy)
+    |}]
+;;
+
+let%expect_test "ba: bigarray views and blits in the core" =
+  let t =
+    Lockstep.run
+      ~layout:Zinc_isa.Layout.ddr
+      ~environment:(environment "ba_test")
+      ~byte:"programs/ba_test.byte"
+      ~trace:"programs/ba_test.trace"
+      ()
+  in
+  Stdio.print_s [%sexp (t.outcome : Lockstep.outcome)];
+  Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
+  Stdio.print_s [%sexp (t.host_primitives : string list)];
+  [%expect {|
+    (Matched (steps 7389))
+    output: "fghijklmno hijk 4\nX fgXijklmno\nababcdefijklmnopqrstuvwxyz\nababcdefklmnopopqrstuvwxyz\n.uvwxyz......fklm.........\n1000 2000 3000 0\nBigarray.sub: bad sub-array\nff\n", host calls: 162
+    (caml_ba_get_1 caml_ml_output caml_ml_output_char caml_ba_set_1 caml_ml_flush
+     caml_ba_fill caml_int32_format caml_ba_sub)
+    |}]
+;;
+
+let%expect_test "reify: caml_reify_bytecode" =
+  let t =
+    Lockstep.run
+      ~layout:Zinc_isa.Layout.ddr
+      ~environment:(environment "reify_test")
+      ~byte:"programs/reify_test.byte"
+      ~trace:"programs/reify_test.trace"
+      ()
+  in
+  Stdio.print_s [%sexp (t.outcome : Lockstep.outcome)];
+  Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
+  Stdio.print_s [%sexp (t.host_primitives : string list)];
+  [%expect {|
+    (Matched (steps 26908))
+    output: "2.5\n10 20 30 \n", host calls: 19
+    (caml_reify_bytecode caml_float_of_string caml_format_float caml_ml_output
+     caml_ml_output_char caml_ml_flush)
     |}]
 ;;
 
@@ -486,8 +526,8 @@ let%expect_test "objects_test: method lookup and object ids" =
   let t = run "objects_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 19791)) (t.cycles 88488))
-    output: "counter: 7\nreveal: 701\ntotal area: 21\nsquare of area 0 (really 9)\ncircle of area 0\nblob of area 0\nlen2: 25\ndistinct ids\ncopy: 8\noriginal: 7\n", host calls: 63
+    ((Matched (steps 19791)) (t.cycles 88502))
+    output: "counter: 7\nreveal: 701\ntotal area: 21\nsquare of area 0 (really 9)\ncircle of area 0\nblob of area 0\nlen2: 25\ndistinct ids\ncopy: 8\noriginal: 7\n", host calls: 55
     |}]
 ;;
 

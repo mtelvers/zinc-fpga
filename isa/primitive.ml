@@ -126,6 +126,8 @@ type t =
   | Lazy_update_to_forcing
   | Lazy_reset_to_lazy
   | Obj_block
+  | Ba_sub
+  | Ba_blit
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
@@ -231,6 +233,8 @@ let name = function
   | Lazy_update_to_forcing -> "caml_lazy_update_to_forcing"
   | Lazy_reset_to_lazy -> "caml_lazy_reset_to_lazy"
   | Obj_block -> "caml_obj_block"
+  | Ba_sub -> "caml_ba_sub"
+  | Ba_blit -> "caml_ba_blit"
 ;;
 
 (* What the core passes as the first argument (otherwise the tables) when it
@@ -425,3 +429,28 @@ let id_of_name n =
 ;;
 
 let unsupported = 0xFFFF
+
+(* Primitives the core doesn't implement: [host_base] + the primitive's
+   index in the program's PRIM table, so that the host can name the
+   primitive from the C_CALL alone (the core reports it with each host
+   call), in code compiled at run time too. *)
+let host_base = 0x2000
+
+(* The name a C_CALL's (renumbered) operand stands for, given the
+   program's PRIM table. *)
+let name_of_id =
+  let table =
+    lazy
+      (let t = Hashtbl.create (module Int) in
+       List.iter all ~f:(fun p -> Hashtbl.set t ~key:(id p) ~data:(name p));
+       List.iter Boxed.all ~f:(fun (k, o) -> Hashtbl.set t ~key:(Boxed.id k o) ~data:(Boxed.name k o));
+       List.iter Device.all ~f:(fun d -> Hashtbl.set t ~key:(Device.id d) ~data:(Device.name d));
+       List.iter Static.names ~f:(fun n ->
+         Hashtbl.set t ~key:(Option.value_exn (Static.id n)) ~data:n);
+       t)
+  in
+  fun ~primitives id ->
+    if id >= host_base && id - host_base < Array.length primitives
+    then Some primitives.(id - host_base)
+    else Hashtbl.find (Lazy.force table) id
+;;

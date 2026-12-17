@@ -323,9 +323,7 @@ let run ?(from_sd = false) ?(console = false) byte globals =
         then
           Stdio.eprintf
             "[zinc] host call %s at pc %d: accu %#x sp %d heap %d reserved %d\n%!"
-            (Option.value
-               (List.Assoc.find image.primitive_at s.pc ~equal:Int.equal)
-               ~default:"?")
+            (Option.value (Host_calls.primitive_name ~call:s.call image s.pc) ~default:"?")
             s.pc
             s.accu
             s.sp
@@ -340,6 +338,7 @@ let run ?(from_sd = false) ?(console = false) byte globals =
         let result, heap =
           try
           Host_calls.handle
+            ~call:s.call
             ~environment
             ~system
             ~image
@@ -363,7 +362,7 @@ let run ?(from_sd = false) ?(console = false) byte globals =
         in
         host_memory.flush ();
         profile_call
-          (Option.value (Host_calls.primitive_name image s.pc) ~default:"?")
+          (Option.value (Host_calls.primitive_name ~call:s.call image s.pc) ~default:"?")
           (Unix.gettimeofday () -. call_start)
           (!Serial.bytes_sent - sent_before);
         resumed := Unix.gettimeofday ();

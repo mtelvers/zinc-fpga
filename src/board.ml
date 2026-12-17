@@ -19,14 +19,15 @@
         with [address] 4, collect, then run the call again (Gc.full_major)
    'M'  read data word [address]                  -> 4 bytes
    'B'  read [data] data words from [address]     -> 4 bytes each (1..65535)
-   'S'  status                                      -> 38 bytes:
+   'S'  status                                      -> 42 bytes:
         flags (bit 0 running, 1 halted, 2 unimplemented, 3 uncaught exception,
         4 out of memory, 5 waiting for a host call), opcode, pc, accu,
         instructions executed, cycles, garbage collections, the globals
         pointer (which the collector moves), sp, the heap pointer, and the
-        heap words reserved for the current host call
+        heap words reserved for the current host call, and the C_CALL
+        made last (arguments in the high 16 bits, the primitive id)
    'A'  await: the status once the core stops (or after 0.5 s), then the
-        4 words at sp                                  -> 38 + 16 bytes
+        4 words at sp                                  -> 42 + 16 bytes
    'L'  load from the SD card (Sd_boot): its image is commands like these,
         run as if they'd come from the UART      -> 'k', or '0' + an error
    'J'  the board's own DDR2 bring-up (Ddr_init_hw): its result, with bit
@@ -117,7 +118,7 @@ module State = struct
   [@@deriving compare, enumerate, sexp_of]
 end
 
-let response_bytes = 38
+let response_bytes = 42
 
 (* What the board exchanges with a DDR2 bridge (Dram_bridge), if it has one:
    the caches' backing memory, and register accesses for the host. *)
@@ -406,6 +407,7 @@ let create_with
     ; core.sp
     ; core.heap
     ; core.host_reserved
+    ; core.call
     ])
   in
   compile
@@ -527,7 +529,7 @@ let create_with
                         [ sm.set_next Receive ]
                         [ sm.set_next Peek_address ]
                     ] )
-                ; char 'S', [ received <--. 0 ] @ reply ~bytes:38 status
+                ; char 'S', [ received <--. 0 ] @ reply ~bytes:response_bytes status
                 ; ( char 'A'
                   , [ received <--. 0; await_count <--. 0; sm.set_next Await ] )
                 ; char 'X', [ core_reset <-- vdd ] @ done_
@@ -558,7 +560,7 @@ let create_with
           , [ await_count <-- await_count.value +:. 1
             ; when_
                 ((~:(core.running) &: ~:(machine.busy)) |: (await_count.value ==:. 25_000_000))
-                (reply ~bytes:38 status
+                (reply ~bytes:response_bytes status
                  @ [ peek_addr <-- sel_bottom (core.sp -:. 1) Layout.data_bits
                    ; peek_left <--. 5
                    ])

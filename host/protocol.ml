@@ -189,6 +189,7 @@ type status =
   ; sp : int
   ; heap : int
   ; host_reserved : int
+  ; call : int (* the last C_CALL: arguments lsl 16 lor its primitive id *)
   }
 [@@deriving sexp_of]
 
@@ -212,10 +213,11 @@ let parse_status r =
   ; sp = get_be32 r 26
   ; heap = get_be32 r 30
   ; host_reserved = get_be32 r 34
+  ; call = get_be32 r 38
   }
 ;;
 
-let status link = parse_status (query link (packet 'S' ~address:0 ~data:0) ~bytes:38)
+let status link = parse_status (query link (packet 'S' ~address:0 ~data:0) ~bytes:42)
 
 (* 'A': send with whatever lets the core go on (a continue packet, say). The
    board answers when the core next stops, or after half a second: the
@@ -223,8 +225,8 @@ let status link = parse_status (query link (packet 'S' ~address:0 ~data:0) ~byte
 let await_packet = packet 'A' ~address:0 ~data:0
 
 let receive_await link =
-  let r = link.receive (38 + 16) in
-  parse_status r, Array.init 4 ~f:(fun n -> get_be32 r (38 + (4 * n)))
+  let r = link.receive (42 + 16) in
+  parse_status r, Array.init 4 ~f:(fun n -> get_be32 r (42 + (4 * n)))
 ;;
 
 (* Load an image into the board's memories and set the core's initial state.
