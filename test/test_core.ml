@@ -144,8 +144,8 @@ let%expect_test "conv: format_int, int_of_string, Bigarray creation" =
   let t = run ~layout:Zinc_isa.Layout.ddr "conv_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 6818)) (t.cycles 35118))
-    output: "0 7 -42 1000000000 1073741823 -1073741824 123456\n-17|   42|ff\n123 -45 6 1000 1073741823 -1073741824 F 31 F F F\n5 z 3 77 2 0\n", host calls: 31
+    ((Matched (steps 7003)) (t.cycles 35936))
+    output: "0 7 -42 1000000000 1073741823 -1073741824 123456\n-17|   42|ff|-1234\n123 -45 6 1000 1073741823 -1073741824 F 31 F F F\n5 z 3 77 2 0\n", host calls: 31
     |}]
 ;;
 
@@ -198,10 +198,30 @@ let%expect_test "files: the image's files and directories" =
   Stdio.print_s [%sexp (t.host_primitives : string list)];
   [%expect {|
     (Matched (steps 10336))
-    output: "true true false | a.txt b.txt | \"beta\" \" beta\\n\" \"bet\" \"alpha\\n\" | 3,4,5 4 \"alpha\" \"(* The image's files: exists, readdir, open, read and close, in the core. *)\"\n", host calls: 26
-    (caml_sys_open caml_ml_input_scan_line caml_ml_input caml_ml_input_char
-     caml_channel_descriptor caml_ml_close_channel caml_ml_output
-     caml_ml_output_char caml_ml_flush)
+    output: "true true false | a.txt b.txt | \"beta\" \" beta\\n\" \"bet\" \"alpha\\n\" | 3,4,5 4 \"alpha\" \"(* The image's files: exists, readdir, open, read and close, in the core. *)\"\n", host calls: 27
+    (caml_sys_file_exists caml_sys_open caml_ml_input_scan_line caml_ml_input
+     caml_ml_input_char caml_channel_descriptor caml_ml_close_channel
+     caml_ml_output caml_ml_output_char caml_ml_flush)
+    |}]
+;;
+
+let%expect_test "obj_lazy: Obj.new_block and lazy values in the core" =
+  let t =
+    Lockstep.run
+      ~layout:Zinc_isa.Layout.ddr
+      ~environment:(environment "obj_lazy_test")
+      ~byte:"programs/obj_lazy_test.byte"
+      ~trace:"programs/obj_lazy_test.trace"
+      ()
+  in
+  Stdio.print_s [%sexp (t.outcome : Lockstep.outcome)];
+  Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
+  Stdio.print_s [%sexp (t.host_primitives : string list)];
+  [%expect {|
+    (Matched (steps 4960))
+    output: "0 3 true\n254 1\n7 0\nObj.new_block\n10 10 0\nundefined\nboom\nagain boom\ntrue\n", host calls: 42
+    (caml_obj_block caml_ml_output caml_ml_output_char caml_ml_flush
+     caml_alloc_dummy_lazy caml_update_dummy_lazy)
     |}]
 ;;
 
@@ -482,7 +502,7 @@ let%expect_test "calc_test: ocamlyacc and ocamllex automata (host primitives), f
   in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 16204)) (t.cycles 149914))
+    ((Matched (steps 16204)) (t.cycles 149971))
     output: "7 9 -2 \n42 80 0 \nparse error\n5 \n", host calls: 140
     |}]
 ;;
@@ -532,7 +552,7 @@ let%expect_test "boxed_test: Int32, Int64 and Nativeint arithmetic in hardware" 
   Stdio.printf "host calls: %d, output: %d lines\n" t.host_calls
     (List.length (String.split_lines t.output));
   [%expect {|
-    ((Matched (steps 79700)) (t.cycles 567782))
+    ((Matched (steps 79700)) (t.cycles 567798))
     host calls: 6556, output: 231 lines
     |}]
 ;;
@@ -547,7 +567,7 @@ let%expect_test "weak_test: weak arrays and ephemerons in hardware" =
   in
   Stdio.printf "%s\nhost calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 216733)) (t.cycles 1134487))
+    ((Matched (steps 216733)) (t.cycles 1134528))
     -.-.-.-.-.-.-.-.-.-.
     -.v1+v2+-.v4+v5+-.v7+v8+-.
     -.v1+v2+-.-.v5+-.v7+v8+-.
@@ -577,7 +597,7 @@ let%expect_test "weakgc_test: the collector clears dead weak keys and ephemeron 
   in
   Stdio.printf "%s\ncollections: %d\n" t.output t.collections;
   [%expect {|
-    ((Matched (steps 88771)) (t.cycles 1568176))
+    ((Matched (steps 88771)) (t.cycles 1568219))
     AAA BBB CCC DDD EEE FFF GGG HHH
     AAA --- CCC --- EEE --- GGG ---
     4

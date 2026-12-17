@@ -2,7 +2,7 @@
    core; other formats, prefixes and errors from the host. *)
 let ints = [ 0; 7; -42; 1000000000; max_int; min_int; 123456 ]
 let shown = String.concat " " (List.map string_of_int ints)
-let printed = Printf.sprintf "%d|%5d|%x" (-17) 42 255
+let printed = Printf.sprintf "%d|%5d|%x|%i" (-17) 42 255 (-1234)
 
 let parsed =
   List.map

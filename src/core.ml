@@ -318,6 +318,7 @@ module State = struct
     | Ge_some
     | Op_slot
     | Rg_check
+    | Lz_header
     | Rg_fill
     | Op_check
     | Op_claim
@@ -1512,6 +1513,55 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
             @@ elif
                  (arg ==:. Primitive.id Get_global_data)
                  ([ accu <-- globals.value ] @ next 2)
+            @@ elif
+                 (is_primitive
+                    arg
+                    Primitive.[ Lazy_update_to_forward; Lazy_update_to_forcing; Lazy_reset_to_lazy ])
+                 (* A new tag in the header: p_c the kind (0 forward, 1
+                    forcing, 2 reset). Forcing only a lazy block (246). *)
+                 [ if_
+                     ((arg ==:. Primitive.id Lazy_update_to_forcing) &: ~:(is_block accu.value))
+                     ([ accu <-- val_int 1 ] @ next 2)
+                     [ p_c
+                       <-- mux2
+                             (arg ==:. Primitive.id Lazy_update_to_forward)
+                             (zero w)
+                             (mux2
+                                (arg ==:. Primitive.id Lazy_update_to_forcing)
+                                (one w)
+                                (of_int ~width:w 2))
+                     ; data_raddr <-- word_of accu.value -:. 1
+                     ; sm.set_next Lz_header
+                     ]
+                 ]
+            @@ elif
+                 (arg ==:. Primitive.id Obj_block)
+                 (* (tag, size): fields () when scanned, else 0. Custom
+                    blocks, empty strings and closures (closure info) to the
+                    host, which refuses or fills them. *)
+                 (let t = long_val accu.value
+                  and n = long_val stk in
+                  [ if_
+                      ((t ==:. Layout.custom_tag)
+                       |: (t ==:. Layout.closure_tag)
+                       |: ((t ==:. Layout.string_tag) &: (n ==:. 0))
+                       |: msb n
+                       |: (t >=:. 256))
+                      (host_call ~nargs:(of_int ~width:w 2) ~length:2)
+                    @@ elif
+                         (n ==:. 0)
+                         ([ accu <-- (atom0 +: sll t 2); sp <-- sp.value +:. 1 ] @ next 2)
+                         (allocate
+                            ~words:(n +:. 1)
+                            (write heap.value (header ~size:n ~tag:t)
+                             @ [ p_a <-- mux2 (t <:. Layout.no_scan_tag) val_unit (zero w)
+                               ; p_addr <-- heap.value +:. 1
+                               ; p_count <-- n
+                               ; p_b <-- heap.value
+                               ; p_pop <--. 1
+                               ; sm.set_next Make_fill
+                               ]))
+                  ])
             @@ elif
                  (arg ==:. Primitive.id Obj_tag)
                  [ if_ (lsb accu.value) ([ accu <-- val_int 1000 ] @ next 2)
@@ -3511,7 +3561,8 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                    (host_call ~nargs:(of_int ~width:w 1) ~length:2)
             ] )
         ; ( Fi_header
-          , (* format_int "%d" only: the format is one word, '%' 'd' 0 1. *)
+          , (* format_int "%d" or "%i" only: the format is one word, '%'
+               'd' (or 'i') 0 1. *)
             [ if_
                 (size_of data_q ==:. 1)
                 [ data_raddr <-- word_of accu.value; sm.set_next Fi_word ]
@@ -3519,7 +3570,7 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
             ] )
         ; ( Fi_word
           , [ if_
-                (data_q ==:. 0x01006425)
+                ((data_q ==:. 0x01006425) |: (data_q ==:. 0x01006925))
                 [ fi_buf <-- mux2 (msb p_a.value) (of_int ~width:96 (Char.to_int '-')) (zero 96)
                 ; fi_len <-- mux2 (msb p_a.value) (of_int ~width:4 1) (zero 4)
                 ; p_a <-- mux2 (msb p_a.value) (zero w -: p_a.value) p_a.value
@@ -4132,6 +4183,19 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
               (val_long (fr_pos.value +:. 20 +: iv_len.value))
             @ [ accu <-- data_q ]
             @ next 2 )
+        ; ( Lz_header
+          , let with_tag t = write (word_of accu.value -:. 1) (header ~size:(size_of data_q) ~tag:(of_int ~width:w t)) in
+            [ if_ (p_c.value ==:. 0) (with_tag 250 @ [ accu <-- val_unit ] @ next 2)
+              @@ elif
+                   (p_c.value ==:. 2)
+                   (with_tag 246 @ [ accu <-- val_unit ] @ next 2)
+                   [ if_
+                       (tag_of data_q ==:. 246)
+                       (with_tag 244 @ [ accu <-- val_int 0 ] @ next 2)
+                       ([ accu <-- val_int 1 ] @ next 2)
+                   ]
+            ; p_c <--. 0
+            ] )
         ; (* caml_realloc_global: the global data grown (rounded up to the
              runtime's 256 words), zeros after the old, as the runtime does. *)
           ( Rg_check
@@ -4198,7 +4262,11 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                    ; data_raddr <--. Layout.static_base l + Primitive.Static.directories_slot
                    ; sm.set_next Ge_table
                    ]
-              @@ elif (kind ge_directory_exists) ([ accu <-- val_int 0 ] @ next 2)
+              @@ elif
+                   (kind ge_directory_exists)
+                   (* Not in the image: the host's file system's answer
+                      (the user's own files, .ocamlinit...). *)
+                   (host_call ~nargs:(of_int ~width:w 1) ~length:2)
               @@ elif (kind ge_read_directory) (host_call ~nargs:(of_int ~width:w 1) ~length:2)
               @@ elif (kind ge_sys_open) (host_call ~nargs:(of_int ~width:w 3) ~length:2)
                    (* Not_found: predefined exception slot 6. *)

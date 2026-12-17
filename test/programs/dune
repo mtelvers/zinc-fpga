@@ -815,3 +815,20 @@
    (with-stdout-to
     %{targets}
     (run %{dep:../../tools/i686/ocamlrund} ././realloc_test.byte)))))
+
+(rule
+ (targets obj_lazy_test.byte)
+ (deps obj_lazy_test.ml)
+ (action
+  (run %{bin:ocamlc} %{deps} -o %{targets})))
+
+(rule
+ (targets obj_lazy_test.trace)
+ (deps obj_lazy_test.byte)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   t=2,v=0
+   (with-stdout-to
+    %{targets}
+    (run %{dep:../../tools/i686/ocamlrund} ././obj_lazy_test.byte)))))

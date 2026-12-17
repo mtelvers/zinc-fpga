@@ -122,6 +122,10 @@ type t =
      code pointers, objects and the rest to the host). *)
   | Input_value
   | Realloc_global
+  | Lazy_update_to_forward
+  | Lazy_update_to_forcing
+  | Lazy_reset_to_lazy
+  | Obj_block
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
@@ -223,6 +227,10 @@ let name = function
   | Sys_open -> "caml_sys_open"
   | Input_value -> "caml_input_value"
   | Realloc_global -> "caml_realloc_global"
+  | Lazy_update_to_forward -> "caml_lazy_update_to_forward"
+  | Lazy_update_to_forcing -> "caml_lazy_update_to_forcing"
+  | Lazy_reset_to_lazy -> "caml_lazy_reset_to_lazy"
+  | Obj_block -> "caml_obj_block"
 ;;
 
 (* What the core passes as the first argument (otherwise the tables) when it
@@ -373,6 +381,8 @@ module Static = struct
     ; "caml_ml_out_channels_list"
       (* The toplevel's own symbol tables, from its executable. *)
     ; "caml_dynlink_get_bytecode_sections"; "caml_dynlink_get_current_libs"
+      (* The code stays; no C libraries to close. *)
+    ; "caml_static_release_bytecode"; "caml_dynlink_close_lib"
     ]
   ;;
 
