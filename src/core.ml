@@ -859,7 +859,7 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   (* Floats (Fl_ states): which primitive (its index in
      [Primitive.float_kinds]), the second argument, the operands' bits and
      the result's. *)
-  let fl_kind = vreg ~width:4 in
+  let fl_kind = vreg ~width:5 in
   let fl_b = reg () in
   let fa = vreg ~width:64 in
   let fb = vreg ~width:64 in
@@ -870,7 +870,8 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
       { Fpu.I.clock = i.clock
       ; clear = i.clear
       ; start = fpu_start.value
-      ; op = sel_bottom fl_kind.value 3
+      ; op =
+          mux2 (fl_kind.value ==:. 16) (of_int ~width:3 Fpu.Op.sqrt) (sel_bottom fl_kind.value 3)
       ; a = fa.value
       ; b = fb.value
       }
@@ -1477,9 +1478,9 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   let is_float id =
     (id >=:. first_float) &: (id <:. first_float + List.length Primitive.float_kinds)
   in
-  let fl_binary k = (k <=:. 3) |: (k >=:. 8) in
+  let fl_binary k = (k <=:. 3) |: ((k >=:. 8) &: (k <=:. 14)) in
   let float_start ~arg ~stk =
-    let kind = sel_bottom (arg -:. first_float) 4 in
+    let kind = sel_bottom (arg -:. first_float) 5 in
     [ fl_kind <-- kind
     ; fl_b <-- stk
     ; if_
@@ -4418,7 +4419,7 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
             let lt = ~:unordered &: ~:zeros &: (key a <: key b) in
             let gt = ~:unordered &: ~:zeros &: (key a >: key b) in
             let answer v = [ accu <-- v; sp <-- sp.value +:. 1 ] @ next 2 in
-            [ if_ (k <=:. 5) [ fpu_start <-- vdd; sm.set_next Fl_wait ]
+            [ if_ ((k <=:. 5) |: (k ==:. 16)) [ fpu_start <-- vdd; sm.set_next Fl_wait ]
               @@ elif (k ==:. 6) [ fl_r <-- (a ^: of_int64 ~width:64 Int64.min_value); sm.set_next Fl_alloc ]
               @@ elif (k ==:. 7) [ fl_r <-- (gnd @: a.:[62, 0]); sm.set_next Fl_alloc ]
               @@ elif (k ==:. 8) (answer (val_bool eq))
@@ -4427,6 +4428,22 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
               @@ elif (k ==:. 11) (answer (val_bool (lt |: eq)))
               @@ elif (k ==:. 12) (answer (val_bool gt))
               @@ elif (k ==:. 13) (answer (val_bool (gt |: eq)))
+              @@ elif
+                   (k ==:. 15)
+                   (* classify_float: FP_normal, FP_subnormal, FP_zero,
+                      FP_infinite, FP_nan; one argument. *)
+                   (let ex = a.:[62, 52]
+                    and frac = a.:[51, 0] in
+                    [ accu
+                      <-- mux2
+                            (ex ==:. 2047)
+                            (mux2 (frac ==:. 0) (val_int 3) (val_int 4))
+                            (mux2
+                               (ex ==:. 0)
+                               (mux2 (frac ==:. 0) (val_int 2) (val_int 1))
+                               (val_int 0))
+                    ]
+                    @ next 2)
                    (* caml_float_compare: a total order, NaNs equal and
                       below everything. *)
                    (answer

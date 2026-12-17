@@ -21,5 +21,8 @@ let () =
     (int_of_float 0.5);
   let rec loop k acc = if k = 0 then acc else loop (k - 1) (acc *. 1.0001 +. 0.5) in
   Printf.printf "%h\n" (loop 1000 1.);
-  Printf.printf "%h %h\n" (1. /. 3.) (2. ** 0.5 *. 2. ** 0.5)
+  Printf.printf "%h %h\n" (1. /. 3.) (2. ** 0.5 *. 2. ** 0.5);
+  List.iter (fun x -> Printf.printf "%d " (Obj.magic (classify_float x) : int)) xs;
+  List.iter (fun x -> Printf.printf "%h " (sqrt x)) (2. :: -1. :: 1e-310 :: xs);
+  print_newline ()
 ;;

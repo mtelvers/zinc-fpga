@@ -145,6 +145,8 @@ type t =
   | Gt_float
   | Ge_float
   | Float_compare
+  | Classify_float
+  | Sqrt_float
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
@@ -268,6 +270,8 @@ let name = function
   | Gt_float -> "caml_gt_float"
   | Ge_float -> "caml_ge_float"
   | Float_compare -> "caml_float_compare"
+  | Classify_float -> "caml_classify_float"
+  | Sqrt_float -> "caml_sqrt_float"
 ;;
 
 (* What the core passes as the first argument (otherwise the tables) when it
@@ -473,7 +477,7 @@ let id_of_name n =
    arithmetic ones (the FPU's ops), the conversions, sign changes, then
    comparisons. *)
 let float_kinds =
-  [ Add_float; Sub_float; Mul_float; Div_float; Float_of_int; Int_of_float; Neg_float; Abs_float; Eq_float; Neq_float; Lt_float; Le_float; Gt_float; Ge_float; Float_compare ]
+  [ Add_float; Sub_float; Mul_float; Div_float; Float_of_int; Int_of_float; Neg_float; Abs_float; Eq_float; Neq_float; Lt_float; Le_float; Gt_float; Ge_float; Float_compare; Classify_float; Sqrt_float ]
 ;;
 
 let unsupported = 0xFFFF

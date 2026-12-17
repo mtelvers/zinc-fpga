@@ -1,5 +1,5 @@
 (* IEEE 754 doubles, a bit at a time: add, subtract, multiply, divide,
-   int to float and float to int, rounding to nearest even, with
+   square root, int to float and float to int, rounding to nearest even, with
    subnormals, infinities and NaNs as an x86 has them (a NaN operand comes
    back quieted, the first if both are; invalid operations give the
    default NaN, 0xFFF8000000000000; out-of-range conversions to int give
@@ -20,6 +20,7 @@ module Op = struct
   let div = 3
   let of_int = 4
   let to_int = 5
+  let sqrt = 6
 end
 
 module I = struct
@@ -54,6 +55,9 @@ module State = struct
     | Div_b
     | Div
     | Div_done
+    | Sqrt_setup
+    | Sqrt
+    | Sqrt_done
     | To_int
     | Normalize
     | Round
@@ -84,6 +88,9 @@ let create (i : _ I.t) : _ O.t =
   let eff_sub = reg 1 in
   (* Normalising subnormal operands (Div_a, Div_b) for a multiply. *)
   let is_mul = reg 1 in
+  let is_sqrt = reg 1 in
+  (* Square root: the remainder. *)
+  let rem = reg 62 in
   let result = reg 64 in
   let done_ = reg 1 in
   let unpack x =
@@ -143,6 +150,7 @@ let create (i : _ I.t) : _ O.t =
                               ; e2 <-- eb
                               ; sticky <--. 0
                               ; is_mul <--. 1
+                              ; is_sqrt <--. 0
                               ; sm.set_next Div_a
                               ]
                        ]
@@ -159,6 +167,21 @@ let create (i : _ I.t) : _ O.t =
                               ; e2 <-- eb
                               ; sticky <--. 0
                               ; is_mul <--. 0
+                              ; is_sqrt <--. 0
+                              ; sm.set_next Div_a
+                              ]
+                       ]
+                  @@ elif
+                       (op_is Op.sqrt)
+                       [ if_ nan_a (finish (quiet i.a))
+                         @@ elif zero_a (finish i.a)
+                         @@ elif sa invalid
+                         @@ elif inf_a (finish i.a)
+                              [ s <--. 0
+                              ; n <-- uresize ma 58
+                              ; e <-- ea
+                              ; sticky <--. 0
+                              ; is_sqrt <--. 1
                               ; sm.set_next Div_a
                               ]
                        ]
@@ -233,8 +256,37 @@ let create (i : _ I.t) : _ O.t =
                has all its bits. *)
             [ if_
                 n.value.:(52)
-                [ sm.set_next Div_b ]
+                [ if_ is_sqrt.value [ sm.set_next Sqrt_setup ] [ sm.set_next Div_b ] ]
                 [ n <-- sll n.value 1; e <-- e.value -:. 1 ]
+            ] )
+        ; ( Sqrt_setup
+          , (* An even exponent: the significand doubled if it's odd. The
+               root of significand << 58: 56 bits, its integer bit at 55. *)
+            let unbiased = e.value -:. 1023 in
+            let odd = lsb unbiased in
+            [ nb <-- uresize (mux2 odd (sll (sel_bottom n.value 54) 1) (sel_bottom n.value 54)) 58
+            ; e <-- sra (unbiased -: uresize odd 14) 1 +:. 1023
+            ; quotient <--. 0
+            ; rem <--. 0
+            ; count <--. 56
+            ; sm.set_next Sqrt
+            ] )
+        ; ( Sqrt
+          , (* Restoring: two bits of the radicand a step, from the top. *)
+            let pair = nb.value.:[53, 52] in
+            let r = sll rem.value 2 |: uresize pair 62 in
+            let trial = uresize (sll quotient.value 2 |: of_int ~width:58 1) 62 in
+            let fits = r >=: trial in
+            [ rem <-- mux2 fits (r -: trial) r
+            ; quotient <-- (sll quotient.value 1 |: uresize fits 58)
+            ; nb <-- sll nb.value 2
+            ; count <-- count.value -:. 1
+            ; when_ (count.value ==:. 1) [ sm.set_next Sqrt_done ]
+            ] )
+        ; ( Sqrt_done
+          , [ n <-- quotient.value
+            ; sticky <-- (rem.value <>:. 0)
+            ; sm.set_next Normalize
             ] )
         ; ( Div_b
           , [ if_

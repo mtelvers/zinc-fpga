@@ -36,7 +36,9 @@ let expected op a b =
   let fa = Int64.float_of_bits a
   and fb = Int64.float_of_bits b in
   let quiet x = Int64.(x lor shift_left 1L 51) in
-  if op <= Fpu.Op.div && (Float.is_nan fa || Float.is_nan fb)
+  if op = Fpu.Op.sqrt && Float.is_nan fa
+  then quiet a
+  else if op <= Fpu.Op.div && (Float.is_nan fa || Float.is_nan fb)
   then quiet (if Float.is_nan fa then a else b)
   else (
     let r =
@@ -44,7 +46,8 @@ let expected op a b =
       | 0 -> fa +. fb
       | 1 -> fa -. fb
       | 2 -> fa *. fb
-      | _ -> fa /. fb
+      | 3 -> fa /. fb
+      | _ -> Float.sqrt fa
     in
     if Float.is_nan r then Fpu.default_nan else Int64.bits_of_float r)
 ;;
@@ -79,7 +82,7 @@ let%expect_test "arithmetic" =
     and want = expected op a b in
     if not (Int64.equal got want) then failures := (op, a, b, got, want) :: !failures
   in
-  List.iter [ 0; 1; 2; 3 ] ~f:(fun op ->
+  List.iter [ 0; 1; 2; 3; Fpu.Op.sqrt ] ~f:(fun op ->
     List.iter specials ~f:(fun a -> List.iter specials ~f:(fun b -> check op a b));
     for _ = 1 to 3000 do
       check op (random_float st) (random_float st)
