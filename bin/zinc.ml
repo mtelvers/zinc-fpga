@@ -140,6 +140,30 @@ let environment () =
   }
 ;;
 
+(* The files an image carries, for the core to read without the host: the
+   compiled interfaces in OCAMLLIB (the toplevel's), by the paths a program
+   would make of them. Directory listings in the core list these only. *)
+let library_files () =
+  match Sys.getenv "OCAMLLIB" with
+  | None -> []
+  | Some dir ->
+    (try Stdlib.Sys.readdir dir with
+     | Sys_error _ -> [||])
+    |> Array.to_list
+    |> List.filter ~f:(String.is_suffix ~suffix:".cmi")
+    |> List.sort ~compare:String.compare
+    |> List.map ~f:(fun name ->
+      let path = Stdlib.Filename.concat dir name in
+      path, Stdio.In_channel.read_all path)
+;;
+
+let build ~layout byte =
+  Static_answers.add
+    ~environment:(environment ())
+    ~files:(library_files ())
+    (Image.create ~layout (Bytecode_exe.read byte))
+;;
+
 let image_of ~(layout : Layout.t) byte =
   (* Keyed by the layout and the hardware's primitives too: an image built
      before a primitive moved into the core would still call the host. *)
@@ -149,7 +173,8 @@ let image_of ~(layout : Layout.t) byte =
       , List.map Primitive.all ~f:Primitive.name
       , Primitive.Boxed.base
       , Primitive.Static.names
-      , (environment ()).getenv )
+      , (environment ()).getenv
+      , library_files () )
       []
   in
   let cache = Printf.sprintf "%s.image-%s" byte (Stdlib.Digest.to_hex (Stdlib.Digest.string key)) in
@@ -161,9 +186,7 @@ let image_of ~(layout : Layout.t) byte =
   with
   | Some image -> image
   | None ->
-    let image =
-      Static_answers.add ~environment:(environment ()) (Image.create ~layout (Bytecode_exe.read byte))
-    in
+    let image = build ~layout byte in
     (try
        Stdlib.Out_channel.with_open_bin cache (fun oc ->
          Stdlib.Marshal.to_channel oc image [])
@@ -468,12 +491,7 @@ let () =
   match List.tl_exn (Array.to_list (Sys.get_argv ())) with
   | [ "ping" ] -> ping ()
   | [ "image"; byte; out ] ->
-    let image =
-      Static_answers.add
-        ~environment:(environment ())
-        (Image.create ~layout:Layout.ddr (Bytecode_exe.read byte))
-    in
-    Stdio.Out_channel.write_all out ~data:(Protocol.sd_image image)
+    Stdio.Out_channel.write_all out ~data:(Protocol.sd_image (build ~layout:Layout.ddr byte))
   | "run" :: byte :: rest ->
     let from_sd = List.mem rest "--sd" ~equal:String.equal in
     let console = List.mem rest "--console" ~equal:String.equal in
