@@ -25,6 +25,8 @@ let add ?(environment = Host_calls.board_environment) (image : Image.t) =
     let write_word a v =
       if a >= base && a < limit
       then Hashtbl.set static ~key:a ~data:v
+      else if a = Layout.host_root_word
+      then () (* where the host caches the bytecode sections: no need here *)
       else failwith (Printf.sprintf "static answers: a write outside the static area (%d)" a)
     in
     let memory =

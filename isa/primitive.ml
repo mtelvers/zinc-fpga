@@ -358,6 +358,8 @@ module Static = struct
     ; "caml_ml_domain_id"; "caml_ml_domain_index"; "caml_recommended_domain_count"
     ; "caml_domain_count"; "caml_ml_domain_cpu_relax"; "caml_reset_afl_instrumentation"
     ; "caml_ml_out_channels_list"
+      (* The toplevel's own symbol tables, from its executable. *)
+    ; "caml_dynlink_get_bytecode_sections"; "caml_dynlink_get_current_libs"
     ]
   ;;
 
