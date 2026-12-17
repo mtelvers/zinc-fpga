@@ -116,6 +116,7 @@ module State = struct
     | Decode
     | Execute
     | Execute2
+    | Ccall
     | Execute3
     | Memory
     | Load
@@ -1053,7 +1054,7 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   let is_static id =
     (id >=:. Primitive.Static.base) &: (id <:. Primitive.Static.base + Primitive.Static.count)
   in
-  let static_answer ~n =
+  let static_answer ~arg ~n =
     load_late (of_int ~width:w (Layout.static_base l) +: arg -:. Primitive.Static.base)
     @ [ sp <-- sp.value +:. (n - 1); pc <-- pc.value +:. 2 ]
   in
@@ -1196,7 +1197,7 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   (* The first operand is this kind's box, unless it's an int (of_int) or a
      32-bit box (of_int32, of_nativeint). *)
   let src64 = kind64 &: ~:(op_is Primitive.Boxed.[ Of_int32; Of_nativeint ]) in
-  let boxed_start id =
+  let boxed_start ~stk id =
     let k = id -:. Primitive.Boxed.base in
     let op = sel_bottom k 5 in
     [ bx_kind <-- k.:[6, 5]
@@ -1440,173 +1441,14 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
       ; C_CALLN
       ]
   in
-  let execute =
-    [ (* Constants *)
-      List.map (consts CONST0 val_int) ~f:(fun (o, v) -> o, [ accu <-- v ] @ next 1)
-    ; List.map (consts PUSHCONST0 val_int) ~f:(fun (o, v) ->
-        o, push @ [ accu <-- v ] @ next 1)
-    ; [ op CONSTINT, [ accu <-- val_long arg ] @ next 2
-      ; op PUSHCONSTINT, push @ [ accu <-- val_long arg ] @ next 2
-      ]
-      (* Stack *)
-    ; List.init 8 ~f:(fun n -> nth ACC0 n, [ accu <-- stk ] @ next 1)
-    ; [ op PUSH, push @ next 1; op PUSHACC0, push @ next 1 ]
-    ; List.init 7 ~f:(fun n -> nth PUSHACC1 n, push @ [ accu <-- stk ] @ next 1)
-    ; [ op ACC, load_late (sp.value +: arg) @ [ pc <-- pc.value +:. 2 ]
-      ; op PUSHACC, push @ load_late (sp.value +: arg -:. 1) @ [ pc <-- pc.value +:. 2 ]
-      ; op POP, [ sp <-- sp.value +: arg ] @ next 2
-      ; ( op ASSIGN
-        , store_late (sp.value +: arg) accu.value
-          @ [ accu <-- val_unit; pc <-- pc.value +:. 2 ] )
-      ]
-      (* Environment and closures *)
-    ; List.init 4 ~f:(fun n ->
-        nth ENVACC1 n, load (word_of env.value +:. (n + 1)) @ [ pc <-- pc.value +:. 1 ])
-    ; List.init 4 ~f:(fun n ->
-        ( nth PUSHENVACC1 n
-        , push @ load (word_of env.value +:. (n + 1)) @ [ pc <-- pc.value +:. 1 ] ))
-    ; [ op ENVACC, load_late (word_of env.value +: arg) @ [ pc <-- pc.value +:. 2 ]
-      ; ( op PUSHENVACC
-        , push @ load_late (word_of env.value +: arg) @ [ pc <-- pc.value +:. 2 ] )
-      ; op OFFSETCLOSUREM3, [ accu <-- env.value -:. 12 ] @ next 1
-      ; op OFFSETCLOSURE0, [ accu <-- env.value ] @ next 1
-      ; op OFFSETCLOSURE3, [ accu <-- env.value +:. 12 ] @ next 1
-      ; op OFFSETCLOSURE, [ accu <-- env.value +: sll arg 2 ] @ next 2
-      ; op PUSHOFFSETCLOSUREM3, push @ [ accu <-- env.value -:. 12 ] @ next 1
-      ; op PUSHOFFSETCLOSURE0, push @ [ accu <-- env.value ] @ next 1
-      ; op PUSHOFFSETCLOSURE3, push @ [ accu <-- env.value +:. 12 ] @ next 1
-      ; op PUSHOFFSETCLOSURE, push @ [ accu <-- env.value +: sll arg 2 ] @ next 2
-      ]
-      (* Function application and return *)
-    ; [ ( op PUSH_RETADDR
-        , let base = sp.value -:. 3 in
-          sequence
-            ~writes:
-              [ base, code_pointer (pc.value +:. 1 +: arg)
-              ; base +:. 1, env.value
-              ; base +:. 2, val_long extra_args.value
-              ]
-            After.fetch
-          @ [ sp <-- base; pc <-- pc.value +:. 2 ] )
-      ; ( op APPLY
-        , [ extra_args <-- arg -:. 1; jump_closure <-- accu.value; sm.set_next Jump ] )
-      ; op APPLY1, apply 1
-      ; op APPLY2, apply 2
-      ; op APPLY3, apply 3
-      ; op APPTERM1, appterm ~nargs:(of_int ~width:w 1) ~slotsize:arg
-      ; op APPTERM2, appterm ~nargs:(of_int ~width:w 2) ~slotsize:arg
-      ; op APPTERM3, appterm ~nargs:(of_int ~width:w 3) ~slotsize:arg
-      ; ( op RETURN
-        , [ sp <-- sp.value +: arg
-          ; if_
-              (extra_args.value <>:. 0)
-              [ extra_args <-- extra_args.value -:. 1
-              ; jump_closure <-- accu.value
-              ; sm.set_next Jump
-              ]
-              [ sm.set_next Return0 ]
-          ] )
-      ; ( op GRAB
-        , [ if_
-              (extra_args.value >=: arg)
-              ([ extra_args <-- extra_args.value -: arg ] @ next 2)
-              (* Too few arguments: package them into a closure that will
-                 RESTART at the preceding instruction, and return it. *)
-              (let num_args = extra_args.value +:. 1 in
-               let block = heap.value in
-               allocate ~words:(num_args +:. 4)
-               @@ sequence
-                 ~copy:(`Up, sp.value, block +:. 4, num_args)
-                 ~writes:
-                   [ block, header ~size:(num_args +:. 3) ~tag:closure_tag
-                   ; block +:. 1, code_pointer (pc.value -:. 1)
-                   ; block +:. 2, closinfo ~delta:2
-                   ; block +:. 3, env.value
-                   ]
-                 After.return
-               @ [ accu <-- pointer (block +:. 1)
-                 ; heap <-- block +:. 4 +: num_args
-                 ; sp <-- sp.value +: num_args
-                 ])
-          ] )
-      ; (* RESTART: read env's header to find how many arguments it holds. *)
-        op RESTART, [ data_raddr <-- word_of env.value -:. 1; sm.set_next Restart_header ]
-      ]
-      (* Integer arithmetic and comparison *)
-    ; [ op NEGINT, [ accu <-- of_int ~width:w 2 -: accu.value ] @ next 1
-      ; op ADDINT, binop (fun a b -> a +: b -:. 1)
-      ; op SUBINT, binop (fun a b -> a -: b +:. 1)
-      ; ( op MULINT
-        , [ mul_a <-- long_val accu.value
-          ; mul_b <-- long_val stk
-          ; sp <-- sp.value +:. 1
-          ; pc <-- pc.value +:. 1
-          ; sm.set_next Multiply1
-          ] )
-      ; op ANDINT, binop ( &: )
-      ; op ORINT, binop ( |: )
-      ; op XORINT, binop (fun a b -> a ^: b |: one w)
-      ; op LSLINT, binop (fun a b -> log_shift sll (a -:. 1) (sel_bottom (long_val b) 5) +:. 1)
-      ; op LSRINT, binop (fun a b -> log_shift srl a (sel_bottom (long_val b) 5) |: one w)
-      ; op ASRINT, binop (fun a b -> log_shift sra a (sel_bottom (long_val b) 5) |: one w)
-      ; op EQ, binop (fun a b -> val_bool (a ==: b))
-      ; op NEQ, binop (fun a b -> val_bool (a <>: b))
-      ; op LTINT, binop (fun a b -> val_bool (a <+ b))
-      ; op LEINT, binop (fun a b -> val_bool (a <=+ b))
-      ; op GTINT, binop (fun a b -> val_bool (a >+ b))
-      ; op GEINT, binop (fun a b -> val_bool (a >=+ b))
-      ; op ULTINT, binop (fun a b -> val_bool (a <: b))
-      ; op UGEINT, binop (fun a b -> val_bool (a >=: b))
-      ; op OFFSETINT, [ accu <-- accu.value +: sll arg 1 ] @ next 2
-      ; op BOOLNOT, [ accu <-- accu.value ^: of_int ~width:w 2 ] @ next 1
-      ; op ISINT, [ accu <-- val_bool (lsb accu.value) ] @ next 1
-      ]
-      (* Branches: the offset is relative to the operand's address. *)
-    ; [ op BRANCH, [ pc <-- pc.value +:. 1 +: arg; sm.set_next Fetch ]
-      ; ( op BRANCHIF
-        , [ if_
-              (accu.value <>: val_bool gnd)
-              [ pc <-- pc.value +:. 1 +: arg ]
-              [ pc <-- pc.value +:. 2 ]
-          ; sm.set_next Fetch
-          ] )
-      ; ( op BRANCHIFNOT
-        , [ if_
-              (accu.value ==: val_bool gnd)
-              [ pc <-- pc.value +:. 1 +: arg ]
-              [ pc <-- pc.value +:. 2 ]
-          ; sm.set_next Fetch
-          ] )
-      ]
-      (* Globals and blocks *)
-    ; [ ( op SETGLOBAL
-        , store_late (word_of globals.value +: arg) accu.value
-          @ [ accu <-- val_unit; pc <-- pc.value +:. 2 ] )
-      ; op GETGLOBAL, load_late (word_of globals.value +: arg) @ [ pc <-- pc.value +:. 2 ]
-      ; ( op PUSHGETGLOBAL
-        , push @ load_late (word_of globals.value +: arg) @ [ pc <-- pc.value +:. 2 ] )
-      ; op ATOM0, [ accu <-- atom (zero w) ] @ next 1
-      ; op PUSHATOM0, push @ [ accu <-- atom (zero w) ] @ next 1
-      ; op ATOM, [ accu <-- atom arg ] @ next 2
-      ; op PUSHATOM, push @ [ accu <-- atom arg ] @ next 2
-      ; ( op MAKEBLOCK1
-        , allocate ~words:(of_int ~width:w 2)
-            (make_block ~size:(of_int ~width:w 1) ~tag:arg ~length:2) )
-      ; ( op MAKEBLOCK2
-        , allocate ~words:(of_int ~width:w 3)
-            (make_block ~size:(of_int ~width:w 2) ~tag:arg ~length:2) )
-      ; ( op MAKEBLOCK3
-        , allocate ~words:(of_int ~width:w 4)
-            (make_block ~size:(of_int ~width:w 3) ~tag:arg ~length:2) )
-      ; op GETFIELD0, load (word_of accu.value) @ [ pc <-- pc.value +:. 1 ]
-      ; op GETFIELD1, load (word_of accu.value +:. 1) @ [ pc <-- pc.value +:. 1 ]
-      ; op GETFIELD2, load (word_of accu.value +:. 2) @ [ pc <-- pc.value +:. 1 ]
-      ; op GETFIELD3, load (word_of accu.value +:. 3) @ [ pc <-- pc.value +:. 1 ]
-      ; op GETFIELD, load_late (word_of accu.value +: arg) @ [ pc <-- pc.value +:. 2 ]
-      ; (* C primitives, renumbered by the host (see [Primitive]). *)
-        ( op C_CALL1
-        , [ if_ (is_static arg) (static_answer ~n:1)
-            @@ elif (is_boxed arg) (boxed_start arg)
+  (* C primitives, renumbered by the host (see [Primitive]): dispatched in
+     [Ccall], the cycle after [Execute], from the operand latched in [call]
+     and sp[0] read again (straight from the code RAM, the comparisons with
+     every primitive's id were the critical path). *)
+  let ccall_arms ~arg ~stk =
+    [ ( op C_CALL1
+        , [ if_ (is_static arg) (static_answer ~arg ~n:1)
+            @@ elif (is_boxed arg) (boxed_start ~stk arg)
             @@ elif
                  (arg ==:. Primitive.Device.id Io_read)
                  [ io_re <-- vdd
@@ -1818,7 +1660,7 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                  (host_call ~nargs:(of_int ~width:w 1) ~length:2)
           ] )
       ; ( op C_CALL2
-        , [ if_ (is_static arg) (static_answer ~n:2)
+        , [ if_ (is_static arg) (static_answer ~arg ~n:2)
             @@ elif
                  (arg ==:. Primitive.id Ba_blit)
                  (* (src, dst): each resolved to its data's byte address
@@ -1856,7 +1698,7 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                                ; sm.set_next Make_fill
                                ]))
                   ])
-            @@ elif (is_boxed arg) (boxed_start arg)
+            @@ elif (is_boxed arg) (boxed_start ~stk arg)
             @@ elif
                  (arg ==:. Primitive.Device.id Io_write)
                  ([ io_we <-- vdd
@@ -1975,7 +1817,7 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                  (host_call ~nargs:(of_int ~width:w 2) ~length:2)
           ] )
       ; ( op C_CALL3
-        , [ if_ (is_static arg) (static_answer ~n:3)
+        , [ if_ (is_static arg) (static_answer ~arg ~n:3)
             @@ elif
                  (arg ==:. Primitive.id Sys_open)
                  (* (path, flags, perm): the path in the image's files. *)
@@ -2044,8 +1886,7 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                  ]
                  (host_call ~nargs:(of_int ~width:w 3) ~length:2)
           ] )
-      ]
-    ; [ ( op C_CALL4
+      ; ( op C_CALL4
         , [ if_
               (is_primitive arg Primitive.[ Ml_output; Ml_output_bytes; Ml_input ])
               (* (channel, buf, ofs, len) *)
@@ -2122,6 +1963,178 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                  ]
               (host_call ~nargs:(of_int ~width:w 5) ~length:2)
           ] )
+    ]
+  in
+  let execute =
+    [ (* Constants *)
+      List.map (consts CONST0 val_int) ~f:(fun (o, v) -> o, [ accu <-- v ] @ next 1)
+    ; List.map (consts PUSHCONST0 val_int) ~f:(fun (o, v) ->
+        o, push @ [ accu <-- v ] @ next 1)
+    ; [ op CONSTINT, [ accu <-- val_long arg ] @ next 2
+      ; op PUSHCONSTINT, push @ [ accu <-- val_long arg ] @ next 2
+      ]
+      (* Stack *)
+    ; List.init 8 ~f:(fun n -> nth ACC0 n, [ accu <-- stk ] @ next 1)
+    ; [ op PUSH, push @ next 1; op PUSHACC0, push @ next 1 ]
+    ; List.init 7 ~f:(fun n -> nth PUSHACC1 n, push @ [ accu <-- stk ] @ next 1)
+    ; [ op ACC, load_late (sp.value +: arg) @ [ pc <-- pc.value +:. 2 ]
+      ; op PUSHACC, push @ load_late (sp.value +: arg -:. 1) @ [ pc <-- pc.value +:. 2 ]
+      ; op POP, [ sp <-- sp.value +: arg ] @ next 2
+      ; ( op ASSIGN
+        , store_late (sp.value +: arg) accu.value
+          @ [ accu <-- val_unit; pc <-- pc.value +:. 2 ] )
+      ]
+      (* Environment and closures *)
+    ; List.init 4 ~f:(fun n ->
+        nth ENVACC1 n, load (word_of env.value +:. (n + 1)) @ [ pc <-- pc.value +:. 1 ])
+    ; List.init 4 ~f:(fun n ->
+        ( nth PUSHENVACC1 n
+        , push @ load (word_of env.value +:. (n + 1)) @ [ pc <-- pc.value +:. 1 ] ))
+    ; [ op ENVACC, load_late (word_of env.value +: arg) @ [ pc <-- pc.value +:. 2 ]
+      ; ( op PUSHENVACC
+        , push @ load_late (word_of env.value +: arg) @ [ pc <-- pc.value +:. 2 ] )
+      ; op OFFSETCLOSUREM3, [ accu <-- env.value -:. 12 ] @ next 1
+      ; op OFFSETCLOSURE0, [ accu <-- env.value ] @ next 1
+      ; op OFFSETCLOSURE3, [ accu <-- env.value +:. 12 ] @ next 1
+      ; op OFFSETCLOSURE, [ accu <-- env.value +: sll arg 2 ] @ next 2
+      ; op PUSHOFFSETCLOSUREM3, push @ [ accu <-- env.value -:. 12 ] @ next 1
+      ; op PUSHOFFSETCLOSURE0, push @ [ accu <-- env.value ] @ next 1
+      ; op PUSHOFFSETCLOSURE3, push @ [ accu <-- env.value +:. 12 ] @ next 1
+      ; op PUSHOFFSETCLOSURE, push @ [ accu <-- env.value +: sll arg 2 ] @ next 2
+      ]
+      (* Function application and return *)
+    ; [ ( op PUSH_RETADDR
+        , let base = sp.value -:. 3 in
+          sequence
+            ~writes:
+              [ base, code_pointer (pc.value +:. 1 +: arg)
+              ; base +:. 1, env.value
+              ; base +:. 2, val_long extra_args.value
+              ]
+            After.fetch
+          @ [ sp <-- base; pc <-- pc.value +:. 2 ] )
+      ; ( op APPLY
+        , [ extra_args <-- arg -:. 1; jump_closure <-- accu.value; sm.set_next Jump ] )
+      ; op APPLY1, apply 1
+      ; op APPLY2, apply 2
+      ; op APPLY3, apply 3
+      ; op APPTERM1, appterm ~nargs:(of_int ~width:w 1) ~slotsize:arg
+      ; op APPTERM2, appterm ~nargs:(of_int ~width:w 2) ~slotsize:arg
+      ; op APPTERM3, appterm ~nargs:(of_int ~width:w 3) ~slotsize:arg
+      ; ( op RETURN
+        , [ sp <-- sp.value +: arg
+          ; if_
+              (extra_args.value <>:. 0)
+              [ extra_args <-- extra_args.value -:. 1
+              ; jump_closure <-- accu.value
+              ; sm.set_next Jump
+              ]
+              [ sm.set_next Return0 ]
+          ] )
+      ; ( op GRAB
+        , [ if_
+              (extra_args.value >=: arg)
+              ([ extra_args <-- extra_args.value -: arg ] @ next 2)
+              (* Too few arguments: package them into a closure that will
+                 RESTART at the preceding instruction, and return it. *)
+              (let num_args = extra_args.value +:. 1 in
+               let block = heap.value in
+               allocate ~words:(num_args +:. 4)
+               @@ sequence
+                 ~copy:(`Up, sp.value, block +:. 4, num_args)
+                 ~writes:
+                   [ block, header ~size:(num_args +:. 3) ~tag:closure_tag
+                   ; block +:. 1, code_pointer (pc.value -:. 1)
+                   ; block +:. 2, closinfo ~delta:2
+                   ; block +:. 3, env.value
+                   ]
+                 After.return
+               @ [ accu <-- pointer (block +:. 1)
+                 ; heap <-- block +:. 4 +: num_args
+                 ; sp <-- sp.value +: num_args
+                 ])
+          ] )
+      ; (* RESTART: read env's header to find how many arguments it holds. *)
+        op RESTART, [ data_raddr <-- word_of env.value -:. 1; sm.set_next Restart_header ]
+      ]
+      (* Integer arithmetic and comparison *)
+    ; [ op NEGINT, [ accu <-- of_int ~width:w 2 -: accu.value ] @ next 1
+      ; op ADDINT, binop (fun a b -> a +: b -:. 1)
+      ; op SUBINT, binop (fun a b -> a -: b +:. 1)
+      ; ( op MULINT
+        , [ mul_a <-- long_val accu.value
+          ; mul_b <-- long_val stk
+          ; sp <-- sp.value +:. 1
+          ; pc <-- pc.value +:. 1
+          ; sm.set_next Multiply1
+          ] )
+      ; op ANDINT, binop ( &: )
+      ; op ORINT, binop ( |: )
+      ; op XORINT, binop (fun a b -> a ^: b |: one w)
+      ; op LSLINT, binop (fun a b -> log_shift sll (a -:. 1) (sel_bottom (long_val b) 5) +:. 1)
+      ; op LSRINT, binop (fun a b -> log_shift srl a (sel_bottom (long_val b) 5) |: one w)
+      ; op ASRINT, binop (fun a b -> log_shift sra a (sel_bottom (long_val b) 5) |: one w)
+      ; op EQ, binop (fun a b -> val_bool (a ==: b))
+      ; op NEQ, binop (fun a b -> val_bool (a <>: b))
+      ; op LTINT, binop (fun a b -> val_bool (a <+ b))
+      ; op LEINT, binop (fun a b -> val_bool (a <=+ b))
+      ; op GTINT, binop (fun a b -> val_bool (a >+ b))
+      ; op GEINT, binop (fun a b -> val_bool (a >=+ b))
+      ; op ULTINT, binop (fun a b -> val_bool (a <: b))
+      ; op UGEINT, binop (fun a b -> val_bool (a >=: b))
+      ; op OFFSETINT, [ accu <-- accu.value +: sll arg 1 ] @ next 2
+      ; op BOOLNOT, [ accu <-- accu.value ^: of_int ~width:w 2 ] @ next 1
+      ; op ISINT, [ accu <-- val_bool (lsb accu.value) ] @ next 1
+      ]
+      (* Branches: the offset is relative to the operand's address. *)
+    ; [ op BRANCH, [ pc <-- pc.value +:. 1 +: arg; sm.set_next Fetch ]
+      ; ( op BRANCHIF
+        , [ if_
+              (accu.value <>: val_bool gnd)
+              [ pc <-- pc.value +:. 1 +: arg ]
+              [ pc <-- pc.value +:. 2 ]
+          ; sm.set_next Fetch
+          ] )
+      ; ( op BRANCHIFNOT
+        , [ if_
+              (accu.value ==: val_bool gnd)
+              [ pc <-- pc.value +:. 1 +: arg ]
+              [ pc <-- pc.value +:. 2 ]
+          ; sm.set_next Fetch
+          ] )
+      ]
+      (* Globals and blocks *)
+    ; [ ( op SETGLOBAL
+        , store_late (word_of globals.value +: arg) accu.value
+          @ [ accu <-- val_unit; pc <-- pc.value +:. 2 ] )
+      ; op GETGLOBAL, load_late (word_of globals.value +: arg) @ [ pc <-- pc.value +:. 2 ]
+      ; ( op PUSHGETGLOBAL
+        , push @ load_late (word_of globals.value +: arg) @ [ pc <-- pc.value +:. 2 ] )
+      ; op ATOM0, [ accu <-- atom (zero w) ] @ next 1
+      ; op PUSHATOM0, push @ [ accu <-- atom (zero w) ] @ next 1
+      ; op ATOM, [ accu <-- atom arg ] @ next 2
+      ; op PUSHATOM, push @ [ accu <-- atom arg ] @ next 2
+      ; ( op MAKEBLOCK1
+        , allocate ~words:(of_int ~width:w 2)
+            (make_block ~size:(of_int ~width:w 1) ~tag:arg ~length:2) )
+      ; ( op MAKEBLOCK2
+        , allocate ~words:(of_int ~width:w 3)
+            (make_block ~size:(of_int ~width:w 2) ~tag:arg ~length:2) )
+      ; ( op MAKEBLOCK3
+        , allocate ~words:(of_int ~width:w 4)
+            (make_block ~size:(of_int ~width:w 3) ~tag:arg ~length:2) )
+      ; op GETFIELD0, load (word_of accu.value) @ [ pc <-- pc.value +:. 1 ]
+      ; op GETFIELD1, load (word_of accu.value +:. 1) @ [ pc <-- pc.value +:. 1 ]
+      ; op GETFIELD2, load (word_of accu.value +:. 2) @ [ pc <-- pc.value +:. 1 ]
+      ; op GETFIELD3, load (word_of accu.value +:. 3) @ [ pc <-- pc.value +:. 1 ]
+      ; op GETFIELD, load_late (word_of accu.value +: arg) @ [ pc <-- pc.value +:. 2 ]
+      ; (* C primitives: in [Ccall], next cycle. *)
+        op C_CALL1, [ data_raddr <-- sp.value; sm.set_next Ccall ]
+      ; op C_CALL2, [ data_raddr <-- sp.value; sm.set_next Ccall ]
+      ; op C_CALL3, [ data_raddr <-- sp.value; sm.set_next Ccall ]
+      ]
+    ; [ ( op C_CALL4, [ data_raddr <-- sp.value; sm.set_next Ccall ] )
+      ; ( op C_CALL5, [ data_raddr <-- sp.value; sm.set_next Ccall ] )
       ]
       (* Mutable fields, arrays and bytes *)
     ; List.init 4 ~f:(fun n ->
@@ -2447,6 +2460,7 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                 (List.fold execute ~init:vdd ~f:(fun acc (o, _) -> acc &: (opcode.value <>: o)))
                 [ unimplemented <--. 1; sm.set_next Halted ]
             ] )
+        ; Ccall, [ switch opcode.value (ccall_arms ~arg:(uresize (sel_bottom call.value 16) w) ~stk:data_q) ]
         ; ( Execute2
           , [ when_
                 (opcode.value ==: op Opcode.C_CALLN)
