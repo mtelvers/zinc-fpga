@@ -798,3 +798,20 @@
    (with-stdout-to
     %{targets}
     (run %{dep:../../tools/i686/ocamlrund} ././unmarshal_test.byte)))))
+
+(rule
+ (targets realloc_test.byte)
+ (deps realloc_test.ml)
+ (action
+  (run %{bin:ocamlc} %{deps} -o %{targets})))
+
+(rule
+ (targets realloc_test.trace)
+ (deps realloc_test.byte)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   t=2,v=0
+   (with-stdout-to
+    %{targets}
+    (run %{dep:../../tools/i686/ocamlrund} ././realloc_test.byte)))))

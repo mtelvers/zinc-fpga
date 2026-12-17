@@ -173,6 +173,25 @@ let%expect_test "files: the image's files and directories" =
     |}]
 ;;
 
+let%expect_test "realloc: caml_realloc_global in the core" =
+  let t =
+    Lockstep.run
+      ~layout:Zinc_isa.Layout.ddr
+      ~environment:(environment "realloc_test")
+      ~byte:"programs/realloc_test.byte"
+      ~trace:"programs/realloc_test.trace"
+      ()
+  in
+  Stdio.print_s [%sexp (t.outcome : Lockstep.outcome)];
+  Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
+  Stdio.print_s [%sexp (t.host_primitives : string list)];
+  [%expect {|
+    (Matched (steps 4524))
+    output: "0,3,6,9,12\nSTILL HERE\n", host calls: 9
+    (caml_ml_output caml_ml_output_char caml_gc_full_major caml_ml_flush)
+    |}]
+;;
+
 let%expect_test "unmarshal: input_value from the image's files" =
   let files = [ "data/data.bin", Stdio.In_channel.read_all "programs/data/data.bin" ] in
   let t =

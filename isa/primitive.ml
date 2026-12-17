@@ -121,6 +121,7 @@ type t =
   (* From the image's files (runtime/intern.c's formats, 32-bit only;
      code pointers, objects and the rest to the host). *)
   | Input_value
+  | Realloc_global
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
@@ -221,6 +222,7 @@ let name = function
   | Sys_read_directory -> "caml_sys_read_directory"
   | Sys_open -> "caml_sys_open"
   | Input_value -> "caml_input_value"
+  | Realloc_global -> "caml_realloc_global"
 ;;
 
 (* What the core passes as the first argument (otherwise the tables) when it

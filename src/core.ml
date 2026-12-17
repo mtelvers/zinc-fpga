@@ -317,6 +317,8 @@ module State = struct
     | Ge_not_found
     | Ge_some
     | Op_slot
+    | Rg_check
+    | Rg_fill
     | Op_check
     | Op_claim
     | Fr_index
@@ -1586,6 +1588,9 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                             s ))
                   in
                   [ ge_kind <-- kind; data_raddr <-- slot; sm.set_next Ge_table ])
+            @@ elif
+                 (arg ==:. Primitive.id Realloc_global)
+                 [ data_raddr <-- word_of globals.value -:. 1; sm.set_next Rg_check ]
             @@ elif
                  (arg ==:. Primitive.id Input_value)
                  [ ch_kind <--. 5; ch_nargs <--. 1; p_pop <--. 0; sm.set_next Ch_mode ]
@@ -4104,6 +4109,39 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
               (val_long (fr_pos.value +:. 20 +: iv_len.value))
             @ [ accu <-- data_q ]
             @ next 2 )
+        ; (* caml_realloc_global: the global data grown (rounded up to the
+             runtime's 256 words), zeros after the old, as the runtime does. *)
+          ( Rg_check
+          , let actual = size_of data_q
+            and requested = long_val accu.value in
+            let n = (requested +:. 0x100) &: ~:(of_int ~width:w 0xFF) in
+            [ if_
+                (requested <: actual)
+                ([ accu <-- val_unit ] @ next 2)
+                (allocate
+                   ~words:(n +:. 1)
+                   (write heap.value (header ~size:n ~tag:(zero w))
+                    @ [ p_b <-- heap.value
+                      ; p_c <-- actual
+                      ; p_addr <-- heap.value +:. 1 +: actual
+                      ; p_count <-- n -: actual
+                      ; sm.set_next Rg_fill
+                      ]))
+            ] )
+        ; ( Rg_fill
+          , [ if_
+                (p_count.value ==:. 0)
+                (sequence
+                   ~copy:(`Up, word_of globals.value, p_b.value +:. 1, p_c.value)
+                   After.fetch
+                 @ [ globals <-- pointer (p_b.value +:. 1)
+                   ; accu <-- val_unit
+                   ; heap <-- p_addr.value
+                   ; pc <-- pc.value +:. 2
+                   ])
+                (write p_addr.value (val_int 0)
+                 @ [ p_addr <-- p_addr.value +:. 1; p_count <-- p_count.value -:. 1 ])
+            ] )
         ; ( Op_slot
           , [ if_
                 (p_count.value ==:. Primitive.Static.fd_slots)
