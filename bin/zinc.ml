@@ -124,8 +124,9 @@ let debug = flag "ZINC_DEBUG"
    while that's newer than [byte]: building the toplevel's takes seconds on
    the Pi. *)
 (* What the program sees of the environment: ours, but only the variables
-   that matter to OCaml programs, so that images (which hold it) stay the
-   same from run to run. *)
+   that matter to OCaml programs and to ours (ZINC_*, e.g. sdwrite's
+   ZINC_IMAGE), so that images (which hold it) stay the same from run to
+   run. *)
 let environment () =
   { Host_calls.board_environment with
     getenv =
@@ -134,6 +135,7 @@ let environment () =
       |> List.filter ~f:(fun (name, _) ->
         String.is_prefix name ~prefix:"OCAML"
         || String.is_prefix name ~prefix:"CAML"
+        || String.is_prefix name ~prefix:"ZINC_"
         || List.mem [ "TERM"; "HOME" ] name ~equal:String.equal)
   }
 ;;
