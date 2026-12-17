@@ -93,6 +93,23 @@ type t =
   (* The image's environment table (needs a static area). *)
   | Getenv
   | Getenv_opt
+  (* Small ones: domain-local storage, Obj, let rec's dummies, float arrays
+     (made, not computed), named values, the standard channels. *)
+  | Domain_dls_get
+  | Domain_dls_set
+  | Domain_dls_compare_and_set
+  | Get_global_data
+  | Obj_tag
+  | Obj_raw_field
+  | Int64_float_of_bits
+  | Alloc_dummy
+  | Update_dummy
+  | Floatarray_create
+  | Array_blit
+  | Register_named_value
+  | Ml_open_descriptor_in
+  | Ml_open_descriptor_out
+  | Ml_close_channel
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
@@ -171,6 +188,21 @@ let name = function
   | Ml_input -> "caml_ml_input"
   | Getenv -> "caml_sys_getenv"
   | Getenv_opt -> "caml_sys_getenv_opt"
+  | Domain_dls_get -> "caml_domain_dls_get"
+  | Domain_dls_set -> "caml_domain_dls_set"
+  | Domain_dls_compare_and_set -> "caml_domain_dls_compare_and_set"
+  | Get_global_data -> "caml_get_global_data"
+  | Obj_tag -> "caml_obj_tag"
+  | Obj_raw_field -> "caml_obj_raw_field"
+  | Int64_float_of_bits -> "caml_int64_float_of_bits"
+  | Alloc_dummy -> "caml_alloc_dummy"
+  | Update_dummy -> "caml_update_dummy"
+  | Floatarray_create -> "caml_floatarray_create"
+  | Array_blit -> "caml_array_blit"
+  | Register_named_value -> "caml_register_named_value"
+  | Ml_open_descriptor_in -> "caml_ml_open_descriptor_in"
+  | Ml_open_descriptor_out -> "caml_ml_open_descriptor_out"
+  | Ml_close_channel -> "caml_ml_close_channel"
 ;;
 
 (* What the core passes as the first argument (otherwise the tables) when it
@@ -313,6 +345,12 @@ module Static = struct
     ; "caml_sys_proc_self_exe"; "caml_sys_get_config"; "caml_sys_io_buffer_size"
     ; "caml_sys_temp_dir_name"; "caml_sys_argv"; "caml_zstd_initialize"
     ; "caml_ml_set_channel_name"; "caml_backtrace_status"; "caml_install_signal_handler"
+      (* No backtraces are kept; one domain; the standard channels. *)
+    ; "caml_get_exception_raw_backtrace"; "caml_restore_raw_backtrace"; "caml_record_backtrace"
+    ; "caml_raw_backtrace_length"; "caml_convert_raw_backtrace"; "caml_get_current_callstack"
+    ; "caml_ml_domain_id"; "caml_ml_domain_index"; "caml_recommended_domain_count"
+    ; "caml_domain_count"; "caml_ml_domain_cpu_relax"; "caml_reset_afl_instrumentation"
+    ; "caml_ml_out_channels_list"
     ]
   ;;
 

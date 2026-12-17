@@ -315,6 +315,22 @@ module State = struct
     | Ge_compare
     | Ge_found
     | Ge_not_found
+    | Otag_header
+    | Dcas_read
+    | Ud_dummy
+    | Ud_value
+    | Rnv_root
+    | Rnv_2
+    | Rnv_3
+    | Rnv_4
+    | Rnv_5
+    | Rnv_6
+    | Rnv_7
+    | Cc_fd
+    | Ab_a2
+    | Ab_o2
+    | Ab_len
+    | Ab_header
     | Floatblock_element
     | Floatblock_lo
     | Floatblock_hi
@@ -1292,6 +1308,72 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                      (next 2)
                  ]
             @@ elif
+                 (arg ==:. Primitive.id Domain_dls_get)
+                 (load_late (of_int ~width:w Layout.dls_word) @ [ pc <-- pc.value +:. 2 ])
+            @@ elif
+                 (arg ==:. Primitive.id Domain_dls_set)
+                 (write (of_int ~width:w Layout.dls_word) accu.value @ [ accu <-- val_unit ] @ next 2)
+            @@ elif
+                 (arg ==:. Primitive.id Get_global_data)
+                 ([ accu <-- globals.value ] @ next 2)
+            @@ elif
+                 (arg ==:. Primitive.id Obj_tag)
+                 [ if_ (lsb accu.value) ([ accu <-- val_int 1000 ] @ next 2)
+                   @@ elif (msb accu.value) ([ accu <-- val_int 1001 ] @ next 2)
+                        [ data_raddr <-- word_of accu.value -:. 1; sm.set_next Otag_header ]
+                 ]
+            @@ elif
+                 (arg ==:. Primitive.id Int64_float_of_bits)
+                 (* The boxed int64's two words as a double. *)
+                 (alloc_copy
+                    ~n:(of_int ~width:w 2)
+                    ~hd:(header ~size:(of_int ~width:w 2) ~tag:(of_int ~width:w Layout.double_tag))
+                    ~src:(word_of accu.value +:. 1)
+                    ~pop:0)
+            @@ elif
+                 (is_primitive arg Primitive.[ Alloc_dummy; Floatarray_create ])
+                 (* n fields of () (or 2n words of 0.0, a float array). *)
+                 (let float = arg ==:. Primitive.id Floatarray_create in
+                  let n = long_val accu.value in
+                  let words = mux2 float (sll n 1) n in
+                  [ if_ (n ==:. 0) ([ accu <-- atom0 ] @ next 2)
+                    @@ elif
+                         (msb n |: (n >:. 0x1F_FFFF))
+                         (host_call ~nargs:(of_int ~width:w 1) ~length:2)
+                         (allocate
+                            ~words:(words +:. 1)
+                            (write
+                               heap.value
+                               (header ~size:words ~tag:(mux2 float (of_int ~width:w 254) (zero w)))
+                             @ [ p_addr <-- heap.value +:. 1
+                               ; p_count <-- words
+                               ; p_b <-- heap.value
+                               ; p_a <-- mux2 float (zero w) val_unit
+                               ; p_pop <--. 0
+                               ; sm.set_next Make_fill
+                               ]))
+                  ])
+            @@ elif
+                 (is_primitive arg Primitive.[ Ml_open_descriptor_in; Ml_open_descriptor_out ])
+                 (* [custom_channel; fd; true], as the host makes them. *)
+                 (allocate
+                    ~words:(of_int ~width:w 4)
+                    (sequence
+                       ~writes:
+                         [ heap.value, header ~size:(of_int ~width:w 3) ~tag:(of_int ~width:w Layout.custom_tag)
+                         ; heap.value +:. 1, of_int ~width:w Layout.custom_channel
+                         ; heap.value +:. 2, accu.value
+                         ; heap.value +:. 3, val_int 1
+                         ]
+                       After.fetch
+                     @ [ accu <-- pointer (heap.value +:. 1)
+                       ; heap <-- heap.value +:. 4
+                       ; pc <-- pc.value +:. 2
+                       ]))
+            @@ elif
+                 (arg ==:. Primitive.id Ml_close_channel)
+                 [ data_raddr <-- word_of accu.value +:. 1; sm.set_next Cc_fd ]
+            @@ elif
                  (arg ==:. Primitive.id Ml_flush)
                  [ ch_kind <--. 0; ch_nargs <--. 1; p_pop <--. 0; sm.set_next Ch_mode ]
             @@ elif
@@ -1406,6 +1488,19 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                          [ p_a <-- stk; data_raddr <-- word_of stk -:. 1; sm.set_next Make_check ]
                          [ p_a <-- stk; sm.set_next Make_check; p_c <--. 1 ]
                   ])
+            @@ elif
+                 (arg ==:. Primitive.id Obj_raw_field)
+                 (load_late (word_of accu.value +: long_val stk)
+                  @ [ sp <-- sp.value +:. 1; pc <-- pc.value +:. 2 ])
+            @@ elif
+                 (arg ==:. Primitive.id Domain_dls_compare_and_set)
+                 [ p_a <-- stk; data_raddr <--. Layout.dls_word; sm.set_next Dcas_read ]
+            @@ elif
+                 (arg ==:. Primitive.id Update_dummy)
+                 [ p_a <-- stk; data_raddr <-- word_of accu.value -:. 1; sm.set_next Ud_dummy ]
+            @@ elif
+                 (arg ==:. Primitive.id Register_named_value)
+                 [ p_a <-- stk; data_raddr <--. Layout.named_values_word; sm.set_next Rnv_root ]
             @@ elif
                  (arg ==:. Primitive.id Ml_output_char)
                  [ ch_kind <--. 1
@@ -1584,6 +1679,13 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
           ] )
       ; ( op C_CALL5
         , [ if_
+              (arg ==:. Primitive.id Array_blit)
+              (* (a1, o1, a2, o2, len): accu and sp[0..3]. *)
+              [ p_a <-- word_of accu.value +: long_val stk
+              ; data_raddr <-- sp.value +:. 1
+              ; sm.set_next Ab_a2
+              ]
+            @@ elif
               (is_primitive arg Primitive.[ Blit_string; Blit_bytes ])
               (* (src, srcoff, dst, dstoff, len): accu and sp[0..3]. *)
               [ bl_src <-- accu.value +: long_val stk
@@ -3124,6 +3226,85 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                 ]
                 [ sm.set_next Tp_wait ]
             ] )
+        ; ( Otag_header
+          , [ accu <-- val_long (uresize (tag_of data_q) w) ] @ next 2 )
+        ; ( Dcas_read
+          , [ if_
+                (data_q ==: accu.value)
+                (write (of_int ~width:w Layout.dls_word) p_a.value @ [ accu <-- val_int 1 ])
+                [ accu <-- val_int 0 ]
+            ; sp <-- sp.value +:. 1
+            ]
+            @ next 2 )
+        ; ( Ud_dummy
+          , (* caml_update_dummy: the new value's tag and fields into the
+               dummy (an empty dummy is left alone). *)
+            [ p_count <-- size_of data_q
+            ; if_
+                (size_of data_q ==:. 0)
+                ([ accu <-- val_unit; sp <-- sp.value +:. 1 ] @ next 2)
+                [ data_raddr <-- word_of p_a.value -:. 1; sm.set_next Ud_value ]
+            ] )
+        ; ( Ud_value
+          , sequence
+              ~copy:(`Up, word_of p_a.value, word_of accu.value, size_of data_q)
+              ~writes:
+                [ ( word_of accu.value -:. 1
+                  , header ~size:p_count.value ~tag:(uresize (tag_of data_q) w) )
+                ]
+              After.fetch
+            @ [ accu <-- val_unit; sp <-- sp.value +:. 1; pc <-- pc.value +:. 2 ] )
+        ; ( Rnv_root
+          , (* caml_register_named_value: cons (name, value) onto the list
+               at [named_values_word]. *)
+            [ p_c <-- data_q ]
+            @ allocate
+                ~words:(of_int ~width:w 6)
+                (write heap.value (header ~size:(of_int ~width:w 2) ~tag:(zero w))
+                 @ [ p_b <-- heap.value; sm.set_next Rnv_2 ]) )
+        ; Rnv_2, write (p_b.value +:. 1) accu.value @ [ sm.set_next Rnv_3 ]
+        ; Rnv_3, write (p_b.value +:. 2) p_a.value @ [ sm.set_next Rnv_4 ]
+        ; ( Rnv_4
+          , write (p_b.value +:. 3) (header ~size:(of_int ~width:w 2) ~tag:(zero w))
+            @ [ sm.set_next Rnv_5 ] )
+        ; Rnv_5, write (p_b.value +:. 4) (pointer (p_b.value +:. 1)) @ [ sm.set_next Rnv_6 ]
+        ; Rnv_6, write (p_b.value +:. 5) p_c.value @ [ sm.set_next Rnv_7 ]
+        ; ( Rnv_7
+          , write (of_int ~width:w Layout.named_values_word) (pointer (p_b.value +:. 4))
+            @ [ heap <-- p_b.value +:. 6; accu <-- val_unit; sp <-- sp.value +:. 1 ]
+            @ next 2 )
+        ; ( Cc_fd
+          , (* The standard channels have nothing to close; files go to the
+               host. *)
+            let fd = long_val data_q in
+            [ if_
+                (fd <=:. 2)
+                ([ accu <-- val_unit ] @ next 2)
+                (host_call ~nargs:(of_int ~width:w 1) ~length:2)
+            ] )
+        ; Ab_a2, [ p_b <-- data_q; data_raddr <-- sp.value +:. 2; sm.set_next Ab_o2 ]
+        ; ( Ab_o2
+          , [ p_b <-- word_of p_b.value +: long_val data_q
+            ; data_raddr <-- sp.value +:. 3
+            ; sm.set_next Ab_len
+            ] )
+        ; ( Ab_len
+          , [ p_count <-- long_val data_q
+            ; data_raddr <-- word_of accu.value -:. 1
+            ; sm.set_next Ab_header
+            ] )
+        ; ( Ab_header
+          , [ if_
+                (tag_of data_q ==:. 254)
+                (host_call ~nargs:(of_int ~width:w 5) ~length:2)
+                (* Downwards when the copy overlaps upwards. *)
+                ([ if_
+                     (p_b.value >: p_a.value)
+                     (sequence ~copy:(`Down, p_a.value, p_b.value, p_count.value) After.fetch)
+                     (sequence ~copy:(`Up, p_a.value, p_b.value, p_count.value) After.fetch)
+                 ]
+                 @ [ accu <-- val_unit; sp <-- sp.value +:. 4; pc <-- pc.value +:. 2 ])
+            ] )
         ; ( Ge_table
           , (* The table [name 0; value 0; ...]: its header for the count. *)
             [ p_b <-- word_of data_q; data_raddr <-- word_of data_q -:. 1; sm.set_next Ge_header ] )
@@ -3380,6 +3561,7 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                     @ [ p_addr <-- heap.value +:. 1
                       ; p_count <-- n
                       ; p_b <-- heap.value
+                      ; p_pop <--. 1
                       ; sm.set_next Make_fill
                       ]))
             ; p_c <--. 0
@@ -3392,7 +3574,7 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                   (p_count.value ==:. 1)
                   ([ accu <-- pointer (p_b.value +:. 1)
                    ; heap <-- p_addr.value +:. 1
-                   ; sp <-- sp.value +:. 1
+                   ; sp <-- sp.value +: p_pop.value
                    ]
                    @ next 2)
               ] )
