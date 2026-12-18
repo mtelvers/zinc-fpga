@@ -281,6 +281,11 @@ let create_with
      2 done or disarmed (the host spoke first). *)
   let autoboot = reg 2 in
   let autoboot_error = reg 4 in
+  (* For 'V': the boot's load: bytes taken from the card, and whether the
+     watchdog stopped it (bit 31) with memory busy (bit 30). *)
+  let autoboot_taken = reg 24 in
+  let autoboot_stalled = reg 1 in
+  let autoboot_busy = reg 1 in
   let standalone = reg 1 in
   let stdio_force = Variable.wire ~default:gnd in
   let sw0 = Signal.reg spec (Signal.reg spec i.sw0) in
@@ -425,13 +430,22 @@ let create_with
   in
   (* Memory ready for a boot: the DDR2 brought up, or without one, the same
      delay after reset. *)
-  let ddr_ready =
+  let memory_ready =
     if has_dram
     then ddr_init.finished &: ~:(msb ddr_init.result) &: dram.init_done
     else (
       let bits = Int.ceil_log2 (ddr_init_delay + 1) in
       Signal.reg_fb spec ~width:bits ~f:(fun c -> mux2 (c ==:. ddr_init_delay) c (c +:. 1))
       ==:. ddr_init_delay)
+  in
+  (* About a second more before the boot (12 times the bring-up's delay),
+     as the host would take. *)
+  let ddr_ready =
+    let wait = 12 * ddr_init_delay in
+    let bits = Int.ceil_log2 (wait + 1) in
+    Signal.reg_fb spec ~width:bits ~f:(fun c ->
+      mux2 (~:memory_ready) (zero bits) (mux2 (c ==:. wait) c (c +:. 1)))
+    ==:. wait
   in
   compile
     [ (* Booting from the card without a host; the host's first byte
@@ -446,8 +460,9 @@ let create_with
              &: sm.is Receive
              &: (received.value ==:. 0)
              &: ~:(from_sd.value))
-            [ load_start <-- vdd; from_sd <--. 1; autoboot <--. 1 ]
+            [ load_start <-- vdd; from_sd <--. 1; autoboot <--. 1; autoboot_taken <--. 0 ]
         ]
+    ; when_ ((autoboot.value ==:. 1) &: sd_take.value) [ autoboot_taken <-- autoboot_taken.value +:. 1 ]
     ; (* Performance counters, cleared on start. *)
       if_
         start.value
@@ -580,6 +595,11 @@ let create_with
                   , [ received <--. 0; await_count <--. 0; sm.set_next Await ] )
                 ; char 'X', [ core_reset <-- vdd ] @ done_
                 ; char 'L', [ load_start <-- vdd; from_sd <--. 1 ] @ done_
+                ; ( char 'V'
+                  , [ received <--. 0 ]
+                    @ reply
+                        ~bytes:4
+                        (autoboot_stalled.value @: autoboot_busy.value @: zero 6 @: autoboot_taken.value) )
                 ; ( char 'J'
                   , [ received <--. 0 ]
                     @ reply
@@ -600,7 +620,7 @@ let create_with
             ; (* Unknown command: drop it. *)
               when_
                 (List.fold
-                   [ 'C'; 'D'; 'R'; 'G'; 'K'; 'M'; 'B'; 'S'; 'P'; 'X'; 'W'; 'Q'; 'Y'; 'Z'; 'A'; 'L'; 'J' ]
+                   [ 'C'; 'D'; 'R'; 'G'; 'K'; 'M'; 'B'; 'S'; 'P'; 'X'; 'W'; 'Q'; 'Y'; 'Z'; 'A'; 'L'; 'J'; 'V' ]
                    ~init:vdd
                    ~f:(fun acc c -> acc &: (command <>: char c)))
                 done_
@@ -652,7 +672,10 @@ let create_with
         ]
     ; when_
         stalled
-        ([ from_sd <--. 0; bulk_pending <--. 0 ]
+        ([ from_sd <--. 0
+         ; bulk_pending <--. 0
+         ; when_ (autoboot.value ==:. 1) [ autoboot_stalled <--. 1; autoboot_busy <-- machine.busy ]
+         ]
          @ reply ~bytes:1 (mux2 machine.busy (char 'M') (char 'T')))
     ];
   let shown = mux2 display_set.value display.value steps.value in

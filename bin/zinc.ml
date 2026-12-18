@@ -507,7 +507,13 @@ let status () =
       ((j lsr 22) land 1)
       ((j lsr 20) land 3)
       ((j lsr 19) land 1)
-      ((j lsr 4) land 15))
+      ((j lsr 4) land 15);
+    let v = Protocol.get_be32 (Protocol.query link (Protocol.packet 'V' ~address:0 ~data:0) ~bytes:4) 0 in
+    Stdio.printf
+      "its load: %d bytes taken from the card, stopped by the watchdog %d (memory busy %d)\n"
+      (v land 0xFF_FFFF)
+      ((v lsr 31) land 1)
+      ((v lsr 30) land 1))
 ;;
 
 (* For debugging the host-less boot: 'L' as soon as the DDR2 is ready, as
