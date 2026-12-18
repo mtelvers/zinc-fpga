@@ -149,6 +149,8 @@ type t =
   | Sqrt_float
   | Float_of_string
   | Format_float
+  | Sys_exit
+  | Sys_get_stdlib_dirs
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
@@ -276,6 +278,8 @@ let name = function
   | Sqrt_float -> "caml_sqrt_float"
   | Float_of_string -> "caml_float_of_string"
   | Format_float -> "caml_format_float"
+  | Sys_exit -> "caml_sys_exit"
+  | Sys_get_stdlib_dirs -> "caml_sys_get_stdlib_dirs"
 ;;
 
 (* What the core passes as the first argument (otherwise the tables) when it

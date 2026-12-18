@@ -329,6 +329,16 @@ let run ?(from_sd = false) ?(console = false) byte globals =
             s.sp
             s.heap
             s.host_reserved;
+        (* A string argument, shown too. *)
+        if debug
+           && (not (Layout.is_int s.accu))
+           && (not (Layout.is_code_pointer s.accu))
+           && Layout.header_tag (host_memory.read_word (Layout.word_of_pointer s.accu - 1))
+              = Layout.string_tag
+        then
+          Stdio.eprintf
+            "[zinc]   %S\n%!"
+            (Heap.string_of_block ~read_word:host_memory.read_word (Layout.word_of_pointer s.accu));
         let memory =
           { Host_calls.read_word = host_memory.read_word
           ; write_word = host_memory.write_word

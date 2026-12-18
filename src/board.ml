@@ -70,6 +70,7 @@ module I = struct
     ; eth_crsdv : 'a [@rtlname "ETH_CRSDV"]
     ; eth_rxd : 'a [@bits 2] [@rtlname "ETH_RXD"]
     ; eth_rxerr : 'a [@rtlname "ETH_RXERR"]
+    ; sw0 : 'a [@rtlname "SW0"] (* up: boot from the SD card without a host *)
     }
   [@@deriving hardcaml]
 end
@@ -272,6 +273,14 @@ let create_with
   let peek_re = Variable.wire ~default:gnd in
   let csr_start = Variable.wire ~default:gnd in
   let stdio_set = Variable.wire ~default:gnd in
+  (* Booting without a host (SW0 up when the DDR2 is ready, and nothing
+     heard from the host): load from the card as 'L' would, then the
+     console as stdio and start, the core standalone. 0 armed, 1 loading,
+     2 done or disarmed (the host spoke first). *)
+  let autoboot = reg 2 in
+  let standalone = reg 1 in
+  let stdio_force = Variable.wire ~default:gnd in
+  let sw0 = Signal.reg spec (Signal.reg spec i.sw0) in
   (* With DDR2, the board brings it up itself (Ddr_init_hw), starting
      [ddr_init_delay] cycles after reset; meanwhile 'W' and 'Q' mustn't be
      used. *)
@@ -337,6 +346,7 @@ let create_with
       ; host_raise = host_raise.value
       ; host_retry = host_retry.value
       ; io_rdata
+      ; standalone = standalone.value
       }
   in
   let core = machine.core in
@@ -360,7 +370,7 @@ let create_with
       ; sd_card_detect = i.sd_cd
       ; eth = { crs_dv = i.eth_crsdv; rxd = i.eth_rxd; rx_er = i.eth_rxerr }
       ; stdio_set = stdio_set.value
-      ; stdio_value = lsb data
+      ; stdio_value = lsb data |: stdio_force.value
       }
   in
   io_rdata <== io.rdata;
@@ -410,8 +420,25 @@ let create_with
     ; core.call
     ])
   in
+  let ddr_ready =
+    if has_dram then ddr_init.finished &: ~:(msb ddr_init.result) else gnd
+  in
   compile
-    [ (* Performance counters, cleared on start. *)
+    [ (* Booting from the card without a host; the host's first byte
+         disarms it, and any later one ends standalone running. *)
+      if_
+        uart_rx.valid
+        [ when_ (autoboot.value ==:. 0) [ autoboot <--. 2 ]; standalone <--. 0 ]
+        [ when_
+            ((autoboot.value ==:. 0)
+             &: ddr_ready
+             &: sw0
+             &: sm.is Receive
+             &: (received.value ==:. 0)
+             &: ~:(from_sd.value))
+            [ load_start <-- vdd; from_sd <--. 1; autoboot <--. 1 ]
+        ]
+    ; (* Performance counters, cleared on start. *)
       if_
         start.value
         [ steps <--. 0; cycles <--. 0 ]
@@ -450,7 +477,15 @@ let create_with
         ; ( Receive
           , [ when_
                 (from_sd.value &: sd_boot.finished &: sd_fifo.empty &: (received.value ==:. 0))
-                ([ from_sd <--. 0 ]
+                ([ from_sd <--. 0
+                 ; when_
+                     (autoboot.value ==:. 1)
+                     [ autoboot <--. 2
+                     ; when_
+                         (sd_boot.error ==:. 0)
+                         [ stdio_set <-- vdd; stdio_force <-- vdd; standalone <--. 1; start <-- vdd ]
+                     ]
+                 ]
                  @ reply
                      ~bytes:1
                      (mux2

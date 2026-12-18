@@ -259,9 +259,8 @@ let%expect_test "reify: caml_reify_bytecode" =
   Stdio.print_s [%sexp (t.host_primitives : string list)];
   [%expect {|
     (Matched (steps 26908))
-    output: "2.5\n10 20 30 \n", host calls: 15
-    (caml_float_of_string caml_format_float caml_ml_output caml_ml_output_char
-     caml_ml_flush)
+    output: "2.5\n10 20 30 \n", host calls: 12
+    (caml_ml_output caml_ml_output_char caml_ml_flush)
     |}]
 ;;
 
@@ -321,7 +320,7 @@ let%expect_test "unmarshal: input_value from the image's files" =
   Stdio.print_s [%sexp (t.host_primitives : string list)];
   [%expect {|
     (Matched (steps 8447))
-    output: "0 63 64 -1 200 -129 40000 -40000 1000000000 -1000000000\n\"\" \"short\" 40 300 L\n1,2,3 true true AB5\n3.25 1.5 -2 1e+100 7 -8 9\n12 121 second\n", host calls: 70
+    output: "0 63 64 -1 200 -129 40000 -40000 1000000000 -1000000000\n\"\" \"short\" 40 300 L\n1,2,3 true true AB5\n3.25 1.5 -2 1e+100 7 -8 9\n12 121 second\n", host calls: 67
     (caml_ml_output caml_ml_output_char caml_floatarray_get caml_format_float
      caml_int32_format caml_int64_format caml_nativeint_format caml_ml_flush)
     |}]
@@ -507,8 +506,8 @@ let%expect_test "prims_test: hardware primitives and their host fallbacks" =
   let t = run "prims_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 5267)) (t.cycles 27374))
-    output: "376 19 5.5 1,3,5,7,9 0 12\n", host calls: 34
+    ((Matched (steps 5267)) (t.cycles 27608))
+    output: "376 19 5.5 1,3,5,7,9 0 12\n", host calls: 33
     |}]
 ;;
 

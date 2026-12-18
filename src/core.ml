@@ -68,6 +68,10 @@ module I = struct
     ; host_set_globals : 'a (* during a host call: globals <- [host_result] *)
     ; host_collect : 'a (* or collect now, then run the call again (Gc.full_major) *)
     ; io_rdata : 'a [@bits 32] (* the register [io_re] read, the cycle after *)
+    ; standalone : 'a
+      (* no host: a file not in the image doesn't exist, a directory not in
+         it is empty, caml_sys_exit stops, any other host call halts as
+         unimplemented *)
     }
   [@@deriving hardcaml]
 end
@@ -1323,9 +1327,13 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   in
   (* Hand a C call with [nargs] arguments (accu and the stack) to the host. *)
   let host_call ~nargs ~length =
-    allocate
-      ~words:host_need.value
-      [ host_pop <-- nargs -:. 1; host_length <--. length; sm.set_next Host_call ]
+    [ if_
+        i.standalone
+        [ unimplemented <--. 1; sm.set_next Halted ]
+        (allocate
+           ~words:host_need.value
+           [ host_pop <-- nargs -:. 1; host_length <--. length; sm.set_next Host_call ])
+    ]
   in
   (* caml_reify_bytecode's helpers: a code write; a static area word; an
      instruction's length (0: not an opcode), the operands SWITCH and
@@ -1562,6 +1570,30 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                      [ data_raddr <-- word_of accu.value -:. 1; sm.set_next Dup_header ]
                      (next 2)
                  ]
+            @@ elif
+                 (arg ==:. Primitive.id Sys_exit)
+                 (* The host reports the status; without one, stop. *)
+                 [ if_
+                     i.standalone
+                     [ sm.set_next Halted ]
+                     (host_call ~nargs:(of_int ~width:w 1) ~length:2)
+                 ]
+            @@ elif
+                 (arg ==:. Primitive.id Sys_get_stdlib_dirs)
+                 (* (the default stdlib dir) -> (it, None) *)
+                 (allocate
+                    ~words:(of_int ~width:w 3)
+                    (sequence
+                       ~writes:
+                         [ heap.value, header ~size:(of_int ~width:w 2) ~tag:(zero w)
+                         ; heap.value +:. 1, accu.value
+                         ; heap.value +:. 2, val_int 0
+                         ]
+                       After.fetch
+                     @ [ accu <-- pointer (heap.value +:. 1)
+                       ; heap <-- heap.value +:. 3
+                       ; pc <-- pc.value +:. 2
+                       ]))
             @@ elif
                  (arg ==:. Primitive.id Float_of_string)
                  [ data_raddr <-- word_of accu.value -:. 1; sm.set_next Fs_header ]
@@ -5037,9 +5069,20 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
               @@ elif
                    (kind ge_directory_exists)
                    (* Not in the image: the host's file system's answer
-                      (the user's own files, .ocamlinit...). *)
-                   (host_call ~nargs:(of_int ~width:w 1) ~length:2)
-              @@ elif (kind ge_read_directory) (host_call ~nargs:(of_int ~width:w 1) ~length:2)
+                      (the user's own files, .ocamlinit...); none without
+                      one. *)
+                   [ if_
+                       i.standalone
+                       ([ accu <-- val_int 0 ] @ next 2)
+                       (host_call ~nargs:(of_int ~width:w 1) ~length:2)
+                   ]
+              @@ elif
+                   (kind ge_read_directory)
+                   [ if_
+                       i.standalone
+                       ([ accu <-- atom0 ] @ next 2)
+                       (host_call ~nargs:(of_int ~width:w 1) ~length:2)
+                   ]
               @@ elif (kind ge_sys_open) (host_call ~nargs:(of_int ~width:w 3) ~length:2)
                    (* Not_found: predefined exception slot 6. *)
                    (load_late (word_of globals.value +:. 6) @ [ raise_after_load <--. 1 ])

@@ -24,6 +24,7 @@ module I = struct
     ; eth_crsdv : 'a [@rtlname "ETH_CRSDV"]
     ; eth_rxd : 'a [@bits 2] [@rtlname "ETH_RXD"]
     ; eth_rxerr : 'a [@rtlname "ETH_RXERR"]
+    ; sw0 : 'a [@rtlname "SW0"]
     ; dram_clock : 'a
     ; dram_clear : 'a
     ; init_done : 'a
@@ -87,6 +88,7 @@ let create (i : _ I.t) : _ O.t =
       ; eth_crsdv = i.eth_crsdv
       ; eth_rxd = i.eth_rxd
       ; eth_rxerr = i.eth_rxerr
+      ; sw0 = i.sw0
       }
   in
   let bridge =
