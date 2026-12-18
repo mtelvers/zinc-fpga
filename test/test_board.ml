@@ -45,12 +45,13 @@ end
 module Cached_sim = Cyclesim.With_interface (Cached_board.I) (Cached_board.O)
 
 (* The board's UART pins and a function that advances it one cycle. *)
-let simulated_board ?card ~cached () =
+let simulated_board ?card ?(sw0 = false) ~cached () =
   if not cached
   then (
-    let sim = Sim.create (Board.create ~clocks_per_bit) in
+    let sim = Sim.create (Board.create ~clocks_per_bit ~ddr_init_delay:1000) in
     let i = Cyclesim.inputs sim
     and o = Cyclesim.outputs sim in
+    i.sw0 := Bits.of_bool sw0;
     let step () =
       Option.iter card ~f:(fun card ->
         i.sd_dat0
@@ -105,8 +106,8 @@ let simulated_board ?card ~cached () =
 ;;
 
 (* A [Protocol.link] that bit-bangs the simulated UART. *)
-let simulated_link ?card ?(budget = 100_000) ?(cached = false) () =
-  let cpu_resetn, uart_rx, uart_tx, step = simulated_board ?card ~cached () in
+let simulated_link ?card ?sw0 ?(budget = 100_000) ?(cached = false) () =
+  let cpu_resetn, uart_rx, uart_tx, step = simulated_board ?card ?sw0 ~cached () in
   cpu_resetn := Bits.vdd;
   uart_rx := Bits.vdd;
   let received = Queue.create () in
@@ -313,6 +314,29 @@ let%expect_test "load arith from the SD card ('L'), run it and read it back" =
     image: 2560 bytes; load: 'k'
     (Block (tag 0) (fields ((Int 7))))
     and again: 'k'
+    |}]
+;;
+
+let%expect_test "SW0: booting from the SD card without a host" =
+  let image = Image.create (Bytecode_exe.read "programs/arith.byte") in
+  let sd = Protocol.sd_image image in
+  let card = Sd_card.create (Sd_card.disk ~first:2048 (Sd_card.image_blocks ~first:2048 sd)) in
+  let link = simulated_link ~card ~sw0:true ~budget:5_000_000 () in
+  (* The board's own load answers 'k' on the UART, as for 'L'; then it
+     runs. Nothing sent until it has finished. *)
+  Stdio.printf "the board says: %S\n" (link.receive 1);
+  let rec wait n =
+    let s = Protocol.status link in
+    if s.running && n > 0 then wait (n - 1) else s
+  in
+  let status = wait 100 in
+  Stdio.printf "running %b halted %b unimplemented %b\n" status.running status.halted status.unimplemented;
+  let read_word = Protocol.peek link in
+  Stdio.print_s [%sexp (Heap.global ~read_word ~globals:status.globals 12 : Heap.value)];
+  [%expect {|
+    the board says: "k"
+    running false halted true unimplemented false
+    (Block (tag 0) (fields ((Int 7))))
     |}]
 ;;
 

@@ -485,6 +485,31 @@ let ping () =
     Stdio.print_endline "ZINC")
 ;;
 
+(* The board's state, touching nothing: the core's status, and the DDR2
+   bring-up's result. *)
+let status () =
+  with_board (fun link _ ->
+    let s = Protocol.status link in
+    Stdio.print_s [%sexp (s : Protocol.status)];
+    Stdio.printf
+      "call: %s\nddr: %s\n"
+      (Option.value
+         (Primitive.name_of_id ~primitives:[||] (s.call land 0xFFFF))
+         ~default:(Printf.sprintf "id %#x" (s.call land 0xFFFF)))
+      (match Protocol.ddr_init_result link with
+       | None -> "not finished"
+       | Some (Error ()) -> "failed"
+       | Some (Ok _) -> "ok");
+    let j = Protocol.board_state link in
+    Stdio.printf
+      "SW0 %d, standalone %d, autoboot stage %d, loading from the card %d, its error %d\n"
+      ((j lsr 23) land 1)
+      ((j lsr 22) land 1)
+      ((j lsr 20) land 3)
+      ((j lsr 19) land 1)
+      ((j lsr 4) land 15))
+;;
+
 let usage () =
   Stdio.eprintf
     "usage:\n\
@@ -493,13 +518,15 @@ let usage () =
     \                                       image; --console: stdio on the board's\n\
     \                                       screen and keyboard); print global slot N\n\
     \  zinc image PROG.byte IMAGE           write PROG.byte's SD card boot image\n\
-    \  zinc ping                            check that the board answers\n";
+    \  zinc ping                            check that the board answers\n\
+    \  zinc status                          the board's state\n";
   Stdlib.exit 2
 ;;
 
 let () =
   match List.tl_exn (Array.to_list (Sys.get_argv ())) with
   | [ "ping" ] -> ping ()
+  | [ "status" ] -> status ()
   | [ "image"; byte; out ] ->
     Stdio.Out_channel.write_all out ~data:(Protocol.sd_image (build ~layout:Layout.ddr byte))
   | "run" :: byte :: rest ->

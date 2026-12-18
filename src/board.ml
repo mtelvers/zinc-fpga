@@ -278,6 +278,7 @@ let create_with
      console as stdio and start, the core standalone. 0 armed, 1 loading,
      2 done or disarmed (the host spoke first). *)
   let autoboot = reg 2 in
+  let autoboot_error = reg 4 in
   let standalone = reg 1 in
   let stdio_force = Variable.wire ~default:gnd in
   let sw0 = Signal.reg spec (Signal.reg spec i.sw0) in
@@ -420,8 +421,15 @@ let create_with
     ; core.call
     ])
   in
+  (* Memory ready for a boot: the DDR2 brought up, or without one, the same
+     delay after reset. *)
   let ddr_ready =
-    if has_dram then ddr_init.finished &: ~:(msb ddr_init.result) else gnd
+    if has_dram
+    then ddr_init.finished &: ~:(msb ddr_init.result) &: dram.init_done
+    else (
+      let bits = Int.ceil_log2 (ddr_init_delay + 1) in
+      Signal.reg_fb spec ~width:bits ~f:(fun c -> mux2 (c ==:. ddr_init_delay) c (c +:. 1))
+      ==:. ddr_init_delay)
   in
   compile
     [ (* Booting from the card without a host; the host's first byte
@@ -481,6 +489,7 @@ let create_with
                  ; when_
                      (autoboot.value ==:. 1)
                      [ autoboot <--. 2
+                     ; autoboot_error <-- sd_boot.error
                      ; when_
                          (sd_boot.error ==:. 0)
                          [ stdio_set <-- vdd; stdio_force <-- vdd; standalone <--. 1; start <-- vdd ]
@@ -573,7 +582,13 @@ let create_with
                   , [ received <--. 0 ]
                     @ reply
                         ~bytes:4
-                        (ddr_init.result |: sll (uresize ddr_init.finished 32) 30) )
+                        (ddr_init.result
+                         |: sll (uresize ddr_init.finished 32) 30
+                         (* and the boot without a host: SW0, standalone,
+                            its stage, loading from the card; its load's
+                            error *)
+                         |: sll (uresize (sw0 @: standalone.value @: autoboot.value @: from_sd.value) 32) 19
+                         |: sll (uresize autoboot_error.value 32) 4) )
                 ; char 'W', [ csr_start <-- vdd; received <--. 0; sm.set_next Register ]
                 ; char 'Q', [ csr_start <-- vdd; received <--. 0; sm.set_next Register ]
                 ; ( char 'P'
@@ -644,7 +659,8 @@ let create_with
   ( { O.led =
         concat_msb
           [ core.opcode
-          ; zero 2
+          ; sw0
+          ; from_sd.value
           ; dram.init_done
           ; machine.busy
           ; core.uncaught
@@ -690,8 +706,9 @@ let create_with
 ;;
 
 (* The block RAM board. *)
-let create ?clocks_per_bit ?timeout (i : _ I.t) : _ O.t =
-  fst (create_with ?clocks_per_bit ?timeout ~layout:Layout.bram ~memory:Machine.Bram i)
+let create ?clocks_per_bit ?timeout ?ddr_init_delay (i : _ I.t) : _ O.t =
+  fst
+    (create_with ?clocks_per_bit ?timeout ?ddr_init_delay ~layout:Layout.bram ~memory:Machine.Bram i)
 ;;
 
 (* The design as it goes on the FPGA: the logic above, clocked at 50 MHz from
