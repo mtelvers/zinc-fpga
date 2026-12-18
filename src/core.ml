@@ -903,7 +903,8 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   (* format_float (Ff_ states): the format's length, the precision, the
      formatter, its answer, and the string's words written so far. *)
   let ff_length = reg () in
-  let ff_precision = vreg ~width:5 in
+  let ff_precision = vreg ~width:7 in
+  let ff_style = vreg ~width:2 in
   let ff_start = Variable.wire ~default:gnd in
   let fmt =
     Fmt_float.create
@@ -911,7 +912,8 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
       ; clear = i.clear
       ; start = ff_start.value
       ; x = fa.value
-      ; precision = ff_precision.value
+      ; style = ff_style.value
+      ; precision = sel_bottom ff_precision.value 5
       }
   in
   let ff_chars = vreg ~width:256 in
@@ -3998,20 +4000,34 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
           , let byte n = data_q.:[(8 * n) + 7, 8 * n] in
             let is n c = byte n ==:. Char.to_int c in
             let digit n = (byte n >=:. Char.to_int '0') &: (byte n <=:. Char.to_int '9') in
-            let value n = sel_bottom (byte n -:. Char.to_int '0') 5 in
+            let value n = sel_bottom (byte n -:. Char.to_int '0') 7 in
+            (* The conversion: g, f or e (Fmt_float.Style). *)
+            let conv n = is n 'g' |: is n 'f' |: is n 'e' in
+            let style n =
+              mux2 (is n 'f') (of_int ~width:2 Fmt_float.Style.f)
+                (mux2 (is n 'e') (of_int ~width:2 Fmt_float.Style.e) (of_int ~width:2 Fmt_float.Style.g))
+            in
             let to_host = host_call ~nargs:(of_int ~width:w 2) ~length:2 in
             [ if_
                 (~:(is 0 '%'))
                 to_host
               @@ elif
-                   ((ff_length.value ==:. 2) &: is 1 'g')
-                   [ ff_precision <--. 6; data_raddr <-- word_of fl_b.value; sm.set_next Ff_x0 ]
+                   ((ff_length.value ==:. 2) &: conv 1)
+                   [ ff_precision <--. 6
+                   ; ff_style <-- style 1
+                   ; data_raddr <-- word_of fl_b.value
+                   ; sm.set_next Ff_x0
+                   ]
               @@ elif
-                   ((ff_length.value ==:. 4) &: is 1 '.' &: digit 2 &: is 3 'g')
-                   [ ff_precision <-- value 2; data_raddr <-- word_of fl_b.value; sm.set_next Ff_x0 ]
+                   ((ff_length.value ==:. 4) &: is 1 '.' &: digit 2 &: conv 3)
+                   [ ff_precision <-- value 2
+                   ; ff_style <-- style 3
+                   ; data_raddr <-- word_of fl_b.value
+                   ; sm.set_next Ff_x0
+                   ]
               @@ elif
                    ((ff_length.value ==:. 5) &: is 1 '.' &: digit 2 &: digit 3)
-                   [ ff_precision <-- sel_bottom ((sll (value 2) 3 +: sll (value 2) 1) +: value 3) 5
+                   [ ff_precision <-- (sll (value 2) 3 +: sll (value 2) 1) +: value 3
                    ; data_raddr <-- word_of accu.value +:. 1
                    ; sm.set_next Ff_w1
                    ]
@@ -4019,8 +4035,17 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
             ] )
         ; ( Ff_w1
           , [ if_
-                ((sel_bottom data_q 8 ==:. Char.to_int 'g') &: (ff_precision.value <=:. 18))
-                [ data_raddr <-- word_of fl_b.value; sm.set_next Ff_x0 ]
+                (let c = sel_bottom data_q 8 in
+                 ((c ==:. Char.to_int 'g') |: (c ==:. Char.to_int 'f') |: (c ==:. Char.to_int 'e'))
+                 &: (ff_precision.value <=:. 26))
+                [ ff_style
+                  <-- (let c = sel_bottom data_q 8 in
+                       mux2 (c ==:. Char.to_int 'f') (of_int ~width:2 Fmt_float.Style.f)
+                         (mux2 (c ==:. Char.to_int 'e') (of_int ~width:2 Fmt_float.Style.e)
+                            (of_int ~width:2 Fmt_float.Style.g)))
+                ; data_raddr <-- word_of fl_b.value
+                ; sm.set_next Ff_x0
+                ]
                 (host_call ~nargs:(of_int ~width:w 2) ~length:2)
             ] )
         ; Ff_x0, [ fa <-- (fa.value.:[63, 32] @: data_q); data_raddr <-- word_of fl_b.value +:. 1; sm.set_next Ff_x1 ]

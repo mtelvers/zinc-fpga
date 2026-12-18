@@ -41,5 +41,9 @@ let () =
     (0.1 :: 3.70833333333333348 :: 1e15 :: 1e-5 :: 123.456 :: -2.5 :: 1e22 :: xs);
   print_newline ();
   Printf.printf "%.3f %5.2g %e\n" 3.14159 2.5 1234.5;
+  List.iter
+    (fun x -> Printf.printf "%f %.2f %.0f %e %.3e %.10f|" x x x x x x)
+    [ 3.14159; -2.5; 0.125; 9.96; 1e15; 0.001; 1e-7; 123456.789; 0.; -0. ];
+  print_newline ();
   print_newline ()
 ;;

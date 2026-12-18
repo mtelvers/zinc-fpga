@@ -1,7 +1,10 @@
-(* printf's "%.Ng" (N significant digits, 1 to 18) of a double, exactly as
-   C's: the value scaled by a power of ten and rounded to an integer of N
-   digits (ties to even, on the exact value), then laid out as %e or %f
-   would, trailing zeros removed.
+(* printf's "%.Ng" (N significant digits, 1 to 18), "%.Pe" and "%.Pf" (P
+   decimals) of a double, exactly as C's: the value scaled by a power of
+   ten and rounded to an integer of N digits (ties to even, on the exact
+   value: for %e N = P + 1, for %f the digits before the point and P), then
+   laid out (%g as %e or %f would, trailing zeros removed). At most 18
+   digits; a %f whose value rounds within the last place (too small for
+   one digit) is the host's.
 
    x = M 2^E; x 10^q as the fraction (M 5^q << a) / (5^r << b), with q the
    digits wanted less the decimal exponent (an estimate, then corrected),
@@ -9,7 +12,8 @@
    Values that need more (very large or very small exponents), subnormals,
    infinities and NaNs answer [ok] low: the host's.
 
-   [start] with [x] and [precision]; [done_] for a cycle with [ok], the
+   [start] with [x], [style] (Style) and [precision]; [done_] for a cycle
+   with [ok], the
    string's [length] and its characters ([chars], the first in the low
    byte). *)
 
@@ -23,9 +27,16 @@ module I = struct
     ; clear : 'a
     ; start : 'a
     ; x : 'a [@bits 64]
+    ; style : 'a [@bits 2]
     ; precision : 'a [@bits 5]
     }
   [@@deriving hardcaml]
+end
+
+module Style = struct
+  let g = 0
+  let f = 1
+  let e = 2
 end
 
 module O = struct
@@ -41,6 +52,8 @@ end
 module State = struct
   type t =
     | Idle
+    | Prec
+    | Top
     | Bounds
     | Setup
     | Mul
@@ -66,7 +79,9 @@ let create (i : _ I.t) : _ O.t =
   let mant = reg 53 in
   let e = reg 14 (* E: x = mant 2^E *) in
   let p = reg 14 (* the decimal exponent *) in
-  let prec = reg 5 in
+  let prec = reg 5 (* significant digits *) in
+  let style = reg 2 in
+  let decimals = reg 5 (* %e and %f's precision *) in
   let num = reg 128 in
   let den = reg 64 in
   let mshift = reg 128 in
@@ -133,9 +148,29 @@ let create (i : _ I.t) : _ O.t =
                 [ proc (Array.to_list (Array.map chars ~f:(fun r -> r <--. 0)))
                 ; length <--. 0
                 ; sign <-- msb i.x
-                ; prec <-- mux2 (i.precision ==:. 0) (one 5) i.precision
-                ; if_ ((ex ==:. 2047) |: ((ex ==:. 0) &: (frac <>:. 0)) |: (i.precision >:. max_precision))
+                ; style <-- i.style
+                ; decimals <-- i.precision
+                ; prec
+                  <-- mux2
+                        (i.style ==:. Style.e)
+                        (i.precision +:. 1)
+                        (mux2 (i.precision ==:. 0) (one 5) i.precision)
+                ; if_
+                    ((ex ==:. 2047)
+                     |: ((ex ==:. 0) &: (frac <>:. 0))
+                     |: ((i.style ==:. Style.g) &: (i.precision >:. max_precision))
+                     |: ((i.style ==:. Style.e) &: (i.precision >:. max_precision - 1))
+                     (* within the 32 characters *)
+                     |: ((i.style ==:. Style.f) &: (i.precision >:. 26)))
                     finish_fail
+                  @@ elif
+                       ((ex ==:. 0) &: (i.style <>:. Style.g))
+                       (* Zero in %e or %f: zeros, laid out. *)
+                       [ digits <--. 0
+                       ; p <--. 0
+                       ; prec <-- mux2 (i.style ==:. Style.e) (i.precision +:. 1) (one 5)
+                       ; sm.set_next Strip
+                       ]
                   @@ elif
                        (ex ==:. 0)
                        (* Zero: "0" or "-0". *)
@@ -149,12 +184,23 @@ let create (i : _ I.t) : _ O.t =
                        ; e <-- uresize ex 14 -:. 1075
                        ; (* floor(e2 log10 2), within one. *)
                          p <-- sel_bottom (sra (sresize e2 20 *+ of_int ~width:12 1233) 12) 14
-                       ; ten_index <-- mux2 (i.precision ==:. 0) (one 5) i.precision
-                       ; top <-- ten
-                       ; sm.set_next Bounds
+                       ; sm.set_next Prec
                        ]
                 ]
             ] )
+        ; ( Prec
+          , (* %f: as many digits as before the point, and the decimals. *)
+            let digits_f = p.value +:. 1 +: uresize decimals.value 14 in
+            [ if_
+                (style.value ==:. Style.f)
+                [ if_
+                    ((digits_f <+. 1) |: (digits_f >+. max_precision))
+                    finish_fail
+                    [ prec <-- sel_bottom digits_f 5; sm.set_next Top ]
+                ]
+                [ sm.set_next Top ]
+            ] )
+        ; Top, [ ten_index <-- prec.value; top <-- ten; sm.set_next Bounds ]
         ; ( Bounds
           , [ ten_index <-- prec.value -:. 1; bottom <-- ten; sm.set_next Setup ] )
         ; ( Setup
@@ -263,10 +309,10 @@ let create (i : _ I.t) : _ O.t =
             and bottom = bottom.value in
             [ if_
                 (overflow.value |: (quotient.value >=: top))
-                [ p <-- p.value +:. 1; sm.set_next Setup ]
+                [ p <-- p.value +:. 1; sm.set_next Prec ]
               @@ elif
                    (quotient.value <: bottom)
-                   [ p <-- p.value -:. 1; sm.set_next Setup ]
+                   [ p <-- p.value -:. 1; sm.set_next Prec ]
                    [ sm.set_next Round ]
             ] )
         ; ( Round
@@ -299,10 +345,23 @@ let create (i : _ I.t) : _ O.t =
                 ]
             ] )
         ; ( Strip
-          , [ if_
-                ((sd.value >:. 1) &: (digit_at (sd.value -:. 1) ==:. 0))
-                [ sd <-- sd.value -:. 1 ]
-                [ stage <--. 0; j <--. 0; sm.set_next Emit ]
+          , (* The digits to show: %g without its trailing zeros; %e all;
+               %f those before the point and the decimals (one more than
+               computed if rounding carried into a new digit: a zero). *)
+            [ if_
+                (style.value ==:. Style.e)
+                [ sd <-- prec.value; stage <--. 0; j <--. 0; sm.set_next Emit ]
+              @@ elif
+                   (style.value ==:. Style.f)
+                   [ sd <-- sel_bottom (p.value +:. 1 +: uresize decimals.value 14) 5
+                   ; stage <--. 0
+                   ; j <--. 0
+                   ; sm.set_next Emit
+                   ]
+              @@ elif
+                   ((sd.value >:. 1) &: (digit_at (sd.value -:. 1) ==:. 0))
+                   [ sd <-- sd.value -:. 1 ]
+                   [ stage <--. 0; j <--. 0; sm.set_next Emit ]
             ] )
         ; ( Emit
           , (* %f style when -4 <= p < prec, else %e. Stages: 0 the sign;
@@ -311,7 +370,12 @@ let create (i : _ I.t) : _ O.t =
                %e: 5 the first digit, 9 the point, 6 the rest, 7 'e' and
                the exponent's sign, 8 its digits; 15 done. *)
             let pv = p.value in
-            let fixed = (pv <+ sresize (uresize prec.value 6) 14) &: (pv >=+. -4) in
+            let fixed =
+              (style.value ==:. Style.f)
+              |: ((style.value ==:. Style.g)
+                  &: (pv <+ sresize (uresize prec.value 6) 14)
+                  &: (pv >=+. -4))
+            in
             let next s = [ stage <--. s; j <--. 0 ] in
             let jw = uresize j.value 14 in
             let ax = mux2 (msb pv) (zero 14 -: pv) pv in

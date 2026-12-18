@@ -8,12 +8,13 @@ module Sim = Cyclesim.With_interface (Fmt_float.I) (Fmt_float.O)
 
 let sim = lazy (Sim.create Fmt_float.create)
 
-let run x precision =
+let run ?(style = Fmt_float.Style.g) x precision =
   let sim = Lazy.force sim in
   let i = Cyclesim.inputs sim
   and o = Cyclesim.outputs sim in
   i.x := Bits.of_int64 ~width:64 (Int64.bits_of_float x);
   i.precision := Bits.of_int ~width:5 precision;
+  i.style := Bits.of_int ~width:2 style;
   i.start := Bits.vdd;
   Cyclesim.cycle sim;
   i.start := Bits.gnd;
@@ -78,4 +79,49 @@ let%expect_test "%.Ng" =
     host: 1.3556641489917862e-05 %.1g
     3189 checked, 0 wrong, 334 to the host
     |}]
+;;
+
+let%expect_test "%.Pf and %.Pe" =
+  let st = Random.State.make [| 5 |] in
+  let wrong = ref 0
+  and host = ref 0
+  and total = ref 0 in
+  let check style x precision =
+    Int.incr total;
+    let want =
+      if style = Fmt_float.Style.f
+      then Printf.sprintf "%.*f" precision x
+      else Printf.sprintf "%.*e" precision x
+    in
+    match run ~style x precision with
+    | None -> Int.incr host
+    | Some got ->
+      if not (String.equal got want)
+      then (
+        Int.incr wrong;
+        if !wrong <= 10
+        then Stdio.printf "%.17g %s %d: got %s want %s\n" x (if style = 1 then "f" else "e") precision got want)
+  in
+  let values =
+    [ 0.; -0.; 1.; -1.; 0.1; 0.5; 1.5; 2.5; 0.125; 9.96; 99.95; 0.05; 0.005; 3.14159265358979
+    ; 1234.5; 1e15; 123456789.987654321; 0.000123; 1e-7; 5e-324; 1e300; Float.nan
+    ]
+  in
+  List.iter values ~f:(fun x ->
+    List.iter [ 0; 1; 2; 3; 6; 10; 17 ] ~f:(fun p ->
+      check Fmt_float.Style.f x p;
+      check Fmt_float.Style.e x p));
+  for _ = 1 to 3000 do
+    let x =
+      match Random.State.int st 3 with
+      | 0 -> Random.State.float st 1000.
+      | 1 -> Random.State.float st 1. *. (10. **. Float.of_int (Random.State.int st 30 - 15))
+      | _ -> Float.of_int (Random.State.int st 1_000_000) /. 64.
+    in
+    let x = if Random.State.bool st then x else -.x in
+    let p = List.random_element_exn ~random_state:st [ 0; 1; 2; 3; 4; 6; 9; 12 ] in
+    check (if Random.State.bool st then Fmt_float.Style.f else Fmt_float.Style.e) x p
+  done;
+  Stdio.printf "%d checked, %d wrong, %d to the host\n" !total !wrong !host;
+  [%expect {| 3308 checked, 0 wrong, 443 to the host |}]
 ;;
