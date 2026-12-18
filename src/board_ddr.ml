@@ -91,12 +91,24 @@ let create (i : _ I.t) : _ O.t =
       ; sw0 = i.sw0
       }
   in
+  (* The bridge's two halves hand over with toggles, so they must be reset
+     together: CPU RESET (ours) and LiteDRAM's user_rst each reach both
+     sides, through synchronisers. With ours alone, the DRAM side kept its
+     toggles and the two disagreed: memory was unusable after CPU RESET. *)
+  let bridge_clear =
+    let free = Reg_spec.create ~clock () in
+    reset |: reg free (reg free i.dram_clear)
+  in
+  let bridge_dram_clear =
+    let dfree = Reg_spec.create ~clock:i.dram_clock () in
+    i.dram_clear |: reg dfree (reg dfree reset)
+  in
   let bridge =
     Dram_bridge.create
       { Dram_bridge.I.clock
-      ; clear = reset
+      ; clear = bridge_clear
       ; dram_clock = i.dram_clock
-      ; dram_clear = i.dram_clear
+      ; dram_clear = bridge_dram_clear
       ; mem_valid = to_dram.mem_valid
       ; mem_we = to_dram.mem_we
       ; mem_addr = to_dram.mem_addr

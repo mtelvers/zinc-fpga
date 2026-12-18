@@ -209,7 +209,9 @@ let create_with
   let sd_take = Variable.wire ~default:gnd in
   let sd_fifo_full = Signal.wire 1 in
   (* A load that makes no progress for [load_watchdog] cycles is given up:
-     the board answers 'M' if memory was busy all that while, else 'T'. *)
+     the board answers 'M' if memory was busy all that while, else 'T'.
+     Progress is a byte taken: a byte offered (valid) but held back, memory
+     being stuck, isn't. *)
   let load_abort = Signal.wire 1 in
   let sd_boot =
     Sd_boot.create
@@ -392,7 +394,7 @@ let create_with
     let bits = Int.ceil_log2 (load_watchdog + 1) in
     Signal.reg_fb spec ~width:bits ~f:(fun c ->
       mux2
-        (~:(from_sd.value) |: sd_take.value |: sd_boot.valid)
+        (~:(from_sd.value) |: sd_take.value)
         (zero bits)
         (mux2 (c ==:. load_watchdog) c (c +:. 1)))
     ==:. load_watchdog

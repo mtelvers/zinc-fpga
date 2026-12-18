@@ -510,6 +510,25 @@ let status () =
       ((j lsr 4) land 15))
 ;;
 
+(* For debugging the host-less boot: 'L' as soon as the DDR2 is ready, as
+   the board's own boot does, and how long the answer takes. *)
+let sd_load_early () =
+  with_board (fun link timeout ->
+    let t0 = Unix.gettimeofday () in
+    let rec ready () =
+      match Protocol.ddr_init_result link with
+      | Some _ when (Protocol.status link).dram_ready -> ()
+      | _ -> ready ()
+    in
+    ready ();
+    Stdio.printf "DDR2 ready after %.2fs\n%!" (Unix.gettimeofday () -. t0);
+    let t1 = Unix.gettimeofday () in
+    timeout := 60.0;
+    link.send (Protocol.packet 'L' ~address:0 ~data:0);
+    let reply = try String.of_char (link.receive 1).[0] with _ -> "(none)" in
+    Stdio.printf "'L' answered %S after %.2fs\n" reply (Unix.gettimeofday () -. t1))
+;;
+
 let usage () =
   Stdio.eprintf
     "usage:\n\
@@ -527,6 +546,7 @@ let () =
   match List.tl_exn (Array.to_list (Sys.get_argv ())) with
   | [ "ping" ] -> ping ()
   | [ "status" ] -> status ()
+  | [ "sd-load-early" ] -> sd_load_early ()
   | [ "image"; byte; out ] ->
     Stdio.Out_channel.write_all out ~data:(Protocol.sd_image (build ~layout:Layout.ddr byte))
   | "run" :: byte :: rest ->
