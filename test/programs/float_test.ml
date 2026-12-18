@@ -33,5 +33,13 @@ let () =
     [ "1.5"; "-0.0"; "+2.25"; "1e10"; "2.5e-3"; "1_000.25"; "0.1"; "123456789012345"
     ; "0.000123456789012345"; "1234567890123456"; "1e23"; "1e22"; "1e-22"; "3."; ".5"; "0e500"
     ; "1e"; "abc"; "-"; "."; "nan"; "0x1p3"; "4.9e-324"; "1E+2"; "00012.50" ];
+  print_newline ();
+  List.iter
+    (fun x ->
+      Printf.printf "%s %s %s %s %g|" (string_of_float x) (Printf.sprintf "%.15g" x)
+        (Printf.sprintf "%.17g" x) (Printf.sprintf "%.1g" x) x)
+    (0.1 :: 3.70833333333333348 :: 1e15 :: 1e-5 :: 123.456 :: -2.5 :: 1e22 :: xs);
+  print_newline ();
+  Printf.printf "%.3f %5.2g %e\n" 3.14159 2.5 1234.5;
   print_newline ()
 ;;

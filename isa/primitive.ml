@@ -148,6 +148,7 @@ type t =
   | Classify_float
   | Sqrt_float
   | Float_of_string
+  | Format_float
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
@@ -274,6 +275,7 @@ let name = function
   | Classify_float -> "caml_classify_float"
   | Sqrt_float -> "caml_sqrt_float"
   | Float_of_string -> "caml_float_of_string"
+  | Format_float -> "caml_format_float"
 ;;
 
 (* What the core passes as the first argument (otherwise the tables) when it

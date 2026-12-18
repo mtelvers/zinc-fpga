@@ -351,6 +351,15 @@ module State = struct
     | Fl_op
     | Fl_wait
     | Fl_alloc
+    | Fs_header_ff
+    | Ff_last
+    | Ff_w0
+    | Ff_w1
+    | Ff_x0
+    | Ff_x1
+    | Ff_start
+    | Ff_wait
+    | Ff_write
     | Fs_header
     | Fs_last
     | Fs_read
@@ -887,6 +896,23 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   let fs_exp_digits = flag () in
   let fs_neg = flag () in
   let fs_any = flag () in
+  (* format_float (Ff_ states): the format's length, the precision, the
+     formatter, its answer, and the string's words written so far. *)
+  let ff_length = reg () in
+  let ff_precision = vreg ~width:5 in
+  let ff_start = Variable.wire ~default:gnd in
+  let fmt =
+    Fmt_float.create
+      { Fmt_float.I.clock = i.clock
+      ; clear = i.clear
+      ; start = ff_start.value
+      ; x = fa.value
+      ; precision = ff_precision.value
+      }
+  in
+  let ff_chars = vreg ~width:256 in
+  let ff_len = vreg ~width:6 in
+  let ff_k = reg () in
   let fpu =
     Fpu.create
       { Fpu.I.clock = i.clock
@@ -1739,6 +1765,10 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
       ; ( op C_CALL2
         , [ if_ (is_static arg) (static_answer ~arg ~n:2)
             @@ elif (is_float arg) (float_start ~arg ~stk)
+            @@ elif
+                 (arg ==:. Primitive.id Format_float)
+                 (* (format, x): "%g" or "%.Ng", N <= 18; else the host. *)
+                 [ fl_b <-- stk; data_raddr <-- word_of accu.value -:. 1; sm.set_next Fs_header_ff ]
             @@ elif
                  (arg ==:. Primitive.id Ba_blit)
                  (* (src, dst): each resolved to its data's byte address
@@ -3917,6 +3947,87 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
           , [ when_
                 fpu.done_
                 [ fl_r <-- (fs_neg.value @: fpu.result.:[62, 0]); fl_kind <--. 4; sm.set_next Fl_alloc ]
+            ] )
+        ; (* format_float: the format's length (its last word), its
+             words, then the double's, then the formatter; the string. *)
+          ( Fs_header_ff
+          , [ p_count <-- size_of data_q
+            ; if_
+                ((size_of data_q ==:. 1) |: (size_of data_q ==:. 2))
+                [ data_raddr <-- word_of accu.value +: size_of data_q -:. 1; sm.set_next Ff_last ]
+                (host_call ~nargs:(of_int ~width:w 2) ~length:2)
+            ] )
+        ; ( Ff_last
+          , [ ff_length <-- sll p_count.value 2 -:. 1 -: uresize (sel_top data_q 8) w
+            ; data_raddr <-- word_of accu.value
+            ; sm.set_next Ff_w0
+            ] )
+        ; ( Ff_w0
+          , let byte n = data_q.:[(8 * n) + 7, 8 * n] in
+            let is n c = byte n ==:. Char.to_int c in
+            let digit n = (byte n >=:. Char.to_int '0') &: (byte n <=:. Char.to_int '9') in
+            let value n = sel_bottom (byte n -:. Char.to_int '0') 5 in
+            let to_host = host_call ~nargs:(of_int ~width:w 2) ~length:2 in
+            [ if_
+                (~:(is 0 '%'))
+                to_host
+              @@ elif
+                   ((ff_length.value ==:. 2) &: is 1 'g')
+                   [ ff_precision <--. 6; data_raddr <-- word_of fl_b.value; sm.set_next Ff_x0 ]
+              @@ elif
+                   ((ff_length.value ==:. 4) &: is 1 '.' &: digit 2 &: is 3 'g')
+                   [ ff_precision <-- value 2; data_raddr <-- word_of fl_b.value; sm.set_next Ff_x0 ]
+              @@ elif
+                   ((ff_length.value ==:. 5) &: is 1 '.' &: digit 2 &: digit 3)
+                   [ ff_precision <-- sel_bottom ((sll (value 2) 3 +: sll (value 2) 1) +: value 3) 5
+                   ; data_raddr <-- word_of accu.value +:. 1
+                   ; sm.set_next Ff_w1
+                   ]
+                   to_host
+            ] )
+        ; ( Ff_w1
+          , [ if_
+                ((sel_bottom data_q 8 ==:. Char.to_int 'g') &: (ff_precision.value <=:. 18))
+                [ data_raddr <-- word_of fl_b.value; sm.set_next Ff_x0 ]
+                (host_call ~nargs:(of_int ~width:w 2) ~length:2)
+            ] )
+        ; Ff_x0, [ fa <-- (fa.value.:[63, 32] @: data_q); data_raddr <-- word_of fl_b.value +:. 1; sm.set_next Ff_x1 ]
+        ; Ff_x1, [ fa <-- (data_q @: fa.value.:[31, 0]); sm.set_next Ff_start ]
+        ; Ff_start, [ ff_start <-- vdd; sm.set_next Ff_wait ]
+        ; ( Ff_wait
+          , [ when_
+                fmt.done_
+                [ if_
+                    fmt.ok
+                    (let words = srl (uresize fmt.length w +:. 4) 2 in
+                     allocate
+                       ~words:(words +:. 1)
+                       (write heap.value (header ~size:words ~tag:(of_int ~width:w Layout.string_tag))
+                        @ [ ff_chars <-- fmt.chars
+                          ; ff_len <-- fmt.length
+                          ; p_count <-- words
+                          ; ff_k <--. 0
+                          ; sm.set_next Ff_write
+                          ]))
+                    (host_call ~nargs:(of_int ~width:w 2) ~length:2)
+                ]
+            ] )
+        ; ( Ff_write
+          , (* A word of the string a cycle; the last ends with its
+               padding's count. *)
+            let k = ff_k.value in
+            let word = mux (sel_bottom k 4) (List.init 16 ~f:(fun n -> if n < 8 then ff_chars.value.:[(32 * n) + 31, 32 * n] else zero 32)) in
+            let last = k ==: p_count.value -:. 1 in
+            let pad = sel_bottom (sll p_count.value 2 -:. 1 -: uresize ff_len.value w) 8 in
+            let word = mux2 last (word |: (pad @: zero 24)) word in
+            [ if_
+                (k ==: p_count.value)
+                ([ accu <-- pointer (heap.value +:. 1)
+                 ; heap <-- heap.value +:. 1 +: p_count.value
+                 ; sp <-- sp.value +:. 1
+                 ]
+                 @ next 2)
+                (write (heap.value +:. 1 +: k) word @ [ ff_k <-- k +:. 1 ])
             ] )
         ; ( Fi_header
           , (* format_int "%d" or "%i" only: the format is one word, '%'

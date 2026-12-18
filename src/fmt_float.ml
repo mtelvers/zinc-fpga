@@ -41,6 +41,7 @@ end
 module State = struct
   type t =
     | Idle
+    | Bounds
     | Setup
     | Mul
     | Shift
@@ -79,7 +80,9 @@ let create (i : _ I.t) : _ O.t =
   let digit = reg 4 in
   let k = reg 5 in
   let sd = reg 5 (* significant digits after stripping zeros *) in
-  let chars = reg 256 in
+  (* The string, a byte register each (written by index: cheaper than
+     shifting 256 bits). *)
+  let chars = Array.init 32 ~f:(fun _ -> reg 8) in
   let length = reg 6 in
   let done_ = reg 1 in
   let ok = reg 1 in
@@ -87,14 +90,21 @@ let create (i : _ I.t) : _ O.t =
   let stage = reg 4 in
   let j = reg 6 in
   let rom width values = fun index -> mux index (List.map values ~f:(fun v -> of_int64 ~width v)) in
-  let pow5 =
+  (* One lookup in each table, its index chosen by the state. *)
+  let five_index = Variable.wire ~default:(zero 5) in
+  let ten_index = Variable.wire ~default:(zero 5) in
+  let five =
     rom 64 (List.init 32 ~f:(fun n -> if n <= max_q then Int64.pow 5L (Int64.of_int n) else 0L))
+      five_index.value
   in
+  let top = reg 64 in
+  let bottom = reg 64 in
   let bits5 = rom 8 (List.init 32 ~f:(fun n ->
     if n <= max_q then Int64.of_int (64 - Int64.clz (Int64.pow 5L (Int64.of_int n))) else 64L))
   in
-  let pow10 =
+  let ten =
     rom 64 (List.init 32 ~f:(fun n -> if n <= 18 then Int64.pow 10L (Int64.of_int n) else Int64.max_value))
+      ten_index.value
   in
   let finish_fail = [ ok <--. 0; done_ <--. 1; sm.set_next Idle ] in
   (* The digit at index [d] (0, the first), of [prec]. *)
@@ -107,7 +117,7 @@ let create (i : _ I.t) : _ O.t =
   let char c = of_int ~width:8 (Char.to_int c) in
   let ascii d = uresize d 8 +: char '0' in
   let push c =
-    [ chars <-- (chars.value |: log_shift sll (uresize c 256) (sll (uresize length.value 9) 3))
+    [ proc (Array.to_list (Array.mapi chars ~f:(fun n r -> when_ (length.value ==:. n) [ r <-- c ])))
     ; length <-- length.value +:. 1
     ]
   in
@@ -120,7 +130,7 @@ let create (i : _ I.t) : _ O.t =
             let e2 = uresize ex 14 -:. 1023 in
             [ when_
                 i.start
-                [ chars <--. 0
+                [ proc (Array.to_list (Array.map chars ~f:(fun r -> r <--. 0)))
                 ; length <--. 0
                 ; sign <-- msb i.x
                 ; prec <-- mux2 (i.precision ==:. 0) (one 5) i.precision
@@ -129,7 +139,8 @@ let create (i : _ I.t) : _ O.t =
                   @@ elif
                        (ex ==:. 0)
                        (* Zero: "0" or "-0". *)
-                       [ chars <-- mux2 (msb i.x) (uresize (char '0' @: char '-') 256) (uresize (char '0') 256)
+                       [ chars.(0) <-- mux2 (msb i.x) (char '-') (char '0')
+                       ; chars.(1) <-- mux2 (msb i.x) (char '0') (zero 8)
                        ; length <-- mux2 (msb i.x) (of_int ~width:6 2) (of_int ~width:6 1)
                        ; ok <--. 1
                        ; done_ <--. 1
@@ -138,15 +149,21 @@ let create (i : _ I.t) : _ O.t =
                        ; e <-- uresize ex 14 -:. 1075
                        ; (* floor(e2 log10 2), within one. *)
                          p <-- sel_bottom (sra (sresize e2 20 *+ of_int ~width:12 1233) 12) 14
-                       ; sm.set_next Setup
+                       ; ten_index <-- mux2 (i.precision ==:. 0) (one 5) i.precision
+                       ; top <-- ten
+                       ; sm.set_next Bounds
                        ]
                 ]
             ] )
+        ; ( Bounds
+          , [ ten_index <-- prec.value -:. 1; bottom <-- ten; sm.set_next Setup ] )
         ; ( Setup
           , (* q = prec - 1 - p. *)
             let q = uresize prec.value 14 -:. 1 -: p.value in
             let r = zero 14 -: q in
-            [ quotient <--. 0
+            let pow5 _ = five in
+            [ five_index <-- sel_bottom (mux2 (msb q) r q) 5
+            ; quotient <--. 0
             ; overflow <--. 0
             ; rem <--. 0
             ; if_
@@ -242,8 +259,8 @@ let create (i : _ I.t) : _ O.t =
         ; ( Check
           , (* The integer part should have [prec] digits: else the decimal
                exponent was off by one. *)
-            let top = pow10 (uresize prec.value 5) in
-            let bottom = pow10 (uresize (prec.value -:. 1) 5) in
+            let top = top.value
+            and bottom = bottom.value in
             [ if_
                 (overflow.value |: (quotient.value >=: top))
                 [ p <-- p.value +:. 1; sm.set_next Setup ]
@@ -260,8 +277,8 @@ let create (i : _ I.t) : _ O.t =
             let up = (twice >: d) |: ((twice ==: d) &: lsb quotient.value) in
             let q = quotient.value +: uresize up 64 in
             [ if_
-                (q ==: pow10 (uresize prec.value 5))
-                [ quotient <-- pow10 (uresize (prec.value -:. 1) 5); p <-- p.value +:. 1 ]
+                (q ==: top.value)
+                [ quotient <-- bottom.value; p <-- p.value +:. 1 ]
                 [ quotient <-- q ]
             ; k <--. 0
             ; digit <--. 0
@@ -270,8 +287,9 @@ let create (i : _ I.t) : _ O.t =
             ] )
         ; ( Digits
           , (* Most significant first: subtract powers of ten. *)
-            let power = pow10 (uresize (prec.value -:. 1 -: k.value) 5) in
-            [ if_
+            let power = ten in
+            [ ten_index <-- prec.value -:. 1 -: k.value
+            ; if_
                 (quotient.value >=: power)
                 [ quotient <-- quotient.value -: power; digit <-- digit.value +:. 1 ]
                 [ digits <-- (sll digits.value 4 |: uresize digit.value (4 * max_precision))
@@ -371,5 +389,9 @@ let create (i : _ I.t) : _ O.t =
             ] )
         ]
     ];
-  { O.done_ = done_.value; ok = ok.value; length = length.value; chars = chars.value }
+  { O.done_ = done_.value
+  ; ok = ok.value
+  ; length = length.value
+  ; chars = concat_lsb (Array.to_list (Array.map chars ~f:(fun r -> r.value)))
+  }
 ;;
