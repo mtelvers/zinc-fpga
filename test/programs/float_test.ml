@@ -24,5 +24,14 @@ let () =
   Printf.printf "%h %h\n" (1. /. 3.) (2. ** 0.5 *. 2. ** 0.5);
   List.iter (fun x -> Printf.printf "%d " (Obj.magic (classify_float x) : int)) xs;
   List.iter (fun x -> Printf.printf "%h " (sqrt x)) (2. :: -1. :: 1e-310 :: xs);
+  print_newline ();
+  List.iter
+    (fun s ->
+      match float_of_string s with
+      | x -> Printf.printf "%s=%h " s x
+      | exception Failure _ -> Printf.printf "%s=! " s)
+    [ "1.5"; "-0.0"; "+2.25"; "1e10"; "2.5e-3"; "1_000.25"; "0.1"; "123456789012345"
+    ; "0.000123456789012345"; "1234567890123456"; "1e23"; "1e22"; "1e-22"; "3."; ".5"; "0e500"
+    ; "1e"; "abc"; "-"; "."; "nan"; "0x1p3"; "4.9e-324"; "1E+2"; "00012.50" ];
   print_newline ()
 ;;

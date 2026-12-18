@@ -1,0 +1,375 @@
+(* printf's "%.Ng" (N significant digits, 1 to 18) of a double, exactly as
+   C's: the value scaled by a power of ten and rounded to an integer of N
+   digits (ties to even, on the exact value), then laid out as %e or %f
+   would, trailing zeros removed.
+
+   x = M 2^E; x 10^q as the fraction (M 5^q << a) / (5^r << b), with q the
+   digits wanted less the decimal exponent (an estimate, then corrected),
+   r = -q when negative; the numerator up to 128 bits, the denominator 64.
+   Values that need more (very large or very small exponents), subnormals,
+   infinities and NaNs answer [ok] low: the host's.
+
+   [start] with [x] and [precision]; [done_] for a cycle with [ok], the
+   string's [length] and its characters ([chars], the first in the low
+   byte). *)
+
+open! Base
+open Hardcaml
+open Signal
+
+module I = struct
+  type 'a t =
+    { clock : 'a
+    ; clear : 'a
+    ; start : 'a
+    ; x : 'a [@bits 64]
+    ; precision : 'a [@bits 5]
+    }
+  [@@deriving hardcaml]
+end
+
+module O = struct
+  type 'a t =
+    { done_ : 'a
+    ; ok : 'a
+    ; length : 'a [@bits 6]
+    ; chars : 'a [@bits 256]
+    }
+  [@@deriving hardcaml]
+end
+
+module State = struct
+  type t =
+    | Idle
+    | Setup
+    | Mul
+    | Shift
+    | Div
+    | Check
+    | Round
+    | Digits
+    | Strip
+    | Emit
+  [@@deriving compare, enumerate, sexp_of]
+end
+
+let max_precision = 18
+let max_q = 27
+
+let create (i : _ I.t) : _ O.t =
+  let open Always in
+  let spec = Reg_spec.create ~clock:i.clock ~clear:i.clear () in
+  let sm = State_machine.create (module State) spec in
+  let reg w = Variable.reg spec ~width:w in
+  let sign = reg 1 in
+  let mant = reg 53 in
+  let e = reg 14 (* E: x = mant 2^E *) in
+  let p = reg 14 (* the decimal exponent *) in
+  let prec = reg 5 in
+  let num = reg 128 in
+  let den = reg 64 in
+  let mshift = reg 128 in
+  let factor = reg 64 in
+  let rem = reg 66 in
+  let quotient = reg 64 in
+  let overflow = reg 1 in
+  let count = reg 8 in
+  let shift_left = reg 8 in
+  let digits = reg (4 * max_precision) in
+  let digit = reg 4 in
+  let k = reg 5 in
+  let sd = reg 5 (* significant digits after stripping zeros *) in
+  let chars = reg 256 in
+  let length = reg 6 in
+  let done_ = reg 1 in
+  let ok = reg 1 in
+  (* Emitting: the stage, and a counter within it. *)
+  let stage = reg 4 in
+  let j = reg 6 in
+  let rom width values = fun index -> mux index (List.map values ~f:(fun v -> of_int64 ~width v)) in
+  let pow5 =
+    rom 64 (List.init 32 ~f:(fun n -> if n <= max_q then Int64.pow 5L (Int64.of_int n) else 0L))
+  in
+  let bits5 = rom 8 (List.init 32 ~f:(fun n ->
+    if n <= max_q then Int64.of_int (64 - Int64.clz (Int64.pow 5L (Int64.of_int n))) else 64L))
+  in
+  let pow10 =
+    rom 64 (List.init 32 ~f:(fun n -> if n <= 18 then Int64.pow 10L (Int64.of_int n) else Int64.max_value))
+  in
+  let finish_fail = [ ok <--. 0; done_ <--. 1; sm.set_next Idle ] in
+  (* The digit at index [d] (0, the first), of [prec]. *)
+  let digit_at d =
+    mux
+      (uresize (prec.value -:. 1 -: uresize d 5) 5)
+      (List.init 32 ~f:(fun n ->
+         if n < max_precision then digits.value.:[(4 * n) + 3, 4 * n] else zero 4))
+  in
+  let char c = of_int ~width:8 (Char.to_int c) in
+  let ascii d = uresize d 8 +: char '0' in
+  let push c =
+    [ chars <-- (chars.value |: log_shift sll (uresize c 256) (sll (uresize length.value 9) 3))
+    ; length <-- length.value +:. 1
+    ]
+  in
+  compile
+    [ done_ <--. 0
+    ; sm.switch
+        [ ( Idle
+          , let ex = i.x.:[62, 52]
+            and frac = i.x.:[51, 0] in
+            let e2 = uresize ex 14 -:. 1023 in
+            [ when_
+                i.start
+                [ chars <--. 0
+                ; length <--. 0
+                ; sign <-- msb i.x
+                ; prec <-- mux2 (i.precision ==:. 0) (one 5) i.precision
+                ; if_ ((ex ==:. 2047) |: ((ex ==:. 0) &: (frac <>:. 0)) |: (i.precision >:. max_precision))
+                    finish_fail
+                  @@ elif
+                       (ex ==:. 0)
+                       (* Zero: "0" or "-0". *)
+                       [ chars <-- mux2 (msb i.x) (uresize (char '0' @: char '-') 256) (uresize (char '0') 256)
+                       ; length <-- mux2 (msb i.x) (of_int ~width:6 2) (of_int ~width:6 1)
+                       ; ok <--. 1
+                       ; done_ <--. 1
+                       ]
+                       [ mant <-- (vdd @: frac)
+                       ; e <-- uresize ex 14 -:. 1075
+                       ; (* floor(e2 log10 2), within one. *)
+                         p <-- sel_bottom (sra (sresize e2 20 *+ of_int ~width:12 1233) 12) 14
+                       ; sm.set_next Setup
+                       ]
+                ]
+            ] )
+        ; ( Setup
+          , (* q = prec - 1 - p. *)
+            let q = uresize prec.value 14 -:. 1 -: p.value in
+            let r = zero 14 -: q in
+            [ quotient <--. 0
+            ; overflow <--. 0
+            ; rem <--. 0
+            ; if_
+                (msb q)
+                [ (* x / 10^r = (M 2^E) / (5^r 2^r) *)
+                  if_
+                    (r >:. max_q)
+                    finish_fail
+                    (let b' = e.value -: r in
+                     [ if_
+                         (msb b')
+                         (* M over 5^r << -b' *)
+                         (let shift = zero 14 -: b' in
+                          [ if_
+                              (uresize (bits5 (sel_bottom r 5)) 14 +: shift >:. 64)
+                              finish_fail
+                              [ num <-- uresize mant.value 128
+                              ; den <-- log_shift sll (pow5 (sel_bottom r 5)) (sel_bottom shift 6)
+                              ; factor <--. 1
+                              ; shift_left <--. 0
+                              ; mshift <-- uresize mant.value 128
+                              ; count <--. 128
+                              ; sm.set_next Div
+                              ]
+                          ])
+                         [ if_
+                             (b' >:. 75)
+                             finish_fail
+                             [ num <-- uresize mant.value 128
+                             ; den <-- pow5 (sel_bottom r 5)
+                             ; shift_left <-- sel_bottom b' 8
+                             ; count <--. 0
+                             ; sm.set_next Shift
+                             ]
+                         ]
+                     ])
+                ]
+                [ (* x 10^q = M 5^q 2^(E + q) *)
+                  if_
+                    (q >:. max_q)
+                    finish_fail
+                    (let a = e.value +: q in
+                     [ if_
+                         ((~:(msb a)) &: (a >:. 12))
+                         finish_fail
+                         [ if_
+                             (msb a &: ((zero 14 -: a) >:. 63))
+                             finish_fail
+                             [ num <--. 0
+                             ; mshift <-- uresize mant.value 128
+                             ; factor <-- pow5 (sel_bottom q 5)
+                             ; den
+                               <-- mux2
+                                     (msb a)
+                                     (log_shift sll (one 64) (sel_bottom (zero 14 -: a) 6))
+                                     (one 64)
+                             ; shift_left <-- mux2 (msb a) (zero 8) (sel_bottom a 8)
+                             ; count <--. 64
+                             ; sm.set_next Mul
+                             ]
+                         ]
+                     ])
+                ]
+            ] )
+        ; ( Mul
+          , (* num = M 5^q, a bit of 5^q a step. *)
+            [ when_ (lsb factor.value) [ num <-- num.value +: mshift.value ]
+            ; mshift <-- sll mshift.value 1
+            ; factor <-- srl factor.value 1
+            ; count <-- count.value -:. 1
+            ; when_ (count.value ==:. 1) [ count <--. 0; sm.set_next Shift ]
+            ] )
+        ; ( Shift
+          , [ if_
+                (count.value ==: shift_left.value)
+                [ count <--. 128; sm.set_next Div ]
+                [ num <-- sll num.value 1; count <-- count.value +:. 1 ]
+            ] )
+        ; ( Div
+          , (* Restoring: num / den, a bit a step from the top. *)
+            let r = sll rem.value 1 |: uresize (msb num.value) 66 in
+            let fits = r >=: uresize den.value 66 in
+            [ if_
+                (count.value ==:. 0)
+                [ sm.set_next Check ]
+                [ rem <-- mux2 fits (r -: uresize den.value 66) r
+                ; quotient <-- (sll quotient.value 1 |: uresize fits 64)
+                ; overflow <-- (overflow.value |: msb quotient.value)
+                ; num <-- sll num.value 1
+                ; count <-- count.value -:. 1
+                ]
+            ] )
+        ; ( Check
+          , (* The integer part should have [prec] digits: else the decimal
+               exponent was off by one. *)
+            let top = pow10 (uresize prec.value 5) in
+            let bottom = pow10 (uresize (prec.value -:. 1) 5) in
+            [ if_
+                (overflow.value |: (quotient.value >=: top))
+                [ p <-- p.value +:. 1; sm.set_next Setup ]
+              @@ elif
+                   (quotient.value <: bottom)
+                   [ p <-- p.value -:. 1; sm.set_next Setup ]
+                   [ sm.set_next Round ]
+            ] )
+        ; ( Round
+          , (* To nearest, ties to even: twice the remainder against the
+               denominator. *)
+            let twice = sll rem.value 1 in
+            let d = uresize den.value 66 in
+            let up = (twice >: d) |: ((twice ==: d) &: lsb quotient.value) in
+            let q = quotient.value +: uresize up 64 in
+            [ if_
+                (q ==: pow10 (uresize prec.value 5))
+                [ quotient <-- pow10 (uresize (prec.value -:. 1) 5); p <-- p.value +:. 1 ]
+                [ quotient <-- q ]
+            ; k <--. 0
+            ; digit <--. 0
+            ; digits <--. 0
+            ; sm.set_next Digits
+            ] )
+        ; ( Digits
+          , (* Most significant first: subtract powers of ten. *)
+            let power = pow10 (uresize (prec.value -:. 1 -: k.value) 5) in
+            [ if_
+                (quotient.value >=: power)
+                [ quotient <-- quotient.value -: power; digit <-- digit.value +:. 1 ]
+                [ digits <-- (sll digits.value 4 |: uresize digit.value (4 * max_precision))
+                ; digit <--. 0
+                ; k <-- k.value +:. 1
+                ; when_ (k.value ==: prec.value -:. 1) [ sd <-- prec.value; sm.set_next Strip ]
+                ]
+            ] )
+        ; ( Strip
+          , [ if_
+                ((sd.value >:. 1) &: (digit_at (sd.value -:. 1) ==:. 0))
+                [ sd <-- sd.value -:. 1 ]
+                [ stage <--. 0; j <--. 0; sm.set_next Emit ]
+            ] )
+        ; ( Emit
+          , (* %f style when -4 <= p < prec, else %e. Stages: 0 the sign;
+               %f: 1 the integer digits (p >= 0) or "0" (p < 0), 2 the
+               point, 3 zeros after it (p < 0), 4 the remaining digits;
+               %e: 5 the first digit, 9 the point, 6 the rest, 7 'e' and
+               the exponent's sign, 8 its digits; 15 done. *)
+            let pv = p.value in
+            let fixed = (pv <+ sresize (uresize prec.value 6) 14) &: (pv >=+. -4) in
+            let next s = [ stage <--. s; j <--. 0 ] in
+            let jw = uresize j.value 14 in
+            let ax = mux2 (msb pv) (zero 14 -: pv) pv in
+            [ switch
+                stage.value
+                [ ( of_int ~width:4 0
+                  , [ when_ sign.value (push (char '-'))
+                    ; if_ fixed (next 1) (next 5)
+                    ] )
+                ; ( of_int ~width:4 1
+                  , [ if_
+                        (msb pv)
+                        (push (char '0') @ next 2)
+                        (push (ascii (digit_at (sel_bottom j.value 5)))
+                         @ [ j <-- j.value +:. 1; when_ (jw ==: pv) (next 2) ])
+                    ] )
+                ; ( of_int ~width:4 2
+                  , (* A point only if digits follow. *)
+                    let after = mux2 (msb pv) (uresize sd.value 14) (uresize sd.value 14 -: pv -:. 1) in
+                    [ if_
+                        (after >+. 0)
+                        (push (char '.') @ [ stage <--. 3; j <--. 0 ])
+                        (next 15)
+                    ] )
+                ; ( of_int ~width:4 3
+                  , let zeros = mux2 (msb pv) (zero 14 -: pv -:. 1) (zero 14) in
+                    [ if_
+                        (jw ==: zeros)
+                        [ stage <--. 4; j <-- uresize (mux2 (msb pv) (zero 14) (pv +:. 1)) 6 ]
+                        (push (char '0') @ [ j <-- j.value +:. 1 ])
+                    ] )
+                ; ( of_int ~width:4 4
+                  , [ if_
+                        (j.value >=: uresize sd.value 6)
+                        (next 15)
+                        (push (ascii (digit_at (sel_bottom j.value 5))) @ [ j <-- j.value +:. 1 ])
+                    ] )
+                ; ( of_int ~width:4 5
+                  , push (ascii (digit_at (zero 5))) @ next 9 )
+                ; ( of_int ~width:4 9
+                  , [ if_ (sd.value >:. 1) (push (char '.') @ [ stage <--. 6; j <--. 1 ]) (next 7) ] )
+                ; ( of_int ~width:4 6
+                  , [ if_
+                        (j.value >=: uresize sd.value 6)
+                        (next 7)
+                        (push (ascii (digit_at (sel_bottom j.value 5))) @ [ j <-- j.value +:. 1 ])
+                    ] )
+                ; ( of_int ~width:4 7
+                  , [ if_
+                        (j.value ==:. 0)
+                        (push (char 'e') @ [ j <--. 1 ])
+                        (push (mux2 (msb pv) (char '-') (char '+')) @ next 8)
+                    ] )
+                ; ( of_int ~width:4 8
+                  , (* At least two digits. *)
+                    let hundreds = mux2 (ax >=:. 300) (of_int ~width:14 3) (mux2 (ax >=:. 200) (of_int ~width:14 2) (mux2 (ax >=:. 100) (one 14) (zero 14))) in
+                    let rest = ax -: (sll hundreds 6 +: sll hundreds 5 +: sll hundreds 2) in
+                    let tens =
+                      List.fold (List.init 9 ~f:(fun n -> n + 1)) ~init:(zero 14) ~f:(fun acc t ->
+                        mux2 (rest >=:. 10 * t) (of_int ~width:14 t) acc)
+                    in
+                    let units = rest -: (sll tens 3 +: sll tens 1) in
+                    [ if_
+                        (j.value ==:. 0)
+                        [ if_
+                            (hundreds <>:. 0)
+                            (push (ascii (sel_bottom hundreds 4)) @ [ j <--. 1 ])
+                            [ j <--. 1 ]
+                        ]
+                      @@ elif (j.value ==:. 1) (push (ascii (sel_bottom tens 4)) @ [ j <--. 2 ])
+                           (push (ascii (sel_bottom units 4)) @ next 15)
+                    ] )
+                ; of_int ~width:4 15, [ ok <--. 1; done_ <--. 1; sm.set_next Idle ]
+                ]
+            ] )
+        ]
+    ];
+  { O.done_ = done_.value; ok = ok.value; length = length.value; chars = chars.value }
+;;

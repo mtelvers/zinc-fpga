@@ -21,6 +21,9 @@ module Op = struct
   let of_int = 4
   let to_int = 5
   let sqrt = 6
+
+  (* [a] an unsigned integer below 2^53 (exact). *)
+  let of_uint53 = 7
 end
 
 module I = struct
@@ -199,6 +202,18 @@ let create (i : _ I.t) : _ O.t =
                             ; sm.set_next Normalize
                             ]
                         ])
+                  @@ elif
+                       (op_is Op.of_uint53)
+                       [ if_
+                           (i.a ==:. 0)
+                           (finish (zero 64))
+                           [ s <--. 0
+                           ; n <-- uresize (sel_bottom i.a 53) 58
+                           ; e <--. 1023 + 55
+                           ; sticky <--. 0
+                           ; sm.set_next Normalize
+                           ]
+                       ]
                   @@ elif
                        (op_is Op.to_int)
                        (let ex = i.a.:[62, 52] in

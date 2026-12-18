@@ -351,6 +351,14 @@ module State = struct
     | Fl_op
     | Fl_wait
     | Fl_alloc
+    | Fs_header
+    | Fs_last
+    | Fs_read
+    | Fs_char
+    | Fs_convert
+    | Fs_wait1
+    | Fs_scale
+    | Fs_wait2
     | Rf_f0
     | Rf_f1
     | Rf_f3
@@ -865,13 +873,26 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   let fb = vreg ~width:64 in
   let fl_r = vreg ~width:64 in
   let fpu_start = Variable.wire ~default:gnd in
+  let fpu_op = vreg ~width:3 in
+  (* float_of_string (Fs_ states): the digits as an integer, how many are
+     significant, how many after the point, where we are (0 the integer
+     part, 1 the fraction, 2 the exponent's sign, 3 its digits), the
+     exponent and its sign, the number's sign. *)
+  let fs_mant = vreg ~width:64 in
+  let fs_digits = vreg ~width:6 in
+  let fs_frac = reg () in
+  let fs_phase = vreg ~width:2 in
+  let fs_exp = reg () in
+  let fs_exp_neg = flag () in
+  let fs_exp_digits = flag () in
+  let fs_neg = flag () in
+  let fs_any = flag () in
   let fpu =
     Fpu.create
       { Fpu.I.clock = i.clock
       ; clear = i.clear
       ; start = fpu_start.value
-      ; op =
-          mux2 (fl_kind.value ==:. 16) (of_int ~width:3 Fpu.Op.sqrt) (sel_bottom fl_kind.value 3)
+      ; op = fpu_op.value
       ; a = fa.value
       ; b = fb.value
       }
@@ -1479,9 +1500,17 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
     (id >=:. first_float) &: (id <:. first_float + List.length Primitive.float_kinds)
   in
   let fl_binary k = (k <=:. 3) |: ((k >=:. 8) &: (k <=:. 14)) in
+  (* 10^k, k <= 22: exact doubles. *)
+  let fs_power k =
+    mux
+      (sel_bottom k 5)
+      (List.init 32 ~f:(fun n ->
+         of_int64 ~width:64 (Int64.bits_of_float (if n <= 22 then 10. **. Float.of_int n else 0.))))
+  in
   let float_start ~arg ~stk =
     let kind = sel_bottom (arg -:. first_float) 5 in
     [ fl_kind <-- kind
+    ; fpu_op <-- mux2 (kind ==:. 16) (of_int ~width:3 Fpu.Op.sqrt) (sel_bottom kind 3)
     ; fl_b <-- stk
     ; if_
         (kind ==:. 4)
@@ -1507,6 +1536,9 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                      [ data_raddr <-- word_of accu.value -:. 1; sm.set_next Dup_header ]
                      (next 2)
                  ]
+            @@ elif
+                 (arg ==:. Primitive.id Float_of_string)
+                 [ data_raddr <-- word_of accu.value -:. 1; sm.set_next Fs_header ]
             @@ elif
                  (arg ==:. Primitive.id Int_of_string)
                  [ data_raddr <-- word_of accu.value -:. 1; sm.set_next Ios_header ]
@@ -3770,6 +3802,121 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                    ]
               @@ elif ((c ==:. Char.to_int '_') &: (p_b.value <>:. 0)) step
                    (host_call ~nargs:(of_int ~width:w 1) ~length:2)
+            ] )
+        ; (* float_of_string: [+-]digits[.digits][(e|E)[+-]digits], '_'
+             anywhere, at most 15 significant digits and a power of ten
+             up to 22: the digits (an exact double) times or over the
+             power (exact too), one rounding, as strtod's (Clinger's fast
+             path). Anything else: the host. *)
+          ( Fs_header
+          , [ p_count <-- size_of data_q
+            ; data_raddr <-- word_of accu.value +: size_of data_q -:. 1
+            ; sm.set_next Fs_last
+            ] )
+        ; ( Fs_last
+          , [ p_c <-- sll p_count.value 2 -:. 1 -: uresize (sel_top data_q 8) w
+            ; p_addr <-- accu.value
+            ; p_count <--. 0
+            ; fs_mant <--. 0
+            ; fs_digits <--. 0
+            ; fs_frac <--. 0
+            ; fs_phase <--. 0
+            ; fs_exp <--. 0
+            ; fs_exp_neg <--. 0
+            ; fs_exp_digits <--. 0
+            ; fs_neg <--. 0
+            ; fs_any <--. 0
+            ; sm.set_next Fs_read
+            ] )
+        ; ( Fs_read
+          , let k = mux2 fs_exp_neg.value (zero w -: fs_exp.value) fs_exp.value -: fs_frac.value in
+            let to_host = host_call ~nargs:(of_int ~width:w 1) ~length:2 in
+            [ if_
+                (p_count.value ==: p_c.value)
+                [ if_
+                    (~:(fs_any.value) |: ((fs_phase.value >=:. 2) &: ~:(fs_exp_digits.value)))
+                    to_host
+                  @@ elif
+                       (fs_mant.value ==:. 0)
+                       (* Zero, whatever the exponent. *)
+                       [ fl_r <-- (fs_neg.value @: zero 63); fl_kind <--. 4; sm.set_next Fl_alloc ]
+                  @@ elif
+                       ((k >+. 22) |: (k <+. -22))
+                       to_host
+                       [ fa <-- fs_mant.value
+                       ; fb <-- fs_power (mux2 (msb k) (zero w -: k) k)
+                       ; fpu_op <--. Fpu.Op.of_uint53
+                       ; fs_exp <-- k
+                       ; sm.set_next Fs_convert
+                       ]
+                ]
+                [ data_raddr <-- word_of p_addr.value; sm.set_next Fs_char ]
+            ] )
+        ; ( Fs_char
+          , let c = mux (sel_bottom p_addr.value 2) (split_lsb ~part_width:8 data_q) in
+            let is c' = c ==:. Char.to_int c' in
+            let digit = (c >=:. Char.to_int '0') &: (c <=:. Char.to_int '9') in
+            let d = uresize (c -:. Char.to_int '0') 64 in
+            let step = [ p_addr <-- p_addr.value +:. 1; p_count <-- p_count.value +:. 1; sm.set_next Fs_read ] in
+            let to_host = host_call ~nargs:(of_int ~width:w 1) ~length:2 in
+            let phase k = fs_phase.value ==:. k in
+            [ if_ (is '_') step
+              @@ elif
+                   ((p_count.value ==:. 0) &: (is '-' |: is '+'))
+                   ([ fs_neg <-- is '-' ] @ step)
+              @@ elif
+                   (digit &: (phase 0 |: phase 1))
+                   [ if_
+                       ((fs_mant.value ==:. 0) &: (d ==:. 0))
+                       (* A leading zero: insignificant, but after the point
+                          it still moves the point. *)
+                       ([ fs_any <--. 1; when_ (phase 1) [ fs_frac <-- fs_frac.value +:. 1 ] ] @ step)
+                       [ if_
+                           (fs_digits.value ==:. 15)
+                           to_host
+                           ([ fs_mant <-- sll fs_mant.value 3 +: sll fs_mant.value 1 +: d
+                            ; fs_digits <-- fs_digits.value +:. 1
+                            ; fs_any <--. 1
+                            ; when_ (phase 1) [ fs_frac <-- fs_frac.value +:. 1 ]
+                            ]
+                            @ step)
+                       ]
+                   ]
+              @@ elif ((is '.') &: phase 0) ([ fs_phase <--. 1 ] @ step)
+              @@ elif ((is 'e' |: is 'E') &: ~:(fs_phase.value.:(1)) &: fs_any.value) ([ fs_phase <--. 2 ] @ step)
+              @@ elif
+                   ((is '-' |: is '+') &: phase 2)
+                   ([ fs_exp_neg <-- is '-'; fs_phase <--. 3 ] @ step)
+              @@ elif
+                   (digit &: fs_phase.value.:(1))
+                   [ if_
+                       (fs_exp.value >:. 1000)
+                       to_host
+                       ([ fs_exp <-- sll fs_exp.value 3 +: sll fs_exp.value 1 +: sel_bottom d w
+                        ; fs_exp_digits <--. 1
+                        ; fs_phase <--. 3
+                        ]
+                        @ step)
+                   ]
+                   to_host
+            ] )
+        ; Fs_convert, [ fpu_start <-- vdd; sm.set_next Fs_wait1 ]
+        ; ( Fs_wait1
+          , [ when_
+                fpu.done_
+                [ fa <-- fpu.result
+                ; fpu_op <-- mux2 (msb fs_exp.value) (of_int ~width:3 Fpu.Op.div) (of_int ~width:3 Fpu.Op.mul)
+                ; if_
+                    (fs_exp.value ==:. 0)
+                    [ fl_r <-- (fs_neg.value @: fpu.result.:[62, 0]); fl_kind <--. 4; sm.set_next Fl_alloc ]
+                    [ sm.set_next Fs_scale ]
+                ]
+            ] )
+        ; Fs_scale, [ fpu_start <-- vdd; sm.set_next Fs_wait2 ]
+        ; ( Fs_wait2
+          , [ when_
+                fpu.done_
+                [ fl_r <-- (fs_neg.value @: fpu.result.:[62, 0]); fl_kind <--. 4; sm.set_next Fl_alloc ]
             ] )
         ; ( Fi_header
           , (* format_int "%d" or "%i" only: the format is one word, '%'

@@ -118,6 +118,13 @@ let%expect_test "conversions" =
     ~f:(fun x ->
       let got = run Fpu.Op.of_int (Int64.of_int x) 0L in
       if not (Int64.equal got (Int64.bits_of_float (Float.of_int x))) then Int.incr failures);
+  (* integers below 2^53 to float *)
+  List.iter
+    ([ 0L; 1L; 9007199254740991L; 999999999999999L ]
+     @ List.init 2000 ~f:(fun _ -> Random.State.int64 st 9007199254740992L))
+    ~f:(fun x ->
+      let got = run Fpu.Op.of_uint53 x 0L in
+      if not (Int64.equal got (Int64.bits_of_float (Int64.to_float x))) then Int.incr failures);
   (* float to int: truncation; out of range or NaN, 0x80000000 *)
   List.iter
     (specials
