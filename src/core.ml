@@ -356,6 +356,10 @@ module State = struct
     | Fl_wait
     | Fl_alloc
     | Fl_power
+    | Tm_convert
+    | Tm_wait1
+    | Tm_divide
+    | Tm_wait2
     | Fl_power_wait
     | Fs_header_ff
     | Ff_last
@@ -466,6 +470,7 @@ module State = struct
     | Fi_word
     | Fi_digit
     | Fi_alloc
+    | Fi_radix
     | Bc_dims
     | Bc_length
     | Bc_w1
@@ -637,7 +642,11 @@ let record_of_slot (l : Layout.t) s =
 (* Heap words a host call may allocate. *)
 let host_reserve = 256
 
-let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layout) (i : _ I.t)
+let create
+  ~(layout : Layout.t)
+  ?(semispace_words = Layout.semispace_words layout)
+  ?(clock_hz = 50_000_000)
+  (i : _ I.t)
   : _ O.t
   =
   let l = layout in
@@ -891,6 +900,9 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   let fpu_op = vreg ~width:3 in
   (* x ** n, n an integer (Powi), for caml_power_float. *)
   let powi_start = Variable.wire ~default:gnd in
+  (* Sys.time: cycles since reset, over the clock's rate. *)
+  let cycles = Variable.reg spec ~width:64 in
+  compile [ cycles <-- cycles.value +:. 1 ];
   let powi_n = vreg ~width:8 in
   let powi =
     Powi.create
@@ -997,6 +1009,8 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   let fi_k = vreg ~width:4 in
   let fi_digit = vreg ~width:4 in
   let fi_started = flag () in
+  (* format_int's %x (1), %X (2), %o (3) (Fi_radix) *)
+  let fi_radix = vreg ~width:2 in
   (* caml_hash (runtime/hash.c): the rolling hash, values still to count,
      queue limit and positions (the queue is scratch space at [heap]), the
      value being hashed with its size, loop index and end, string length, a
@@ -1588,6 +1602,12 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                      i.standalone
                      [ sm.set_next Halted ]
                      (host_call ~nargs:(of_int ~width:w 1) ~length:2)
+                 ]
+            @@ elif
+                 (arg ==:. Primitive.id Sys_time)
+                 [ fa <-- uresize (sel_bottom cycles.value 53) 64
+                 ; fpu_op <--. Fpu.Op.of_uint53
+                 ; sm.set_next Tm_convert
                  ]
             @@ elif
                  (arg ==:. Primitive.id Sys_get_stdlib_dirs)
@@ -4114,7 +4134,55 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                 ; fi_started <--. 0
                 ; sm.set_next Fi_digit
                 ]
-                (host_call ~nargs:(of_int ~width:w 2) ~length:2)
+              @@ elif
+                   (data_q ==:. 0x01007525)
+                   (* %u: the int's 31 bits, unsigned (Unsigned_long_val) *)
+                   [ fi_buf <--. 0
+                   ; fi_len <--. 0
+                   ; p_a <-- (p_a.value &: of_int ~width:w 0x7FFF_FFFF)
+                   ; fi_k <--. 0
+                   ; fi_digit <--. 0
+                   ; fi_started <--. 0
+                   ; sm.set_next Fi_digit
+                   ]
+              @@ elif
+                   ((data_q ==:. 0x01007825) |: (data_q ==:. 0x01005825) |: (data_q ==:. 0x01006F25))
+                   [ fi_buf <--. 0
+                   ; fi_len <--. 0
+                   ; p_a <-- (p_a.value &: of_int ~width:w 0x7FFF_FFFF)
+                   ; fi_k <--. 0
+                   ; fi_started <--. 0
+                   ; fi_radix
+                     <-- mux2
+                           (data_q ==:. 0x01007825)
+                           (of_int ~width:2 1)
+                           (mux2 (data_q ==:. 0x01005825) (of_int ~width:2 2) (of_int ~width:2 3))
+                   ; sm.set_next Fi_radix
+                   ]
+                   (host_call ~nargs:(of_int ~width:w 2) ~length:2)
+            ] )
+        ; ( Fi_radix
+          , (* Hexadecimal (8 digits) or octal (11), a bit group each, from
+               the top; leading zeros skipped. *)
+            let octal = fi_radix.value ==:. 3 in
+            let k = fi_k.value in
+            let hex_digit = mux k (List.init 16 ~f:(fun n -> if n < 8 then p_a.value.:[31 - (4 * n), 28 - (4 * n)] else zero 4)) in
+            let wide = uresize p_a.value 33 in
+            let oct_digit =
+              mux k (List.init 16 ~f:(fun n -> if n < 11 then uresize wide.:[32 - (3 * n), 30 - (3 * n)] 4 else zero 4))
+            in
+            let d = mux2 octal oct_digit hex_digit in
+            let last = mux2 octal (k ==:. 10) (k ==:. 7) in
+            let letter = mux2 (fi_radix.value ==:. 2) (of_int ~width:8 (Char.to_int 'A' - 10)) (of_int ~width:8 (Char.to_int 'a' - 10)) in
+            let c = mux2 (d <:. 10) (uresize d 8 +:. Char.to_int '0') (uresize d 8 +: letter) in
+            [ when_
+                (fi_started.value |: (d <>:. 0) |: last)
+                [ fi_buf <-- (sll fi_buf.value 8 |: uresize c 96)
+                ; fi_len <-- fi_len.value +:. 1
+                ; fi_started <--. 1
+                ]
+            ; fi_k <-- k +:. 1
+            ; when_ last [ sm.set_next Fi_alloc ]
             ] )
         ; ( Fi_digit
           , (* Decimal digits by subtracting powers of ten. *)
@@ -4798,6 +4866,20 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                          (mux2 lt (val_int (-1)) (mux2 gt (val_int 1) (val_int 0)))))
             ] )
         ; Fl_power, [ powi_start <-- vdd; sm.set_next Fl_power_wait ]
+        ; (* Sys.time: the cycles as a double, divided by the clock's rate. *)
+          Tm_convert, [ fpu_start <-- vdd; sm.set_next Tm_wait1 ]
+        ; ( Tm_wait1
+          , [ when_
+                fpu.done_
+                [ fa <-- fpu.result
+                ; fb <-- of_int64 ~width:64 (Int64.bits_of_float (Float.of_int clock_hz))
+                ; fpu_op <--. Fpu.Op.div
+                ; sm.set_next Tm_divide
+                ]
+            ] )
+        ; Tm_divide, [ fpu_start <-- vdd; sm.set_next Tm_wait2 ]
+        ; ( Tm_wait2
+          , [ when_ fpu.done_ [ fl_r <-- fpu.result; fl_kind <--. 4; sm.set_next Fl_alloc ] ] )
         ; ( Fl_power_wait
           , [ when_
                 powi.done_

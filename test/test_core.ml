@@ -144,8 +144,8 @@ let%expect_test "conv: format_int, int_of_string, Bigarray creation" =
   let t = run ~layout:Zinc_isa.Layout.ddr "conv_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 7003)) (t.cycles 36192))
-    output: "0 7 -42 1000000000 1073741823 -1073741824 123456\n-17|   42|ff|-1234\n123 -45 6 1000 1073741823 -1073741824 F 31 F F F\n5 z 3 77 2 0\n", host calls: 31
+    ((Matched (steps 8298)) (t.cycles 41954))
+    output: "0 7 -42 1000000000 1073741823 -1073741824 123456\n-17|   42|ff|-1234|BEEF|10|2147483647|7fffffff|17777777777|7|0\n123 -45 6 1000 1073741823 -1073741824 F 31 F F F\n5 z 3 77 2 0\n", host calls: 30
     |}]
 ;;
 

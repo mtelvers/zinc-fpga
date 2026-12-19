@@ -152,6 +152,7 @@ type t =
   | Format_float
   | Sys_exit
   | Sys_get_stdlib_dirs
+  | Sys_time
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
@@ -282,6 +283,7 @@ let name = function
   | Format_float -> "caml_format_float"
   | Sys_exit -> "caml_sys_exit"
   | Sys_get_stdlib_dirs -> "caml_sys_get_stdlib_dirs"
+  | Sys_time -> "caml_sys_time"
 ;;
 
 (* What the core passes as the first argument (otherwise the tables) when it
