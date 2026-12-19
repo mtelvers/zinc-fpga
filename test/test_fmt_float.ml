@@ -77,7 +77,7 @@ let%expect_test "%.Ng" =
   [%expect {|
     host: 1.0000000000000001e-05 %.1g
     host: 1.3556641489917862e-05 %.1g
-    3189 checked, 0 wrong, 334 to the host
+    3189 checked, 0 wrong, 320 to the host
     |}]
 ;;
 
@@ -105,6 +105,8 @@ let%expect_test "%.Pf and %.Pe" =
   let values =
     [ 0.; -0.; 1.; -1.; 0.1; 0.5; 1.5; 2.5; 0.125; 9.96; 99.95; 0.05; 0.005; 3.14159265358979
     ; 1234.5; 1e15; 123456789.987654321; 0.000123; 1e-7; 5e-324; 1e300; Float.nan
+    ; Float.infinity; Float.neg_infinity; -.Float.nan; 0.001; 0.0049; 0.0051; 0.00499999999
+    ; 4e-7; 5e-7; 6e-7; 0.05; 0.015; 0.25; 0.75; 0.4; 0.6; 1e-20; -0.004; -0.006
     ]
   in
   List.iter values ~f:(fun x ->
@@ -123,5 +125,5 @@ let%expect_test "%.Pf and %.Pe" =
     check (if Random.State.bool st then Fmt_float.Style.f else Fmt_float.Style.e) x p
   done;
   Stdio.printf "%d checked, %d wrong, %d to the host\n" !total !wrong !host;
-  [%expect {| 3308 checked, 0 wrong, 443 to the host |}]
+  [%expect {| 3574 checked, 0 wrong, 257 to the host |}]
 ;;

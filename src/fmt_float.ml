@@ -82,6 +82,10 @@ let create (i : _ I.t) : _ O.t =
   let prec = reg 5 (* significant digits *) in
   let style = reg 2 in
   let decimals = reg 5 (* %e and %f's precision *) in
+  (* %f of a value with no digit before its last decimal place (or perhaps
+     one: the decimal exponent is an estimate): a digit is worked out, and
+     the place rounds up only if the value exceeds half of it. *)
+  let tiny = reg 1 in
   let num = reg 128 in
   let den = reg 64 in
   let mshift = reg 128 in
@@ -155,9 +159,24 @@ let create (i : _ I.t) : _ O.t =
                         (i.style ==:. Style.e)
                         (i.precision +:. 1)
                         (mux2 (i.precision ==:. 0) (one 5) i.precision)
+                ; tiny <--. 0
                 ; if_
-                    ((ex ==:. 2047)
-                     |: ((ex ==:. 0) &: (frac <>:. 0))
+                    (ex ==:. 2047)
+                    (* inf, -inf, nan, -nan (glibc's, the sign of a NaN
+                       too) *)
+                    (let neg = msb i.x in
+                     let word = if_ (frac ==:. 0) in
+                     let name a b c = [ chars.(0) <-- char a; chars.(1) <-- char b; chars.(2) <-- char c ] in
+                     let neg_name a b c = [ chars.(0) <-- char '-'; chars.(1) <-- char a; chars.(2) <-- char b; chars.(3) <-- char c ] in
+                     [ if_
+                         neg
+                         ([ length <--. 4 ] @ [ word (neg_name 'i' 'n' 'f') (neg_name 'n' 'a' 'n') ])
+                         ([ length <--. 3 ] @ [ word (name 'i' 'n' 'f') (name 'n' 'a' 'n') ])
+                     ; ok <--. 1
+                     ; done_ <--. 1
+                     ])
+                  @@ elif
+                    (((ex ==:. 0) &: (frac <>:. 0))
                      |: ((i.style ==:. Style.g) &: (i.precision >:. max_precision))
                      |: ((i.style ==:. Style.e) &: (i.precision >:. max_precision - 1))
                      (* within the 32 characters *)
@@ -193,10 +212,11 @@ let create (i : _ I.t) : _ O.t =
             let digits_f = p.value +:. 1 +: uresize decimals.value 14 in
             [ if_
                 (style.value ==:. Style.f)
-                [ if_
-                    ((digits_f <+. 1) |: (digits_f >+. max_precision))
-                    finish_fail
-                    [ prec <-- sel_bottom digits_f 5; sm.set_next Top ]
+                [ if_ (digits_f >+. max_precision) finish_fail
+                  @@ elif (digits_f >=+. 1) [ prec <-- sel_bottom digits_f 5; tiny <--. 0; sm.set_next Top ]
+                  @@ elif (digits_f >=+. -1) [ prec <--. 1; tiny <--. 1; sm.set_next Top ]
+                       (* Below half the last place whatever the estimate. *)
+                       [ digits <--. 0; p <--. 0; prec <--. 1; sm.set_next Strip ]
                 ]
                 [ sm.set_next Top ]
             ] )
@@ -322,14 +342,27 @@ let create (i : _ I.t) : _ O.t =
             let d = uresize den.value 66 in
             let up = (twice >: d) |: ((twice ==: d) &: lsb quotient.value) in
             let q = quotient.value +: uresize up 64 in
+            (* %f, tiny: the digit before the last place's (quotient, one
+               digit, and the remainder): over 5, or 5 and more, rounds up
+               to a 1 there; else 0. *)
+            let places = p.value +:. 1 +: uresize decimals.value 14 in
+            let tiny_up = (quotient.value >:. 5) |: ((quotient.value ==:. 5) &: (rem.value <>:. 0)) in
             [ if_
-                (q ==: top.value)
-                [ quotient <-- bottom.value; p <-- p.value +:. 1 ]
-                [ quotient <-- q ]
-            ; k <--. 0
-            ; digit <--. 0
-            ; digits <--. 0
-            ; sm.set_next Digits
+                (tiny.value &: (places <+. 1))
+                [ if_
+                    ((places ==:. 0) &: tiny_up)
+                    [ digits <--. 1; p <-- zero 14 -: uresize decimals.value 14; prec <--. 1; sm.set_next Strip ]
+                    [ digits <--. 0; p <--. 0; prec <--. 1; sm.set_next Strip ]
+                ]
+                [ if_
+                    (q ==: top.value)
+                    [ quotient <-- bottom.value; p <-- p.value +:. 1 ]
+                    [ quotient <-- q ]
+                ; k <--. 0
+                ; digit <--. 0
+                ; digits <--. 0
+                ; sm.set_next Digits
+                ]
             ] )
         ; ( Digits
           , (* Most significant first: subtract powers of ten. *)
