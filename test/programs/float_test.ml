@@ -42,6 +42,11 @@ let () =
   print_newline ();
   Printf.printf "%.3f %5.2g %e\n" 3.14159 2.5 1234.5;
   List.iter
+    (fun (x, y) -> Printf.printf "%h " (x ** y))
+    [ 2., 10.; 1.5, 3.; -2., 3.; -2., 4.; 10., -2.; 0.1, 5.; 3., 0.; Float.nan, 0.; 1.0001, 64.
+    ; 7.25, -13.; 2., 1. ];
+  print_newline ();
+  List.iter
     (fun x -> Printf.printf "%f %.2f %.0f %e %.3e %.10f|" x x x x x x)
     [ 3.14159; -2.5; 0.125; 9.96; 1e15; 0.001; 1e-7; 123456.789; 0.; -0.; 0.006; -0.004; 0.5
     ; Float.infinity; Float.neg_infinity; Float.nan; -.Float.nan ];

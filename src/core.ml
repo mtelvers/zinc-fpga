@@ -355,6 +355,8 @@ module State = struct
     | Fl_op
     | Fl_wait
     | Fl_alloc
+    | Fl_power
+    | Fl_power_wait
     | Fs_header_ff
     | Ff_last
     | Ff_w0
@@ -887,6 +889,13 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   let fl_r = vreg ~width:64 in
   let fpu_start = Variable.wire ~default:gnd in
   let fpu_op = vreg ~width:3 in
+  (* x ** n, n an integer (Powi), for caml_power_float. *)
+  let powi_start = Variable.wire ~default:gnd in
+  let powi_n = vreg ~width:8 in
+  let powi =
+    Powi.create
+      { Powi.I.clock = i.clock; clear = i.clear; start = powi_start.value; x = fa.value; n = powi_n.value }
+  in
   (* float_of_string (Fs_ states): the digits as an integer, how many are
      significant, how many after the point, where we are (0 the integer
      part, 1 the fraction, 2 the exponent's sign, 3 its digits), the
@@ -1535,7 +1544,7 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
   let is_float id =
     (id >=:. first_float) &: (id <:. first_float + List.length Primitive.float_kinds)
   in
-  let fl_binary k = (k <=:. 3) |: ((k >=:. 8) &: (k <=:. 14)) in
+  let fl_binary k = (k <=:. 3) |: ((k >=:. 8) &: (k <=:. 14)) |: (k ==:. 17) in
   (* 10^k, k <= 22: exact doubles. *)
   let fs_power k =
     mux
@@ -4734,7 +4743,28 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
             let lt = ~:unordered &: ~:zeros &: (key a <: key b) in
             let gt = ~:unordered &: ~:zeros &: (key a >: key b) in
             let answer v = [ accu <-- v; sp <-- sp.value +:. 1 ] @ next 2 in
+            (* caml_power_float: y an integer, |y| <= 64 (else the host);
+               x ** 0 is 1 whatever x is. *)
+            let ey = b.:[62, 52] in
+            let my = vdd @: b.:[51, 0] in
+            let shift = sel_bottom (of_int ~width:11 1075 -: ey) 6 in
+            let whole = log_shift srl my shift in
+            let integral = (ey >=:. 1023) &: (ey <=:. 1029) &: (log_shift sll whole shift ==: my) in
+            let n = sel_bottom whole 8 in
+            let y_zero = b.:[62, 0] ==:. 0 in
             [ if_ ((k <=:. 5) |: (k ==:. 16)) [ fpu_start <-- vdd; sm.set_next Fl_wait ]
+              @@ elif
+                   (k ==:. 17)
+                   [ if_
+                       y_zero
+                       [ fl_r <-- of_int64 ~width:64 (Int64.bits_of_float 1.); sm.set_next Fl_alloc ]
+                     @@ elif
+                          integral
+                          [ powi_n <-- mux2 (msb b) (zero 8 -: n) n
+                          ; sm.set_next Fl_power
+                          ]
+                          (host_call ~nargs:(of_int ~width:w 2) ~length:2)
+                   ]
               @@ elif (k ==:. 6) [ fl_r <-- (a ^: of_int64 ~width:64 Int64.min_value); sm.set_next Fl_alloc ]
               @@ elif (k ==:. 7) [ fl_r <-- (gnd @: a.:[62, 0]); sm.set_next Fl_alloc ]
               @@ elif (k ==:. 8) (answer (val_bool eq))
@@ -4766,6 +4796,16 @@ let create ~(layout : Layout.t) ?(semispace_words = Layout.semispace_words layou
                          unordered
                          (mux2 (nan a &: nan b) (val_int 0) (mux2 (nan a) (val_int (-1)) (val_int 1)))
                          (mux2 lt (val_int (-1)) (mux2 gt (val_int 1) (val_int 0)))))
+            ] )
+        ; Fl_power, [ powi_start <-- vdd; sm.set_next Fl_power_wait ]
+        ; ( Fl_power_wait
+          , [ when_
+                powi.done_
+                [ if_
+                    powi.ok
+                    [ fl_r <-- powi.result; sm.set_next Fl_alloc ]
+                    (host_call ~nargs:(of_int ~width:w 2) ~length:2)
+                ]
             ] )
         ; ( Fl_wait
           , [ when_
