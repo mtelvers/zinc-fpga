@@ -251,7 +251,6 @@ module State = struct
     | Box_div
     | Box_div_done
     | Box_result
-    | Blit_src_word
     | Blit_dst_word
     | Prim_array_get
     | Prim_array_set
@@ -289,7 +288,6 @@ module State = struct
     | Lx_backtrk_code
     | Lx_bt_apply
     | Lx_char
-    | Lx_got_char
     | Lx_check_req
     | Lx_check
     | Lx_newstate
@@ -309,7 +307,6 @@ module State = struct
     | Ch_id
     | Ch_fd
     | Tp_next
-    | Tp_byte
     | Tp_wait
     | Tp_room
     | In_poll
@@ -374,7 +371,6 @@ module State = struct
     | Fs_header
     | Fs_last
     | Fs_read
-    | Fs_char
     | Fs_convert
     | Fs_wait1
     | Fs_scale
@@ -407,7 +403,7 @@ module State = struct
     | Fr_char
     | Iv_start
     | Iv_bytes
-    | Iv_fill
+    | Bs_fill
     | Iv_magic
     | Iv_len
     | Iv_nobj
@@ -466,7 +462,6 @@ module State = struct
     | Ios_header
     | Ios_last
     | Ios_read
-    | Ios_char
     | Fi_header
     | Fi_word
     | Fi_digit
@@ -745,7 +740,16 @@ let create
   (* Bounds-checked byte access: a store rather than a load. *)
   let prim_store = flag () in
   (* caml_blit_string/bytes: byte addresses, bytes left, direction. *)
-  let bl_src = reg () in
+  (* The byte stream (Bs_fill): a cursor, the word it is in (cached), and
+     where a refill returns to (bs_returns). One byte multiplexer, one
+     cache, one read path for every byte-at-a-time reader. *)
+  let bs_addr = reg () in
+  let bs_word = reg () in
+  let bs_word_addr = reg () in
+  let bs_valid = flag () in
+  let bs_ret = vreg ~width:4 in
+  (* The byte blit's source is the byte stream's cursor. *)
+  let bl_src = bs_addr in
   let bl_dst = reg () in
   let bl_len = reg () in
   let bl_down = flag () in
@@ -972,11 +976,6 @@ let create
      stack of fields to fill (its base and top) and the current ones (the
      next field's address and how many), the value to store, and the
      strings', doubles' and custom blocks' work. *)
-  let iv_p = reg () in
-  let iv_cache = reg () in
-  let iv_cache_addr = reg () in
-  let iv_cache_ok = flag () in
-  let iv_ret = vreg ~width:2 in
   let iv_n = vreg ~width:4 in
   let iv_acc = vreg ~width:64 in
   let iv_after = vreg ~width:4 in
@@ -1424,13 +1423,31 @@ let create
         ]
     ]
   in
+  (* The byte stream's callers: where a refill returns to. *)
+  let bs_returns =
+    State.[ Iv_code; Iv_bytes; Iv_strbyte; Iv_name; Ios_read; Fs_read; Tp_next; Lx_char; Blit_loop ]
+  in
+  let bs_return st =
+    Option.value_exn (List.findi bs_returns ~f:(fun _ s -> State.compare s st = 0)) |> fst
+  in
+  (* The byte at the cursor, to [f], the cursor stepping on; if its word
+     isn't cached, a refill (Bs_fill) and [ret] again. *)
+  let bs_take ?(down = gnd) ~ret f =
+    let hit = bs_valid.value &: (bs_word_addr.value ==: word_of bs_addr.value) in
+    let b = mux (sel_bottom bs_addr.value 2) (split_lsb ~part_width:8 bs_word.value) in
+    [ if_
+        hit
+        (f b @ [ bs_addr <-- mux2 down (bs_addr.value -:. 1) (bs_addr.value +:. 1) ])
+        [ data_raddr <-- word_of bs_addr.value; bs_ret <--. bs_return ret; sm.set_next Bs_fill ]
+    ]
+  in
   (* input_value's helpers: where a byte read returns to; what follows a
      big-endian number; giving up (the heap as it was, and the host); a
      byte from the stream, through the one-word cache. *)
-  let iv_ret_code = 0
-  and iv_ret_bytes = 1
-  and iv_ret_strbyte = 2
-  and iv_ret_name = 3 in
+  let iv_ret_code = State.Iv_code
+  and iv_ret_bytes = State.Iv_bytes
+  and iv_ret_strbyte = State.Iv_strbyte
+  and iv_ret_name = State.Iv_name in
   let iv_after_list =
     State.
       [ Iv_magic; Iv_len; Iv_nobj; Iv_words; Iv_reserve; Iv_int; Iv_shared; Iv_block32; Iv_strlen
@@ -1457,15 +1474,7 @@ let create
   let iv_afters = List.mapi iv_after_list ~f:(fun n s -> of_int ~width:4 n, [ sm.set_next s ]) in
   let iv_read ~n ~after = [ iv_n <--. n; iv_after <--. after; sm.set_next Iv_bytes ] in
   let iv_give_up = [ heap <-- iv_heap0.value ] @ host_call ~nargs:(of_int ~width:w 1) ~length:2 in
-  let iv_with_byte ~ret f =
-    let hit = iv_cache_ok.value &: (iv_cache_addr.value ==: word_of iv_p.value) in
-    let b = mux (sel_bottom iv_p.value 2) (split_lsb ~part_width:8 iv_cache.value) in
-    [ if_
-        hit
-        (f b @ [ iv_p <-- iv_p.value +:. 1 ])
-        [ data_raddr <-- word_of iv_p.value; iv_ret <--. ret; sm.set_next Iv_fill ]
-    ]
-  in
+  let iv_with_byte ~ret f = bs_take ~ret f in
   let iv_remember =
     write (iv_table.value +: iv_count.value) iv_v.value @ [ iv_count <-- iv_count.value +:. 1 ]
   in
@@ -3698,7 +3707,8 @@ let create
                 [ if_
                     bl_words.value
                     [ data_raddr <-- bl_src.value; sm.set_next Wblit_word ]
-                    [ data_raddr <-- word_of bl_src.value; sm.set_next Blit_src_word ]
+                    (bs_take ~down:bl_down.value ~ret:Blit_loop (fun b ->
+                       [ byte_value <-- b; data_raddr <-- word_of bl_dst.value; sm.set_next Blit_dst_word ]))
                 ]
             ] )
         ; ( Wblit_word
@@ -3752,11 +3762,6 @@ let create
                    ]
                    @ next 2)
               ] )
-        ; ( Blit_src_word
-          , [ byte_value <-- mux (sel_bottom bl_src.value 2) (split_lsb ~part_width:8 data_q)
-            ; data_raddr <-- word_of bl_dst.value
-            ; sm.set_next Blit_dst_word
-            ] )
         ; ( Blit_dst_word
           , let lane = sel_bottom bl_dst.value 2 in
             let updated =
@@ -3765,8 +3770,7 @@ let create
             in
             let step r = mux2 bl_down.value (r -:. 1) (r +:. 1) in
             write (word_of bl_dst.value) (concat_lsb updated)
-            @ [ bl_src <-- step bl_src.value
-              ; bl_dst <-- step bl_dst.value
+            @ [ bl_dst <-- step bl_dst.value
               ; bl_len <-- bl_len.value -:. 1
               ; sm.set_next Blit_loop
               ] )
@@ -3774,7 +3778,11 @@ let create
              arrays (flat doubles) and out-of-range indices are left to the
              host, which boxes the float or raises Invalid_argument. *)
           ( Ch_ofs
-          , [ p_addr <-- p_b.value +: long_val data_q; data_raddr <-- sp.value +:. 2; sm.set_next Ch_len ] )
+          , [ p_addr <-- p_b.value +: long_val data_q
+            ; bs_addr <-- p_b.value +: long_val data_q
+            ; data_raddr <-- sp.value +:. 2
+            ; sm.set_next Ch_len
+            ] )
         ; Ch_len, [ p_count <-- long_val data_q; sm.set_next Ch_mode ]
         ; ( Ch_mode
           , [ io_re <-- vdd; io_addr <--. Io_map.stdio; sm.set_next Ch_mode_got ] )
@@ -3848,13 +3856,9 @@ let create
                 ([ accu <-- val_unit; sp <-- sp.value +: p_pop.value ] @ next 2)
                 [ if_
                     (ch_kind.value ==:. 2)
-                    [ data_raddr <-- word_of p_addr.value; sm.set_next Tp_byte ]
+                    (bs_take ~ret:Tp_next (fun b -> [ byte_value <-- b; sm.set_next Tp_wait ]))
                     [ sm.set_next Tp_wait ]
                 ]
-            ] )
-        ; ( Tp_byte
-          , [ byte_value <-- mux (sel_bottom p_addr.value 2) (split_lsb ~part_width:8 data_q)
-            ; sm.set_next Tp_wait
             ] )
         ; Tp_wait, [ io_re <-- vdd; io_addr <--. Io_map.tty; sm.set_next Tp_room ]
         ; ( Tp_room
@@ -3863,7 +3867,6 @@ let create
                 [ io_we <-- vdd
                 ; io_addr <--. Io_map.tty
                 ; io_wdata <-- uresize byte_value.value w
-                ; p_addr <-- p_addr.value +:. 1
                 ; p_count <-- p_count.value -:. 1
                 ; sm.set_next Tp_next
                 ]
@@ -3877,7 +3880,7 @@ let create
             ] )
         ; ( Ios_last
           , [ p_c <-- sll p_count.value 2 -:. 1 -: uresize (sel_top data_q 8) w
-            ; p_addr <-- accu.value
+            ; bs_addr <-- accu.value
             ; p_count <--. 0
             ; p_a <--. 0
             ; p_b <--. 0
@@ -3892,27 +3895,25 @@ let create
                     (host_call ~nargs:(of_int ~width:w 1) ~length:2)
                     ([ accu <-- val_long (mux2 ios_neg.value (zero w -: p_a.value) p_a.value) ] @ next 2)
                 ]
-                [ data_raddr <-- word_of p_addr.value; sm.set_next Ios_char ]
-            ] )
-        ; ( Ios_char
-          , let c = mux (sel_bottom p_addr.value 2) (split_lsb ~part_width:8 data_q) in
-            let d = uresize (c -:. Char.to_int '0') w in
-            let v = sll p_a.value 3 +: sll p_a.value 1 +: d in
-            let limit = mux2 ios_neg.value (of_int ~width:w (1 lsl 30)) (of_int ~width:w ((1 lsl 30) - 1)) in
-            let step = [ p_addr <-- p_addr.value +:. 1; p_count <-- p_count.value +:. 1; sm.set_next Ios_read ] in
-            [ if_
-                ((p_count.value ==:. 0) &: ((c ==:. Char.to_int '-') |: (c ==:. Char.to_int '+')))
-                ([ ios_neg <-- (c ==:. Char.to_int '-') ] @ step)
-              @@ elif
-                   ((c >=:. Char.to_int '0') &: (c <=:. Char.to_int '9'))
-                   [ (* Overflow (or a value too big to check this way): the host. *)
-                     if_
-                       ((p_a.value >:. 107374182) |: (v >: limit))
-                       (host_call ~nargs:(of_int ~width:w 1) ~length:2)
-                       ([ p_a <-- v; p_b <-- p_b.value +:. 1 ] @ step)
-                   ]
-              @@ elif ((c ==:. Char.to_int '_') &: (p_b.value <>:. 0)) step
-                   (host_call ~nargs:(of_int ~width:w 1) ~length:2)
+                (bs_take ~ret:Ios_read (fun c ->
+                  let d = uresize (c -:. Char.to_int '0') w in
+              let v = sll p_a.value 3 +: sll p_a.value 1 +: d in
+              let limit = mux2 ios_neg.value (of_int ~width:w (1 lsl 30)) (of_int ~width:w ((1 lsl 30) - 1)) in
+              let step = [ p_count <-- p_count.value +:. 1; sm.set_next Ios_read ] in
+              [ if_
+                  ((p_count.value ==:. 0) &: ((c ==:. Char.to_int '-') |: (c ==:. Char.to_int '+')))
+                  ([ ios_neg <-- (c ==:. Char.to_int '-') ] @ step)
+                @@ elif
+                     ((c >=:. Char.to_int '0') &: (c <=:. Char.to_int '9'))
+                     [ (* Overflow (or a value too big to check this way): the host. *)
+                       if_
+                         ((p_a.value >:. 107374182) |: (v >: limit))
+                         (host_call ~nargs:(of_int ~width:w 1) ~length:2)
+                         ([ p_a <-- v; p_b <-- p_b.value +:. 1 ] @ step)
+                     ]
+                @@ elif ((c ==:. Char.to_int '_') &: (p_b.value <>:. 0)) step
+                     (host_call ~nargs:(of_int ~width:w 1) ~length:2)
+              ]))
             ] )
         ; (* float_of_string: [+-]digits[.digits][(e|E)[+-]digits], '_'
              anywhere, at most 15 significant digits and a power of ten
@@ -3926,7 +3927,7 @@ let create
             ] )
         ; ( Fs_last
           , [ p_c <-- sll p_count.value 2 -:. 1 -: uresize (sel_top data_q 8) w
-            ; p_addr <-- accu.value
+            ; bs_addr <-- accu.value
             ; p_count <--. 0
             ; fs_mant <--. 0
             ; fs_digits <--. 0
@@ -3961,55 +3962,53 @@ let create
                        ; sm.set_next Fs_convert
                        ]
                 ]
-                [ data_raddr <-- word_of p_addr.value; sm.set_next Fs_char ]
-            ] )
-        ; ( Fs_char
-          , let c = mux (sel_bottom p_addr.value 2) (split_lsb ~part_width:8 data_q) in
-            let is c' = c ==:. Char.to_int c' in
-            let digit = (c >=:. Char.to_int '0') &: (c <=:. Char.to_int '9') in
-            let d = uresize (c -:. Char.to_int '0') 64 in
-            let step = [ p_addr <-- p_addr.value +:. 1; p_count <-- p_count.value +:. 1; sm.set_next Fs_read ] in
-            let to_host = host_call ~nargs:(of_int ~width:w 1) ~length:2 in
-            let phase k = fs_phase.value ==:. k in
-            [ if_ (is '_') step
-              @@ elif
-                   ((p_count.value ==:. 0) &: (is '-' |: is '+'))
-                   ([ fs_neg <-- is '-' ] @ step)
-              @@ elif
-                   (digit &: (phase 0 |: phase 1))
-                   [ if_
-                       ((fs_mant.value ==:. 0) &: (d ==:. 0))
-                       (* A leading zero: insignificant, but after the point
-                          it still moves the point. *)
-                       ([ fs_any <--. 1; when_ (phase 1) [ fs_frac <-- fs_frac.value +:. 1 ] ] @ step)
-                       [ if_
-                           (fs_digits.value ==:. 15)
-                           to_host
-                           ([ fs_mant <-- sll fs_mant.value 3 +: sll fs_mant.value 1 +: d
-                            ; fs_digits <-- fs_digits.value +:. 1
-                            ; fs_any <--. 1
-                            ; when_ (phase 1) [ fs_frac <-- fs_frac.value +:. 1 ]
-                            ]
-                            @ step)
-                       ]
-                   ]
-              @@ elif ((is '.') &: phase 0) ([ fs_phase <--. 1 ] @ step)
-              @@ elif ((is 'e' |: is 'E') &: ~:(fs_phase.value.:(1)) &: fs_any.value) ([ fs_phase <--. 2 ] @ step)
-              @@ elif
-                   ((is '-' |: is '+') &: phase 2)
-                   ([ fs_exp_neg <-- is '-'; fs_phase <--. 3 ] @ step)
-              @@ elif
-                   (digit &: fs_phase.value.:(1))
-                   [ if_
-                       (fs_exp.value >:. 1000)
-                       to_host
-                       ([ fs_exp <-- sll fs_exp.value 3 +: sll fs_exp.value 1 +: sel_bottom d w
-                        ; fs_exp_digits <--. 1
-                        ; fs_phase <--. 3
-                        ]
-                        @ step)
-                   ]
-                   to_host
+                (bs_take ~ret:Fs_read (fun c ->
+                  let is c' = c ==:. Char.to_int c' in
+              let digit = (c >=:. Char.to_int '0') &: (c <=:. Char.to_int '9') in
+              let d = uresize (c -:. Char.to_int '0') 64 in
+              let step = [ p_count <-- p_count.value +:. 1; sm.set_next Fs_read ] in
+              let to_host = host_call ~nargs:(of_int ~width:w 1) ~length:2 in
+              let phase k = fs_phase.value ==:. k in
+              [ if_ (is '_') step
+                @@ elif
+                     ((p_count.value ==:. 0) &: (is '-' |: is '+'))
+                     ([ fs_neg <-- is '-' ] @ step)
+                @@ elif
+                     (digit &: (phase 0 |: phase 1))
+                     [ if_
+                         ((fs_mant.value ==:. 0) &: (d ==:. 0))
+                         (* A leading zero: insignificant, but after the point
+                            it still moves the point. *)
+                         ([ fs_any <--. 1; when_ (phase 1) [ fs_frac <-- fs_frac.value +:. 1 ] ] @ step)
+                         [ if_
+                             (fs_digits.value ==:. 15)
+                             to_host
+                             ([ fs_mant <-- sll fs_mant.value 3 +: sll fs_mant.value 1 +: d
+                              ; fs_digits <-- fs_digits.value +:. 1
+                              ; fs_any <--. 1
+                              ; when_ (phase 1) [ fs_frac <-- fs_frac.value +:. 1 ]
+                              ]
+                              @ step)
+                         ]
+                     ]
+                @@ elif ((is '.') &: phase 0) ([ fs_phase <--. 1 ] @ step)
+                @@ elif ((is 'e' |: is 'E') &: ~:(fs_phase.value.:(1)) &: fs_any.value) ([ fs_phase <--. 2 ] @ step)
+                @@ elif
+                     ((is '-' |: is '+') &: phase 2)
+                     ([ fs_exp_neg <-- is '-'; fs_phase <--. 3 ] @ step)
+                @@ elif
+                     (digit &: fs_phase.value.:(1))
+                     [ if_
+                         (fs_exp.value >:. 1000)
+                         to_host
+                         ([ fs_exp <-- sll fs_exp.value 3 +: sll fs_exp.value 1 +: sel_bottom d w
+                          ; fs_exp_digits <--. 1
+                          ; fs_phase <--. 3
+                          ]
+                          @ step)
+                     ]
+                     to_host
+              ]))
             ] )
         ; Fs_convert, [ fpu_start <-- vdd; sm.set_next Fs_wait1 ]
         ; ( Fs_wait1
@@ -4486,7 +4485,7 @@ let create
                 [ if_
                     (avail <+. 20)
                     (host_call ~nargs:(of_int ~width:w 1) ~length:2)
-                    [ iv_p <-- p_b.value +: fr_pos.value; iv_cache_ok <--. 0; sm.set_next Iv_start ]
+                    [ bs_addr <-- p_b.value +: fr_pos.value; sm.set_next Iv_start ]
                 ]
               @@ elif
                 (ch_kind.value ==:. 3)
@@ -4527,17 +4526,13 @@ let create
               ; iv_n <-- iv_n.value -:. 1
               ; when_ (iv_n.value ==:. 1) [ switch iv_after.value iv_afters ]
               ]) )
-        ; ( Iv_fill
-          , [ iv_cache <-- data_q
-            ; iv_cache_addr <-- word_of iv_p.value
-            ; iv_cache_ok <--. 1
+        ; ( Bs_fill
+          , [ bs_word <-- data_q
+            ; bs_word_addr <-- word_of bs_addr.value
+            ; bs_valid <--. 1
             ; switch
-                iv_ret.value
-                [ of_int ~width:2 iv_ret_code, [ sm.set_next Iv_code ]
-                ; of_int ~width:2 iv_ret_bytes, [ sm.set_next Iv_bytes ]
-                ; of_int ~width:2 iv_ret_strbyte, [ sm.set_next Iv_strbyte ]
-                ; of_int ~width:2 iv_ret_name, [ sm.set_next Iv_name ]
-                ]
+                bs_ret.value
+                (List.mapi bs_returns ~f:(fun k st -> of_int ~width:4 k, [ sm.set_next st ]))
             ] )
         ; ( Iv_magic
           , [ if_
@@ -5284,6 +5279,7 @@ let create
                 ; lx_start_set <--. 1
                 ; lx_last_action <-- ones w
                 ]
+            ; bs_addr <-- lx_buffer.value +: lx_curr.value
             ; sm.set_next Lx_step
             ] )
         ; Lx_step, lx_read_short lx_tables.(0).value lx_state.value Lx_base
@@ -5324,10 +5320,9 @@ let create
                     [ lx_result <-- zero w -: lx_state.value -:. 1; lx_i <--. 0; sm.set_next Lx_wb ]
                     [ lx_c <--. 256; sm.set_next Lx_check_req ]
                 ]
-                (lx_read_byte lx_buffer.value lx_curr.value Lx_got_char)
+                (bs_take ~ret:Lx_char (fun b ->
+                   [ lx_c <-- uresize b w; lx_curr <-- lx_curr.value +:. 1; sm.set_next Lx_check_req ]))
             ] )
-        ; ( Lx_got_char
-          , [ lx_c <-- lx_byte; lx_curr <-- lx_curr.value +:. 1; sm.set_next Lx_check_req ] )
         ; ( Lx_check_req
           , [ lx_pstate <-- lx_state.value ]
             @ lx_read_short lx_tables.(4).value (lx_base.value +: lx_c.value) Lx_check )
@@ -6146,6 +6141,14 @@ let create
         ; Halted, [ when_ i.start start ]
 
         ]
+    ; (* The byte stream's word goes stale: a write to it, an instruction's
+         end, a collection, the host's writes. *)
+      when_
+        (sm.is Fetch
+         |: sm.is Gc_start
+         |: sm.is Host_call
+         |: (data_we.value &: (data_waddr.value ==: bs_word_addr.value)))
+        [ bs_valid <--. 0 ]
     ];
   { O.running
   ; halted = sm.is Halted

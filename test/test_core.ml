@@ -81,7 +81,7 @@ let%expect_test "tags: ocamllex with position memory, and an empty token" =
   let t = run ~layout:Zinc_isa.Layout.ddr "tags_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 6091)) (t.cycles 33004))
+    ((Matched (steps 6091)) (t.cycles 32980))
     output: "ab=12 x=3 cd=456 word ef=7 \nempty: lexing: empty token\n", host calls: 24
     |}]
 ;;
@@ -91,7 +91,7 @@ let%expect_test "console: the standard library's output on the console, not the 
   Stdio.printf "host output: %S, host calls: %d\n" t.output t.host_calls;
   List.iter t.console ~f:(Stdio.printf "console|%s\n");
   [%expect {|
-    ((Matched (steps 3270)) (t.cycles 18996))
+    ((Matched (steps 3270)) (t.cycles 18982))
     host output: "", host calls: 0
     console|Hello from the console
     console|42 ok
@@ -126,7 +126,7 @@ let%expect_test "getenv: the image's environment table, and Not_found from the c
   let t = run ~layout:Zinc_isa.Layout.ddr "getenv_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 3451)) (t.cycles 19711))
+    ((Matched (steps 3451)) (t.cycles 19707))
     output: "t=2,v=0 None Some t=2,v=0 Not_found\n", host calls: 10
     |}]
 ;;
@@ -135,7 +135,7 @@ let%expect_test "small: dummies, domain-local storage, Obj, blits, named values"
   let t = run ~layout:Zinc_isa.Layout.ddr "small_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 7833)) (t.cycles 39847))
+    ((Matched (steps 7833)) (t.cycles 39886))
     output: "1,2,1,2,1 | 5 7 | 252 1000 247 | true | 3 | 0,1,0,1,2,3,4,7 | 0,3,4,5,6,5,6,7\n", host calls: 22
     |}]
 ;;
@@ -144,7 +144,7 @@ let%expect_test "conv: format_int, int_of_string, Bigarray creation" =
   let t = run ~layout:Zinc_isa.Layout.ddr "conv_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 8298)) (t.cycles 41984))
+    ((Matched (steps 8298)) (t.cycles 41918))
     output: "0 7 -42 1000000000 1073741823 -1073741824 123456\n-17|   42|ff|-1234|BEEF|10|2147483647|7fffffff|17777777777|7|0\n123 -45 6 1000 1073741823 -1073741824 F 31 F F F\n5 z 3 77 2 0\n", host calls: 30
     |}]
 ;;
@@ -488,7 +488,7 @@ let%expect_test "lists_test: List, Array.sort, String" =
   let t = run "lists_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 47493)) (t.cycles 206464))
+    ((Matched (steps 47493)) (t.cycles 206466))
     output: "1617001,2,39801\n", host calls: 19
     |}]
 ;;
@@ -497,7 +497,7 @@ let%expect_test "hashtbl_test: Hashtbl and Buffer" =
   let t = run "hashtbl_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 27114)) (t.cycles 126859))
+    ((Matched (steps 27114)) (t.cycles 126855))
     output: "752550100\n", host calls: 19
     |}]
 ;;
@@ -506,7 +506,7 @@ let%expect_test "prims_test: hardware primitives and their host fallbacks" =
   let t = run "prims_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 5267)) (t.cycles 27643))
+    ((Matched (steps 5267)) (t.cycles 27651))
     output: "376 19 5.5 1,3,5,7,9 0 12\n", host calls: 33
     |}]
 ;;
@@ -537,7 +537,7 @@ let%expect_test "effects_test: OCaml 5 effect handlers on fibers" =
     t.host_calls
     t.collections;
   [%expect {|
-    ((Matched (steps 47091)) (t.cycles 550506))
+    ((Matched (steps 47091)) (t.cycles 550476))
     output: "counter: 15\nreturned 9\nraised Effects_test.Boom(7)\nreturned 99\nnested: 12\ndiscontinue: 42\nunhandled Get\nreturned 5\nalready resumed\nshallow: 16\ngenerated: 51200\nfibers: 1275\n", host calls: 240, collections: 8
     |}]
 ;;
@@ -546,7 +546,7 @@ let%expect_test "objects_test: method lookup and object ids" =
   let t = run "objects_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 19791)) (t.cycles 89269))
+    ((Matched (steps 19791)) (t.cycles 89231))
     output: "counter: 7\nreveal: 701\ntotal area: 21\nsquare of area 0 (really 9)\ncircle of area 0\nblob of area 0\nlen2: 25\ndistinct ids\ncopy: 8\noriginal: 7\n", host calls: 55
     |}]
 ;;
@@ -562,7 +562,7 @@ let%expect_test "calc_test: ocamlyacc and ocamllex automata (host primitives), f
   in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 16204)) (t.cycles 150653))
+    ((Matched (steps 16204)) (t.cycles 150712))
     output: "7 9 -2 \n42 80 0 \nparse error\n5 \n", host calls: 140
     |}]
 ;;
@@ -571,7 +571,7 @@ let%expect_test "strings_test: string and bytes primitives in hardware" =
   let t = run "strings_test" in
   Stdio.printf "%s\nhost calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 4898)) (t.cycles 27946))
+    ((Matched (steps 4898)) (t.cycles 27699))
     od
     index out of bounds
     index out of bounds
@@ -627,7 +627,7 @@ let%expect_test "weak_test: weak arrays and ephemerons in hardware" =
   in
   Stdio.printf "%s\nhost calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 216733)) (t.cycles 1143713))
+    ((Matched (steps 216733)) (t.cycles 1144075))
     -.-.-.-.-.-.-.-.-.-.
     -.v1+v2+-.v4+v5+-.v7+v8+-.
     -.v1+v2+-.-.v5+-.v7+v8+-.
