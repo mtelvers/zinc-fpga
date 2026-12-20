@@ -52,6 +52,36 @@ feature each: input_value ~910 bits, lexer ~940, GC ~1000, boxed ints
 the same time (one primitive or the GC runs at once). The flops are cheap;
 the cost is that each is a separate source into the shared muxes.
 
+## What each family costs
+
+Measured (December 20) by synthesising the core out of context with one
+family's states emptied (`tools/measure-core.sh core-without ...`), against
+43,566 LUTs:
+
+| Family | LUTs |
+|---|---|
+| float strings (Fs_, Ff_; incl. Fmt_float 2.4K) | 3981 |
+| effects (Perform, Resume, Reperform, Parent, Fiber) | 3254 |
+| boxed ints (Box_) | 3012 |
+| lexer (Lx_) | 2646 |
+| GC (Gc_, Fwd_, Scan_, Ep_, Wk_) | 2518 |
+| misc primitives (Prim_, Rnv_, Cas_, Make_, Weak_, ...) | 2452 |
+| input_value (Iv_) | 2268 |
+| floats (Fl_, Tm_, Floatblock...; incl. Powi 1.0K) | 2070 |
+| compare (Cmp_) | 1766 |
+| channels (Ch_, In_, Tp_) | 1687 |
+| hash (Hash_, Mix) | 1534 |
+| bigarray (Bs_, Bb_, Bc_, Bas_) | 1525 |
+| blits (Blit, Ab_, Afill, Fb_) | 1222 |
+| methods (Method) | 1100 |
+| int strings (Fi_, Ios_) | 910 |
+| (reify, files: not measured) | |
+
+Together 31945; the remaining ~11621 are the opcode pipeline, the shared
+machinery (Copy/Write, Memory/Load, GC entry...), reify and files. No
+single family dominates: the restructuring has to make each of them
+cheaper, by sharing.
+
 ## The target
 
 A microcoded machine with a small shared datapath, instead of one state
