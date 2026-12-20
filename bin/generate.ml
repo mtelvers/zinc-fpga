@@ -34,6 +34,15 @@ let () =
   | [| _; "part"; "powi" |] ->
     let module Top = Circuit.With_interface (Powi.I) (Powi.O) in
     Rtl.print Verilog (Top.create_exn ~name:"powi" Powi.create)
+  | [| _; "part"; "core-without"; prefixes |] ->
+    (* The core with the states of the given name prefixes emptied: what
+       those states cost. *)
+    let module Top = Circuit.With_interface (Core.I) (Core.O) in
+    Rtl.print
+      Verilog
+      (Top.create_exn
+         ~name:"core"
+         (Core.create ~layout:Zinc_isa.Layout.ddr ~drop:(String.split_on_char ',' prefixes)))
   | [| _; "part"; "core" |] ->
     let module Top = Circuit.With_interface (Core.I) (Core.O) in
     Rtl.print Verilog (Top.create_exn ~name:"core" (Core.create ~layout:Zinc_isa.Layout.ddr))

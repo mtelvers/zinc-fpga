@@ -61,7 +61,7 @@ let%expect_test "blocks: array, block, atomic, bytes and byte-bigarray primitive
   let t = run ~layout:Zinc_isa.Layout.ddr "blocks_test" in
   Stdio.print_s [%sexp (Lockstep.main_module t ~depth:2 () : Heap.value)];
   [%expect {|
-    ((Matched (steps 138)) (t.cycles 666))
+    ((Matched (steps 138)) (t.cycles 673))
     (Block (tag 0)
      (fields
       ((Block (tag 0) (fields ((Int 7) (Int 7) (Int 9) (Int 9) (Int 7))))
@@ -81,7 +81,7 @@ let%expect_test "tags: ocamllex with position memory, and an empty token" =
   let t = run ~layout:Zinc_isa.Layout.ddr "tags_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 6091)) (t.cycles 32980))
+    ((Matched (steps 6091)) (t.cycles 33004))
     output: "ab=12 x=3 cd=456 word ef=7 \nempty: lexing: empty token\n", host calls: 24
     |}]
 ;;
@@ -126,7 +126,7 @@ let%expect_test "getenv: the image's environment table, and Not_found from the c
   let t = run ~layout:Zinc_isa.Layout.ddr "getenv_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 3451)) (t.cycles 19701))
+    ((Matched (steps 3451)) (t.cycles 19711))
     output: "t=2,v=0 None Some t=2,v=0 Not_found\n", host calls: 10
     |}]
 ;;
@@ -135,7 +135,7 @@ let%expect_test "small: dummies, domain-local storage, Obj, blits, named values"
   let t = run ~layout:Zinc_isa.Layout.ddr "small_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 7833)) (t.cycles 39825))
+    ((Matched (steps 7833)) (t.cycles 39847))
     output: "1,2,1,2,1 | 5 7 | 252 1000 247 | true | 3 | 0,1,0,1,2,3,4,7 | 0,3,4,5,6,5,6,7\n", host calls: 22
     |}]
 ;;
@@ -144,7 +144,7 @@ let%expect_test "conv: format_int, int_of_string, Bigarray creation" =
   let t = run ~layout:Zinc_isa.Layout.ddr "conv_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 8298)) (t.cycles 41954))
+    ((Matched (steps 8298)) (t.cycles 41984))
     output: "0 7 -42 1000000000 1073741823 -1073741824 123456\n-17|   42|ff|-1234|BEEF|10|2147483647|7fffffff|17777777777|7|0\n123 -45 6 1000 1073741823 -1073741824 F 31 F F F\n5 z 3 77 2 0\n", host calls: 30
     |}]
 ;;
@@ -470,7 +470,7 @@ let%expect_test "hello: the standard library, with I/O done by host calls" =
   let t = run "hello" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 428)) (t.cycles 2462))
+    ((Matched (steps 428)) (t.cycles 2468))
     output: "Hello, ZINC!\n", host calls: 6
     |}]
 ;;
@@ -479,7 +479,7 @@ let%expect_test "printf_test: Printf from the standard library" =
   let t = run "printf_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 3394)) (t.cycles 19347))
+    ((Matched (steps 3394)) (t.cycles 19369))
     output: "fib 20 = 6765 (ok)\n", host calls: 22
     |}]
 ;;
@@ -488,7 +488,7 @@ let%expect_test "lists_test: List, Array.sort, String" =
   let t = run "lists_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 47493)) (t.cycles 206445))
+    ((Matched (steps 47493)) (t.cycles 206464))
     output: "1617001,2,39801\n", host calls: 19
     |}]
 ;;
@@ -497,7 +497,7 @@ let%expect_test "hashtbl_test: Hashtbl and Buffer" =
   let t = run "hashtbl_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 27114)) (t.cycles 126840))
+    ((Matched (steps 27114)) (t.cycles 126859))
     output: "752550100\n", host calls: 19
     |}]
 ;;
@@ -506,7 +506,7 @@ let%expect_test "prims_test: hardware primitives and their host fallbacks" =
   let t = run "prims_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 5267)) (t.cycles 27610))
+    ((Matched (steps 5267)) (t.cycles 27643))
     output: "376 19 5.5 1,3,5,7,9 0 12\n", host calls: 33
     |}]
 ;;
@@ -515,7 +515,7 @@ let%expect_test "hash_test: caml_hash in hardware" =
   let t = run "hash_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 19143)) (t.cycles 331153))
+    ((Matched (steps 19143)) (t.cycles 331263))
     output: "129913994 883721435 911466517 600019664 208076259 0 721651713 856662637 767105082 65890154 335633756 640011927 723237272 256347020 256347020 819188451 841516429 841516429 602560251 94337138 1014741498 282433907 468619635 129913994 771557183 54494416 678737325 742229647 719568011 1043574520 1058613066 181395 1043574520 77309637 1176184 828515708 77309637 182325193 \n958285513 958285513 332890686 \n126479342 1014741498\n", host calls: 106
     |}]
 ;;
@@ -524,7 +524,7 @@ let%expect_test "compare_test: caml_compare in hardware, with host fallbacks" =
   let t = run "compare_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 17238)) (t.cycles 85912))
+    ((Matched (steps 17238)) (t.cycles 86073))
     output: "-1<0=-1<0=-1<1>-1<-1<1>0=-1<0=0>-1>1>1>1>-1<-1<-1<0=1>-1<1>0=1>-1<-1<0=-1<1>0=\nfalsefalsefalse falsefalsefalse falsefalsefalse falsefalsefalse falsefalsefalse truefalsetrue falsefalsetrue falsefalsetrue falsefalsefalse falsetruefalse truefalsetrue truefalsetrue falsefalsefalse falsetruefalse truefalsetrue truefalsetrue \n-1 true true 5\ncompare: functional value\n", host calls: 161
     |}]
 ;;
@@ -537,7 +537,7 @@ let%expect_test "effects_test: OCaml 5 effect handlers on fibers" =
     t.host_calls
     t.collections;
   [%expect {|
-    ((Matched (steps 47091)) (t.cycles 550258))
+    ((Matched (steps 47091)) (t.cycles 550506))
     output: "counter: 15\nreturned 9\nraised Effects_test.Boom(7)\nreturned 99\nnested: 12\ndiscontinue: 42\nunhandled Get\nreturned 5\nalready resumed\nshallow: 16\ngenerated: 51200\nfibers: 1275\n", host calls: 240, collections: 8
     |}]
 ;;
@@ -546,7 +546,7 @@ let%expect_test "objects_test: method lookup and object ids" =
   let t = run "objects_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 19791)) (t.cycles 89214))
+    ((Matched (steps 19791)) (t.cycles 89269))
     output: "counter: 7\nreveal: 701\ntotal area: 21\nsquare of area 0 (really 9)\ncircle of area 0\nblob of area 0\nlen2: 25\ndistinct ids\ncopy: 8\noriginal: 7\n", host calls: 55
     |}]
 ;;
@@ -562,7 +562,7 @@ let%expect_test "calc_test: ocamlyacc and ocamllex automata (host primitives), f
   in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 16204)) (t.cycles 150513))
+    ((Matched (steps 16204)) (t.cycles 150653))
     output: "7 9 -2 \n42 80 0 \nparse error\n5 \n", host calls: 140
     |}]
 ;;
@@ -571,7 +571,7 @@ let%expect_test "strings_test: string and bytes primitives in hardware" =
   let t = run "strings_test" in
   Stdio.printf "%s\nhost calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 4898)) (t.cycles 27854))
+    ((Matched (steps 4898)) (t.cycles 27946))
     od
     index out of bounds
     index out of bounds
@@ -612,7 +612,7 @@ let%expect_test "boxed_test: Int32, Int64 and Nativeint arithmetic in hardware" 
   Stdio.printf "host calls: %d, output: %d lines\n" t.host_calls
     (List.length (String.split_lines t.output));
   [%expect {|
-    ((Matched (steps 79700)) (t.cycles 578837))
+    ((Matched (steps 79700)) (t.cycles 585393))
     host calls: 6556, output: 231 lines
     |}]
 ;;
@@ -627,7 +627,7 @@ let%expect_test "weak_test: weak arrays and ephemerons in hardware" =
   in
   Stdio.printf "%s\nhost calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 216733)) (t.cycles 1143546))
+    ((Matched (steps 216733)) (t.cycles 1143713))
     -.-.-.-.-.-.-.-.-.-.
     -.v1+v2+-.v4+v5+-.v7+v8+-.
     -.v1+v2+-.-.v5+-.v7+v8+-.
@@ -657,7 +657,7 @@ let%expect_test "weakgc_test: the collector clears dead weak keys and ephemeron 
   in
   Stdio.printf "%s\ncollections: %d\n" t.output t.collections;
   [%expect {|
-    ((Matched (steps 88771)) (t.cycles 1570877))
+    ((Matched (steps 88771)) (t.cycles 1570944))
     AAA BBB CCC DDD EEE FFF GGG HHH
     AAA --- CCC --- EEE --- GGG ---
     4

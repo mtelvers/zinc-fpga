@@ -203,6 +203,7 @@ module State = struct
     | Gc_done
     | Fetch_after_gc
     | Host_call
+    | Host_check
     | Io_read
     | Prim_string_header
     | Prim_string_read
@@ -646,6 +647,7 @@ let create
   ~(layout : Layout.t)
   ?(semispace_words = Layout.semispace_words layout)
   ?(clock_hz = 50_000_000)
+  ?(drop = [])
   (i : _ I.t)
   : _ O.t
   =
@@ -660,6 +662,19 @@ let create
      value and the same requests go out again until they're served. *)
   let enable = ~:(i.stall) in
   let sm = State_machine.create ~enable (module State) spec in
+  (* For measuring (generate.exe part core-without ...): states whose names
+     start with one of [drop] lose their logic. Never used in a real build. *)
+  let sm =
+    let dropped st =
+      let name = Sexp.to_string (State.sexp_of_t st) in
+      List.exists drop ~f:(fun prefix -> String.is_prefix name ~prefix)
+    in
+    { sm with
+      switch =
+        (fun ?default arms ->
+          sm.switch ?default (List.map arms ~f:(fun (st, body) -> if dropped st then st, [] else st, body)))
+    }
+  in
   let vreg ~width = Variable.reg ~enable spec ~width in
   let reg () = vreg ~width:w in
   let flag () = vreg ~width:1 in
@@ -1225,9 +1240,10 @@ let create
   let binop f = [ accu <-- f accu.value stk; sp <-- sp.value +:. 1 ] @ next 1 in
   (* Allocation of [words] words (header included): collect first if they
      don't fit, and give up if they still don't after a collection. *)
+  let room = from_hi.value -: heap.value (* one subtractor for every site *) in
   let allocate ~words body =
     [ if_
-        (heap.value +: words >: from_hi.value)
+        (words >: room)
         [ if_ retrying.value [ out_of_memory <--. 1; sm.set_next Halted ] [ sm.set_next Gc_start ] ]
         body
     ]
@@ -1351,14 +1367,10 @@ let create
     ]
   in
   (* Hand a C call with [nargs] arguments (accu and the stack) to the host. *)
+  (* Every fallback to the host goes through Host_check: one standalone
+     test and one allocation check, rather than one at each of ~65 sites. *)
   let host_call ~nargs ~length =
-    [ if_
-        i.standalone
-        [ unimplemented <--. 1; sm.set_next Halted ]
-        (allocate
-           ~words:host_need.value
-           [ host_pop <-- nargs -:. 1; host_length <--. length; sm.set_next Host_call ])
-    ]
+    [ host_pop <-- nargs -:. 1; host_length <--. length; sm.set_next Host_check ]
   in
   (* caml_reify_bytecode's helpers: a code write; a static area word; an
      instruction's length (0: not an opcode), the operands SWITCH and
@@ -2685,6 +2697,12 @@ let create
                 ; sp <-- sp.value +: blk_size.value -:. 1
                 ; sm.set_next Fetch
                 ]
+            ] )
+        ; ( Host_check
+          , [ if_
+                i.standalone
+                [ unimplemented <--. 1; sm.set_next Halted ]
+                (allocate ~words:host_need.value [ sm.set_next Host_call ])
             ] )
         ; ( Copy
           , let step v = mux2 copy_down.value (v -:. 1) (v +:. 1) in
