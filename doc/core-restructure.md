@@ -169,3 +169,68 @@ build and a board run.
 Order is chosen so that early steps are mechanical and low-risk, and the
 big structural changes (5, 6) come when there are few remaining direct
 users of the wide muxes.
+
+## Decision (December 21): library functions as OCaml firmware
+
+The measurements above changed the plan. Vivado already merges duplicated
+expressions, sharing registers between features costs LUTs (+348 when
+hash and compare shared a bank), and the byte stream's write side cost more
+than it saved (+808). The LUTs are in the per-state logic of library
+primitives turned into hardware. Library code should be code:
+
+- **Firmware:** library functions (format_float, float_of_string,
+  input_value, the lexer engines, compare/hash, bigarrays, files, getenv,
+  ...) written in OCaml, compiled to bytecode, linked into each image and
+  run by the ZINC core. They are deleted from core.ml as they move.
+- **Hardware:** the machine (pipeline, allocation, GC, apply/return,
+  exceptions, effects), the FPU, I/O, and hot primitives where hardware
+  pays.
+- **Microcode:** deferred; to be discussed if the hardware parts are
+  restructured later.
+
+### The firmware mechanism
+
+**Building.** `firmware/` is ordinary OCaml (the standard library
+available), linked by ocamlc into a bytecode executable, with `-use-prims`
+admitting the intrinsics it needs (registering its entry points; writing
+code memory; the cycle counter...).
+
+**Linking into an image** (host/image.ml, DDR layout only, like the static
+area; BRAM images keep the host path):
+- code: the program's, then the firmware's; execution starts at the
+  firmware's initialisation, whose final STOP becomes a branch to the
+  program's start;
+- globals: one block. Indices 0-11 are the predefined exceptions, shared
+  (so firmware raising Failure is caught by the program's handler); then
+  the firmware's other globals; then the program's, shifted. The builder
+  rewrites global references in the program's code (GETGLOBAL, SETGLOBAL,
+  PUSHGETGLOBAL, GETGLOBALFIELD, PUSHGETGLOBALFIELD) and the SYMB section
+  the toplevel reads (caml_dynlink_get_bytecode_sections), so the toplevel
+  numbers new phrases' globals after everything;
+- the firmware's own C_CALLs are renumbered to hardware or host
+  primitives, never to firmware;
+- the program's C_CALLs to primitives the firmware implements get firmware
+  ids.
+
+**Calling.** The firmware's initialisation registers a table of closures
+(an intrinsic stores it in a global slot the image builder reserves and
+records in the static area). A C_CALLn with a firmware id: push accu (the
+arguments are then sp[0..n-1], as APPLYn wants), load closure k from the
+table, and apply it with a return frame at pc + 2. The firmware's RETURN
+pops the arguments and the frame: exactly a C_CALL's effect. Allocation,
+the GC and exceptions need nothing special.
+
+**Testing.** Lockstep folds the steps inside firmware code into the C_CALL
+(ocamlrund runs the C primitive as one step). Firmware functions can also
+be tested natively against the C runtime.
+
+### Prototype
+
+1. firmware/ with one primitive from the host-only list (Int64 formatting),
+   built by dune.
+2. The image merge: code, globals and SYMB shift, the reserved slot,
+   initialisation chaining.
+3. The core: the register intrinsic and the C_CALL-to-firmware call.
+4. Lockstep: firmware steps folded; a test program against ocamlrund.
+5. The board: the toplevel with firmware.
+Then the library families move one by one, each deleting hardware.
