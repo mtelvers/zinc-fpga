@@ -20,6 +20,7 @@ module O = struct
     ; echo_valid : 'a
     ; echo_data : 'a [@bits 8]
     ; value : 'a [@bits 32]
+    ; interrupt : 'a (* Ctrl-C: a pulse *)
     }
   [@@deriving hardcaml]
 end
@@ -60,6 +61,7 @@ let create ~clock ~clear ~enable ~key_valid ~key_byte ~take : _ O.t =
   let ready = Variable.reg spec ~width:1 (* a line has been handed over *) in
   let erasing = Variable.reg spec ~width:2 (* still to echo of "\b \b" *) in
   let echo_valid = Variable.wire ~default:gnd in
+  let interrupt = Variable.wire ~default:gnd in
   let echo_data = Variable.wire ~default:(zero 8) in
   let store = Variable.wire ~default:gnd in
   let store_char = Variable.wire ~default:(zero 8) in
@@ -114,6 +116,7 @@ let create ~clock ~clear ~enable ~key_valid ~key_byte ~take : _ O.t =
                  @@ elif releasing.value []
                  @@ elif (b ==:. 0x58) [ caps <-- ~:(caps.value) ]
                  @@ elif (msb b) []
+                 @@ elif (ch ==:. 3) [ interrupt <-- vdd ]
                  @@ elif
                       (ch ==:. 8)
                       [ when_
@@ -140,7 +143,8 @@ let create ~clock ~clear ~enable ~key_valid ~key_byte ~take : _ O.t =
             [ ready <--. 0; length <--. 0; read_at <--. 0 ]
         ]
     ];
-  { O.take_key
+  { O.interrupt = interrupt.value
+  ; take_key
   ; echo_valid = echo_valid.value
   ; echo_data = echo_data.value
   ; value = mux2 available (of_int ~width:24 1 @: line.(0)) (zero 32)

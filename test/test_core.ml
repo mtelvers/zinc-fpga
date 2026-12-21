@@ -302,6 +302,52 @@ let%expect_test "fmt_small: float strings by the firmware" =
     |}]
 ;;
 
+let%expect_test "standalone: a primitive without a host raises Failure" =
+  let t =
+    Lockstep.run
+      ~max_cycles:5_000_000
+      ~layout:Zinc_isa.Layout.ddr
+      ~environment:(environment "standalone_test")
+      ~firmware:"../firmware/firmware.byte"
+      ~standalone:true
+      ~byte:"programs/standalone_test.byte"
+      ~trace:"programs/standalone_test.trace"
+      ()
+  in
+  Stdio.print_s [%sexp (t.outcome : Lockstep.outcome)];
+  List.iter t.console ~f:(Stdio.printf "console|%s\n");
+  [%expect {|
+    (Standalone_halted (steps 5215))
+    console|Failure: caml_sin_float: not available without a host
+    console|Failure("caml_sys_getcwd: not available without a host")
+    console|Not_found still matches
+    console|done
+    |}]
+;;
+
+let%expect_test "break: Ctrl-C raises Sys.Break (firmware's zinc_break)" =
+  let t =
+    Lockstep.run
+      ~max_cycles:3_000_000
+      ~layout:Zinc_isa.Layout.ddr
+      ~environment:(environment "break_test")
+      ~firmware:"../firmware/firmware.byte"
+      ~standalone:true
+      ~interrupts:[ 1_000_000; 2_000_000 ]
+      ~byte:"programs/break_test.byte"
+      ~trace:"programs/break_test.trace"
+      ()
+  in
+  Stdio.print_s [%sexp (t.outcome : Lockstep.outcome)];
+  List.iter t.console ~f:(Stdio.printf "console|%s\n");
+  [%expect {|
+    (Standalone_halted (steps 576146))
+    console|Break out of a loop
+    console|Break out of a recursion
+    console|done
+    |}]
+;;
+
 let%expect_test "firmware: caml_int64_format by the firmware" =
   let t =
     Lockstep.run

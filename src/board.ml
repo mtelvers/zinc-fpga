@@ -325,6 +325,7 @@ let create_with
   let address = packet.value.:[63, 32] in
   let data = packet.value.:[31, 0] in
   let io_rdata = Signal.wire 32 in
+  let interrupt = Signal.wire 1 in
   let machine =
     Machine.create
       ~layout
@@ -357,6 +358,7 @@ let create_with
       ; host_retry = host_retry.value
       ; io_rdata
       ; standalone = standalone.value
+      ; interrupt
       }
   in
   let core = machine.core in
@@ -384,6 +386,7 @@ let create_with
       }
   in
   io_rdata <== io.rdata;
+  interrupt <== io.interrupt;
   let tx = Uart.Tx.create ~clocks_per_bit spec ~send:send.value ~data:(sel_top response.value 8) in
   let steps = reg 32 in
   let cycles = reg 32 in

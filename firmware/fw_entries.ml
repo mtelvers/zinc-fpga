@@ -17,6 +17,8 @@ let table () =
     ; Obj.repr Fw_ints.int64_of_string
     ; Obj.repr Fw_ints.nativeint_format
     ; Obj.repr Fw_ints.nativeint_of_string
+    ; Obj.repr Fw_signals.install
+    ; Obj.repr Fw_signals.break
     ]
   in
   let table = Array.make (List.length entries) (Obj.repr 0) in

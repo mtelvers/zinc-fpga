@@ -39,6 +39,7 @@ type outcome =
       }
   | Ran_off_end_of_trace of { steps : int }
   | Out_of_cycles of { steps : int }
+  | Standalone_halted of { steps : int } (* ~standalone: run, not compared *)
 [@@deriving sexp_of]
 
 type t =
@@ -78,6 +79,8 @@ let run
   ?files
   ?system
   ?firmware
+  ?(standalone = false)
+  ?(interrupts = [])
   ~byte
   ~trace
   ()
@@ -167,8 +170,13 @@ let run
       (fun (i : _ Machine.I.t) ->
         (* The machine with the board's I/O registers, as on the board. *)
         let io_rdata = Signal.wire 32 in
+        let interrupt = Signal.wire 1 in
         let o =
-          Machine.create ~layout ?semispace_words ~memory:machine_memory { i with io_rdata }
+          Machine.create
+            ~layout
+            ?semispace_words
+            ~memory:machine_memory
+            { i with io_rdata; interrupt = Signal.(i.interrupt |: interrupt) }
         in
         let io =
           Io.create
@@ -185,6 +193,7 @@ let run
           }
         in
         Signal.(io_rdata <== io.rdata);
+        Signal.(interrupt <== io.interrupt);
         o)
   in
   let lookup name = Option.value_exn (Cyclesim.lookup_mem_by_name sim name) in
@@ -332,6 +341,9 @@ let run
   i.init_env := to_bits image.env;
   i.init_globals := to_bits image.globals;
   i.init_pc := to_bits image.start_pc;
+  (* Standalone: no host. The run isn't compared with the trace (a
+     primitive without a host raises where the reference returns). *)
+  i.standalone := Bits.of_bool standalone;
   i.start := Bits.vdd;
   cycle ();
   i.start := Bits.gnd;
@@ -529,7 +541,9 @@ let run
     in
     List.find_map checks ~f:(fun f -> f ())
   in
+  (* Ctrl-C at each of [interrupts] (cycles). *)
   let rec loop ~cycles ~steps =
+    i.interrupt := Bits.of_bool (List.mem interrupts cycles ~equal:Int.equal);
     if get o.host_call = 1
     then (
       match host_call () with
@@ -569,6 +583,8 @@ let run
             ; expected = Int.sexp_of_t (Array.length reference)
             ; got = Int.sexp_of_t steps
             } )
+    else if get o.halted = 1 && standalone
+    then cycles, Standalone_halted { steps }
     else if get o.halted = 1
     then
       ( cycles
@@ -588,6 +604,10 @@ let run
     then (
       cycle ();
       loop ~cycles:(cycles + 1) ~steps)
+    else if get o.at_instruction = 1 && standalone
+    then (
+      cycle ();
+      loop ~cycles:(cycles + 1) ~steps:(steps + 1))
     else if get o.at_instruction = 1
     then
       if finished ()

@@ -39,6 +39,7 @@ module O = struct
     ; eth_tx_en : 'a
     ; eth_txd : 'a [@bits 2]
     ; rdata : 'a [@bits 32]
+    ; interrupt : 'a (* Ctrl-C on the keyboard, while the console is stdio *)
     }
   [@@deriving hardcaml]
 end
@@ -104,7 +105,8 @@ let create ?(ps2_idle_cycles = 100_000) ~clock ~clear (core : _ Core.O.t) (i : _
                (uresize stdio 32)
                (mux2 (is Io_map.tty_in) editor.value (zero 32)))))
   in
-  { O.red = console.red
+  { O.interrupt = editor.interrupt
+  ; red = console.red
   ; green = console.green
   ; blue = console.blue
   ; hsync = console.hsync

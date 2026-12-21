@@ -126,6 +126,21 @@ let symb_predefined symb =
   count (Obj.field v 1)
 ;;
 
+(* A predefined exception's global index, by name (e.g. "Failure"). *)
+let symb_predefined_index symb name =
+  let v : Obj.t = Stdlib.Marshal.from_string symb 0 in
+  let rec find (t : Obj.t) =
+    if Obj.is_int t
+    then None
+    else (
+      let key = Obj.field t 1 in
+      if Obj.tag key = 1 && String.equal (Obj.obj (Obj.field key 0) : string) name
+      then Some (Obj.obj (Obj.field t 2) : int)
+      else Option.first_some (find (Obj.field t 0)) (find (Obj.field t 3)))
+  in
+  find (Obj.field v 1)
+;;
+
 let symb_shift symb ~predefined ~shift =
   let v : Obj.t = Stdlib.Marshal.from_string symb 0 in
   let rec walk (t : Obj.t) =

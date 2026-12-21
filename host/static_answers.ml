@@ -36,7 +36,9 @@ let add ?(environment = Host_calls.board_environment) ?(files = []) (image : Ima
       }
     in
     let output = { Host_calls.write = (fun ~fd:_ _ -> ()); flush = (fun ~fd:_ -> ()) } in
-    let heap = ref (base + Primitive.Static.primitive_ids + Array.length image.primitives) in
+    if Array.length image.primitives > Primitive.Static.max_primitives
+    then failwith "static answers: too many primitives";
+    let heap = ref (base + Primitive.Static.first_free) in
     let alloc ~tag fields =
       let block = !heap in
       write_word block (Layout.header ~size:(List.length fields) ~tag);
@@ -113,5 +115,46 @@ let add ?(environment = Host_calls.board_environment) ?(files = []) (image : Ima
         write_word (base + k) v;
         heap := next
       | _ -> failwith (Printf.sprintf "static answers: %s didn't just return" name));
-    { image with data = image.data @ Hashtbl.to_alist static })
+    (* The predefined exceptions' constructors (and their names) moved here,
+       their globals pointing at the copies: then the exceptions made below
+       for a standalone core point at nothing the collector moves. *)
+    let symb = Bytecode_exe.section image.exe "SYMB" in
+    let globals_word = Layout.word_of_pointer image.globals in
+    let moved =
+      List.init (Image.symb_predefined symb) ~f:(fun k ->
+        let ctor = Layout.word_of_pointer (read_word (globals_word + k)) in
+        let header = read_word (ctor - 1) in
+        let name = Layout.word_of_pointer (read_word ctor) in
+        let name_words =
+          List.init (Layout.header_size (read_word (name - 1))) ~f:(fun n -> read_word (name + n))
+        in
+        let name = alloc ~tag:Layout.string_tag name_words in
+        let fields =
+          List.init (Layout.header_size header - 1) ~f:(fun n -> read_word (ctor + 1 + n))
+        in
+        globals_word + k, alloc ~tag:(Layout.header_tag header) (name :: fields))
+    in
+    let failure_ctor =
+      List.Assoc.find_exn
+        moved
+        (globals_word + Option.value_exn (Image.symb_predefined_index symb "Failure"))
+        ~equal:Int.equal
+    in
+    let failure message = alloc ~tag:0 [ failure_ctor; string message ] in
+    write_word
+      (base + Primitive.Static.failure_generic)
+      (failure "a primitive not available without a host");
+    Array.iteri image.primitives ~f:(fun k name ->
+      if Image.primitive_id ~layout ~firmware image.primitives k >= Primitive.host_base
+      then
+        write_word
+          (base + Primitive.Static.failures + k)
+          (failure (name ^ ": not available without a host")));
+    let moved_words = Hash_set.of_list (module Int) (List.map moved ~f:fst) in
+    { image with
+      data =
+        List.filter image.data ~f:(fun (a, _) -> not (Hash_set.mem moved_words a))
+        @ moved
+        @ Hashtbl.to_alist static
+    })
 ;;

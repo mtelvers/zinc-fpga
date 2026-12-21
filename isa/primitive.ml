@@ -78,8 +78,6 @@ type t =
   | Ba_dim_1
   | Ba_set_1
   | Ba_unsafe_set_1
-  (* ocamllex's automata (runtime/lexing.c). An empty token goes to the host
-     to raise Failure. *)
   (* Channels on the console (fds 1 and 2) while the stdio register says so;
      otherwise the host's. *)
   | Ml_output
@@ -450,8 +448,17 @@ module Static = struct
      [firmware_slots]). *)
   let firmware_stubs = code_top + 1
   let firmware_slots = 32
-  let primitive_count = firmware_stubs + firmware_slots
+
+  (* Without a host (the core's standalone input), a primitive the core
+     can't do raises the exception the image builder made for it here,
+     Failure "<name>: not available without a host", by the program's
+     primitive index; [failure_generic] for any other. *)
+  let failure_generic = firmware_stubs + firmware_slots
+  let primitive_count = failure_generic + 1
   let primitive_ids = primitive_count + 1
+  let max_primitives = 2048
+  let failures = primitive_ids + max_primitives
+  let first_free = failures + max_primitives
 
   (* Primitives that need the static area besides these. *)
   let also_needed_by =
@@ -506,6 +513,9 @@ module Firmware = struct
     ; "caml_int64_of_string", 1
     ; "caml_nativeint_format", 2
     ; "caml_nativeint_of_string", 1
+    ; "caml_install_signal_handler", 2
+    ; (* not a primitive: the core calls it on Ctrl-C *)
+      "zinc_break", 1
     ]
   let names = List.map entries ~f:fst
   let base = 0x1800

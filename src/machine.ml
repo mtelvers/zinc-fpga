@@ -36,6 +36,7 @@ module I = struct
     ; host_collect : 'a
     ; io_rdata : 'a [@bits 32]
     ; standalone : 'a
+    ; interrupt : 'a (* Ctrl-C (Io) *)
     }
   [@@deriving hardcaml]
 end
@@ -91,6 +92,7 @@ let create ~layout ?semispace_words ?(memory = Bram) (i : _ I.t) : _ O.t =
       ; host_collect = i.host_collect
       ; io_rdata = i.io_rdata
       ; standalone = i.standalone
+      ; interrupt = i.interrupt
       }
   in
   let memory_i =

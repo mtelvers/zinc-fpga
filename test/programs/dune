@@ -917,3 +917,33 @@
    (with-stdout-to
     %{targets}
     (run %{dep:../../tools/i686/ocamlrund} ././fmt_small.byte)))))
+
+(rule
+ (targets standalone_test.byte)
+ (deps standalone_test.ml)
+ (action
+  (run %{bin:ocamlc} -use-runtime %{dep:../../tools/i686/ocamlrund} %{deps} -o %{targets})))
+
+(rule
+ (targets standalone_test.trace)
+ (deps standalone_test.byte)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   t=2,v=0
+   (with-stdout-to
+    %{targets}
+    (run %{dep:../../tools/i686/ocamlrund} ././standalone_test.byte)))))
+
+(rule
+ (targets break_test.byte)
+ (deps break_test.ml)
+ (action
+  (run %{bin:ocamlc} -use-runtime %{dep:../../tools/i686/ocamlrund} %{deps} -o %{targets})))
+
+;; No trace: the reference would loop for ever (no Ctrl-C there).
+
+(rule
+ (targets break_test.trace)
+ (action
+  (write-file break_test.trace "")))

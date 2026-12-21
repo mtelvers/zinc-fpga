@@ -70,6 +70,7 @@ module I = struct
     ; host_collect : 'a (* or collect now, then run the call again (Gc.full_major) *)
     ; io_rdata : 'a [@bits 32] (* the register [io_re] read, the cycle after *)
     ; standalone : 'a
+    ; interrupt : 'a (* Ctrl-C: a pulse; see break_call *)
       (* no host: a file not in the image doesn't exist, a directory not in
          it is empty, caml_sys_exit stops, any other host call halts as
          unimplemented *)
@@ -736,6 +737,10 @@ let create
   let dv_negq = flag ()
   and dv_negr = flag () in
   let raise_after_load = flag () in
+  (* Ctrl-C pending; and a firmware call's return is to pc itself (a break)
+     rather than past a C_CALL. *)
+  let interrupted = flag () in
+  let fw_resume_here = flag () in
   (* Garbage collector. The current semispace is [from_lo, from_hi); the other
      is [to_lo, to_hi), and they swap after each collection. [fv] is the value
      being forwarded, [fwd_offset] the offset of an infix pointer within its
@@ -1464,9 +1469,27 @@ let create
   let firmware_call ~arg =
     (* Through mem_addr, as Memory reads: no new source on data_raddr, whose
        muxes are on the critical path. *)
-    [ mem_addr
+    [ fw_resume_here <--. 0
+    ; mem_addr
       <-- static_word Primitive.Static.firmware_stubs
           +: uresize (sel_bottom (arg -:. Primitive.Firmware.base) 5) w
+    ; sm.set_next Fw_read
+    ]
+  in
+  (* Ctrl-C, pending until a polling point (CHECK_SIGNALS; entering a
+     function, Jump_target), where the core calls the firmware's zinc_break
+     as it would a primitive of one argument, accu, but returning to [pc]
+     itself: the interrupted code resumes with zinc_break's answer, accu,
+     unless SIGINT's handler raised (Sys.Break). Without firmware (its stub's
+     address 0), nothing happens. *)
+  let break_index =
+    Option.value_exn (Primitive.Firmware.id "zinc_break") - Primitive.Firmware.base
+  in
+  let polls = l.static_words > 0 in
+  let break_call =
+    [ fw_resume_here <--. 1
+    ; interrupted <--. 0
+    ; mem_addr <-- static_word (Primitive.Static.firmware_stubs + break_index)
     ; sm.set_next Fw_read
     ]
   in
@@ -2349,7 +2372,10 @@ let create
           ] )
       ; op STOP, [ sm.set_next Halted ]
         (* No signals or other domains to service. *)
-      ; op CHECK_SIGNALS, next 1
+      ; ( op CHECK_SIGNALS
+        , if polls
+          then [ pc <-- pc.value +:. 1; if_ interrupted.value break_call [ sm.set_next Fetch ] ]
+          else next 1 )
       ]
       (* Two-operand instructions: keep the first operand and read the second
          in [Execute2]. PUSHGETGLOBALFIELD pushes first. *)
@@ -2464,7 +2490,8 @@ let create
     ]
   in
   compile
-    [ sm.switch
+    [ when_ i.interrupt [ interrupted <--. 1 ]
+    ; sm.switch
         [ Idle, [ when_ i.start start ]
         ; ( Fetch
           , [ if_
@@ -2562,7 +2589,24 @@ let create
                 (firmware_call ~arg:(uresize (sel_bottom call.value 16) w))
             @@ elif
                 i.standalone
-                [ unimplemented <--. 1; sm.set_next Halted ]
+                (if l.static_words = 0
+                 then [ unimplemented <--. 1; sm.set_next Halted ]
+                 else (
+                   (* No host: raise the image's Failure for the primitive
+                      (Primitive.Static.failures), by the C_CALL's program
+                      primitive index; or the generic one. *)
+                   let index = uresize (sel_bottom call.value 16) w -:. Primitive.host_base in
+                   let by_index =
+                     (host_length.value >=:. 2)
+                     &: (uresize (sel_bottom call.value 16) w >=:. Primitive.host_base)
+                     &: (index <:. Primitive.Static.max_primitives)
+                   in
+                   load_late
+                     (mux2
+                        by_index
+                        (static_word Primitive.Static.failures +: index)
+                        (static_word Primitive.Static.failure_generic))
+                   @ [ raise_after_load <--. 1 ]))
                 (allocate ~words:host_need.value [ sm.set_next Host_call ])
             ] )
         ; ( Copy
@@ -2597,7 +2641,7 @@ let create
         ; ( Jump_target
           , [ pc <-- pc_of_code_pointer data_q
             ; env <-- jump_closure.value
-            ; sm.set_next Fetch
+            ; (if polls then if_ interrupted.value break_call [ sm.set_next Fetch ] else sm.set_next Fetch)
             ] )
         ; (* Pop a return frame: pc, env, extra_args. *)
           ( Return0
@@ -4354,11 +4398,15 @@ let create
         ; Fl_power, [ powi_start <-- vdd; sm.set_next Fl_power_wait ]
         ; Fw_read, [ data_raddr <-- mem_addr.value; sm.set_next Fw_stub ]
         ; ( Fw_stub
-          , push
-            @ [ accu <-- code_pointer (pc.value +:. 2)
-              ; pc <-- pc_of_code_pointer data_q
-              ; sm.set_next Fetch
-              ] )
+          , [ if_
+                (data_q ==:. 0)
+                [ sm.set_next Fetch ]
+                (push
+                 @ [ accu <-- code_pointer (mux2 fw_resume_here.value pc.value (pc.value +:. 2))
+                   ; pc <-- pc_of_code_pointer data_q
+                   ; sm.set_next Fetch
+                   ])
+            ] )
         ; (* Sys.time: the cycles as a double, divided by the clock's rate. *)
           Tm_convert, [ fpu_start <-- vdd; sm.set_next Tm_wait1 ]
         ; ( Tm_wait1
