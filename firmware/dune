@@ -1,0 +1,21 @@
+; The firmware: OCaml the core runs as bytecode (see firmware.ml). The
+; library is for testing it natively against the C runtime.
+
+(library
+ (name zinc_firmware)
+ (modules fw_int64))
+
+(rule
+ (targets prims.txt)
+ (action
+  (with-stdout-to
+   prims.txt
+   (progn
+    (run %{bin:ocamlrun} -p)
+    (echo "zinc_firmware_register\n")))))
+
+(rule
+ (targets firmware.byte)
+ (deps fw_int64.ml firmware.ml prims.txt)
+ (action
+  (run %{bin:ocamlc} -use-prims prims.txt fw_int64.ml firmware.ml -o firmware.byte)))
