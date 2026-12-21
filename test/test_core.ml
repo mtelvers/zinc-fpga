@@ -12,12 +12,14 @@ let environment name =
   }
 ;;
 
-let run ?max_cycles ?layout ?memory name =
+(* With [firmware], firmware/ linked in (DDR layout). *)
+let run ?max_cycles ?layout ?memory ?(firmware = false) name =
   let t =
     Lockstep.run
       ?max_cycles
       ?layout
       ?memory
+      ?firmware:(Option.some_if firmware "../firmware/firmware.byte")
       ~environment:(environment name)
       ~byte:("programs/" ^ name ^ ".byte")
       ~trace:("programs/" ^ name ^ ".trace")
@@ -77,12 +79,12 @@ let%expect_test "blocks: array, block, atomic, bytes and byte-bigarray primitive
     |}]
 ;;
 
-let%expect_test "tags: ocamllex with position memory, and an empty token" =
-  let t = run ~layout:Zinc_isa.Layout.ddr "tags_test" in
+let%expect_test "tags: ocamllex with position memory, and an empty token (firmware)" =
+  let t = run ~layout:Zinc_isa.Layout.ddr ~firmware:true "tags_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 6091)) (t.cycles 32980))
-    output: "ab=12 x=3 cd=456 word ef=7 \nempty: lexing: empty token\n", host calls: 24
+    ((Matched (steps 6091)) (t.cycles 106418))
+    output: "ab=12 x=3 cd=456 word ef=7 \nempty: lexing: empty token\n", host calls: 26
     |}]
 ;;
 
@@ -573,19 +575,20 @@ let%expect_test "objects_test: method lookup and object ids" =
     |}]
 ;;
 
-let%expect_test "calc_test: ocamlyacc and ocamllex automata (host primitives), from DDR2" =
+let%expect_test "calc_test: ocamlyacc (host) and ocamllex (firmware) automata, from DDR2" =
   (* Its module initialisers leave more live data than the block RAM's
      semispaces hold, so this runs with the DDR2 layout behind caches. *)
   let t =
     run
       ~layout:Zinc_isa.Layout.ddr
       ~memory:(Cached { code_index_bits = 10; data_index_bits = 10; latency = 4 })
+      ~firmware:true
       "calc_test"
   in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 16204)) (t.cycles 150728))
-    output: "7 9 -2 \n42 80 0 \nparse error\n5 \n", host calls: 140
+    ((Matched (steps 16204)) (t.cycles 296068))
+    output: "7 9 -2 \n42 80 0 \nparse error\n5 \n", host calls: 143
     |}]
 ;;
 

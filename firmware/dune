@@ -3,7 +3,7 @@
 
 (library
  (name zinc_firmware)
- (modules fw_int64))
+ (modules fw_int64 fw_lexing))
 
 (rule
  (targets prims.txt)
@@ -16,6 +16,6 @@
 
 (rule
  (targets firmware.byte)
- (deps fw_int64.ml firmware.ml prims.txt)
+ (deps fw_int64.ml fw_lexing.ml firmware.ml prims.txt)
  (action
-  (run %{bin:ocamlc} -use-prims prims.txt fw_int64.ml firmware.ml -o firmware.byte)))
+  (run %{bin:ocamlc} -use-prims prims.txt fw_int64.ml fw_lexing.ml firmware.ml -o firmware.byte)))

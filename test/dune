@@ -13,3 +13,5 @@
    ../tools/i686/ocamlrund))
  (preprocess
   (pps ppx_hardcaml ppx_jane ppx_expect)))
+
+(ocamllex lexer_fixture)

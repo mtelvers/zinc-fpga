@@ -31,3 +31,61 @@ let%expect_test "caml_int64_format" =
   Stdio.printf "%d checked, %d wrong\n" !total !wrong;
   [%expect {| 26040 checked, 0 wrong |}]
 ;;
+
+external c_lex_engine : Lexing.lex_tables -> int -> Lexing.lexbuf -> int = "caml_lex_engine"
+external c_new_lex_engine : Lexing.lex_tables -> int -> Lexing.lexbuf -> int
+  = "caml_new_lex_engine"
+
+let%expect_test "caml_lex_engine, caml_new_lex_engine" =
+  let tables = Lexer_fixture.__ocaml_lex_tables in
+  let states = String.length tables.lex_base / 2 in
+  let st = Random.State.make [| 5 |] in
+  let alphabet = "ab_z09.\"\\(*<-:>\n \t#" in
+  let random_input () =
+    String.init (Random.State.int st 12) ~f:(fun _ ->
+      alphabet.[Random.State.int st (String.length alphabet)])
+  in
+  (* A lexbuf on [s], its end the end of input or not (a refill due). *)
+  let lexbuf s ~eof =
+    let b = Lexing.from_string s in
+    b.lex_eof_reached <- eof;
+    b.lex_mem <- Array.create ~len:16 (-1);
+    b
+  in
+  let snapshot (b : Lexing.lexbuf) result =
+    ( result
+    , b.lex_curr_pos
+    , b.lex_start_pos
+    , b.lex_last_pos
+    , b.lex_last_action
+    , b.lex_eof_reached
+    , Array.to_list b.lex_mem )
+  in
+  let run engine tables state b =
+    match engine tables state b with
+    | r -> Ok (snapshot b r)
+    | exception Failure m -> Error m
+  in
+  let total = ref 0
+  and wrong = ref 0 in
+  for _ = 1 to 3000 do
+    let s = random_input () in
+    let eof = Random.State.bool st in
+    let state = Random.State.int st states in
+    let state = if Random.State.int st 4 = 0 then -state - 1 else state in
+    List.iter
+      [ c_lex_engine, Zinc_firmware.Fw_lexing.lex_engine
+      ; c_new_lex_engine, Zinc_firmware.Fw_lexing.new_lex_engine
+      ]
+      ~f:(fun (c, fw) ->
+        Int.incr total;
+        let want = run c tables state (lexbuf s ~eof)
+        and got = run fw tables state (lexbuf s ~eof) in
+        if not (Poly.equal want got)
+        then (
+          Int.incr wrong;
+          if !wrong <= 5 then Stdio.printf "%S eof %b state %d differs\n" s eof state))
+  done;
+  Stdio.printf "%d checked, %d wrong\n" !total !wrong;
+  [%expect {| 6000 checked, 0 wrong |}]
+;;

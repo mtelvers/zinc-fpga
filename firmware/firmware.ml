@@ -4,4 +4,10 @@
 
 external register : Obj.t array -> unit = "zinc_firmware_register"
 
-let () = register [| Obj.repr Fw_int64.format |]
+let () =
+  register
+    [| Obj.repr Fw_int64.format
+     ; Obj.repr Fw_lexing.lex_engine
+     ; Obj.repr Fw_lexing.new_lex_engine
+    |]
+;;

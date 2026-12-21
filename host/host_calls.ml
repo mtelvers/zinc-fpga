@@ -1319,10 +1319,6 @@ let run_more ~(output : output) ~environment ~system ~(image : Image.t) c name a
   | "caml_parse_engine" ->
     let m = { Engines.read_word = c.memory.read_word; write_word = c.memory.write_word } in
     return (Engines.parse_engine m ~tables:(arg 0) ~env:(arg 1) ~cmd:(iarg 2) ~arg:(arg 3))
-  | ("caml_lex_engine" | "caml_new_lex_engine")
-    when arg 0 = Layout.val_int Primitive.lex_empty_token ->
-    (* The core ran the automaton and found an empty token. *)
-    Some (Raise (failure c "lexing: empty token"))
   | "caml_lex_engine" | "caml_new_lex_engine" ->
     let m = { Engines.read_word = c.memory.read_word; write_word = c.memory.write_word } in
     (match

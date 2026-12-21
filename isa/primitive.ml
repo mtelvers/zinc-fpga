@@ -80,8 +80,6 @@ type t =
   | Ba_unsafe_set_1
   (* ocamllex's automata (runtime/lexing.c). An empty token goes to the host
      to raise Failure. *)
-  | Lex_engine
-  | New_lex_engine
   (* Channels on the console (fds 1 and 2) while the stdio register says so;
      otherwise the host's. *)
   | Ml_output
@@ -221,8 +219,6 @@ let name = function
   | Ba_dim_1 -> "caml_ba_dim_1"
   | Ba_set_1 -> "caml_ba_set_1"
   | Ba_unsafe_set_1 -> "caml_ba_unsafe_set_1"
-  | Lex_engine -> "caml_lex_engine"
-  | New_lex_engine -> "caml_new_lex_engine"
   | Ml_output -> "caml_ml_output"
   | Ml_output_bytes -> "caml_ml_output_bytes"
   | Ml_output_char -> "caml_ml_output_char"
@@ -285,10 +281,6 @@ let name = function
   | Sys_get_stdlib_dirs -> "caml_sys_get_stdlib_dirs"
   | Sys_time -> "caml_sys_time"
 ;;
-
-(* What the core passes as the first argument (otherwise the tables) when it
-   leaves a lexer's empty token to the host, to raise Failure. *)
-let lex_empty_token = 0x4C45
 
 let id t = Option.value_exn (List.findi all ~f:(fun _ p -> equal p t)) |> fst
 
@@ -509,7 +501,8 @@ let host_base = 0x2000
    of entry points: a C_CALL to one calls it (in images with firmware). *)
 module Firmware = struct
   (* Name and arity. *)
-  let entries = [ "caml_int64_format", 2 ]
+  let entries =
+    [ "caml_int64_format", 2; "caml_lex_engine", 3; "caml_new_lex_engine", 3 ]
   let names = List.map entries ~f:fst
   let base = 0x1800
   let count = List.length names
