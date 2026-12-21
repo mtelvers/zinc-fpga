@@ -447,7 +447,7 @@ module Static = struct
   (* With firmware: a code pointer to each entry's stub (at most
      [firmware_slots]). *)
   let firmware_stubs = code_top + 1
-  let firmware_slots = 32
+  let firmware_slots = 64
 
   (* Without a host (the core's standalone input), a primitive the core
      can't do raises the exception the image builder made for it here,
@@ -458,7 +458,14 @@ module Static = struct
   let primitive_ids = primitive_count + 1
   let max_primitives = 2048
   let failures = primitive_ids + max_primitives
-  let first_free = failures + max_primitives
+
+  (* Standalone, a C_CALL1-5 the core gives to the host calls the firmware's
+     fallback for it instead (Primitive.fallbacks), if there is one: a code
+     pointer to its stub, by the C_CALL's id (a core primitive's, or
+     host_base + the program's index); 0 for none. *)
+  let fallbacks = failures + max_primitives
+  let fallback_slots = 0x2000 + max_primitives
+  let first_free = fallbacks + fallback_slots
 
   (* Primitives that need the static area besides these. *)
   let also_needed_by =
@@ -498,9 +505,49 @@ let host_base = 0x2000
 
 (* Primitives the firmware (firmware/) implements, in the order of its table
    of entry points: a C_CALL to one calls it (in images with firmware). *)
+(* Primitives the firmware does when the core can't and there's no host
+   (standalone): files on the SD card (firmware/fw_files.ml). A program's
+   C_CALLs to them stay the core's or the host's; standalone, the core's
+   fallback to the host calls the firmware's instead (Static.fallbacks).
+   Name and arity, in the firmware's table after its entries. *)
+let fallbacks =
+  [ "caml_sys_open", 3
+  ; "caml_sys_close", 1
+  ; "caml_ml_input", 4
+  ; "caml_ml_input_char", 1
+  ; "caml_ml_input_scan_line", 1
+  ; "caml_ml_output", 4
+  ; "caml_ml_output_bytes", 4
+  ; "caml_ml_output_char", 2
+  ; "caml_ml_flush", 1
+  ; "caml_ml_close_channel", 1
+  ; "caml_ml_seek_in", 2
+  ; "caml_ml_seek_out", 2
+  ; "caml_ml_pos_in", 1
+  ; "caml_ml_pos_out", 1
+  ; "caml_ml_channel_size", 1
+  ; "caml_ml_seek_in_64", 2
+  ; "caml_ml_seek_out_64", 2
+  ; "caml_ml_pos_in_64", 1
+  ; "caml_ml_pos_out_64", 1
+  ; "caml_ml_channel_size_64", 1
+  ; "caml_sys_file_exists", 1
+  ; "caml_sys_is_directory", 1
+  ; "caml_sys_is_regular_file", 1
+  ; "caml_sys_remove", 1
+  ; "caml_sys_rename", 2
+  ; "caml_sys_mkdir", 2
+  ; "caml_sys_rmdir", 1
+  ; "caml_sys_read_directory", 1
+  ; "caml_sys_getcwd", 1
+  ; "caml_sys_chdir", 1
+  ]
+;;
+
 module Firmware = struct
-  (* Name and arity. *)
-  let entries =
+  (* Name and arity: the primitives a program's C_CALLs go to the firmware
+     for. *)
+  let direct =
     [ "caml_int64_format", 2
     ; "caml_lex_engine", 3
     ; "caml_new_lex_engine", 3
@@ -517,16 +564,28 @@ module Firmware = struct
     ; (* not a primitive: the core calls it on Ctrl-C *)
       "zinc_break", 1
     ]
-  let names = List.map entries ~f:fst
+  ;;
+
+  (* The firmware's table: those, then the fallbacks. *)
+  let entries = direct @ fallbacks
+  let names = List.map direct ~f:fst
   let base = 0x1800
-  let count = List.length names
+  let count = List.length entries
 
   (* Each entry's stub is [1 lsl stub_bits] words of code after the last's. *)
   let stub_bits = 6
   let () = assert (count <= Static.firmware_slots)
 
+  (* A program's C_CALL to [name]: the firmware's id. *)
   let id name =
     Option.map (List.findi names ~f:(fun _ n -> String.equal n name)) ~f:(fun (k, _) -> base + k)
+  ;;
+
+  (* [name]'s fallback: its index in the table. *)
+  let fallback_index name =
+    Option.map
+      (List.findi entries ~f:(fun k (n, _) -> k >= List.length direct && String.equal n name))
+      ~f:fst
   ;;
 end
 

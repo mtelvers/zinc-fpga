@@ -1,7 +1,9 @@
 (* A model of an SD card in SPI mode, for simulations: a high-capacity
    card whose blocks come from [disk] (missing blocks read as zeros). It
    answers CMD0, CMD8, CMD55 + ACMD41 (ready on the third try), CMD58 and
-   CMD17, and anything else with "illegal command".
+   CMD17 and CMD24 (a block written: the data token, 512 bytes and a CRC
+   after the response, then "accepted" and a busy byte), and anything else
+   with "illegal command".
 
    Call [step] each cycle with the pins as the host drives them; it returns
    the card's data out. Bits go in on the clock's rising edge and the next
@@ -21,6 +23,9 @@ type t =
   ; mutable acmd41_tries : int
   ; mutable app : bool
   ; mutable reads : int
+  ; mutable writing : int option (* CMD24's block: waiting for its data *)
+  ; data : int Queue.t
+  ; mutable writes : int
   }
 
 let create disk =
@@ -35,6 +40,9 @@ let create disk =
   ; acmd41_tries = 0
   ; app = false
   ; reads = 0
+  ; writing = None
+  ; data = Queue.create ()
+  ; writes = 0
   }
 ;;
 
@@ -64,7 +72,27 @@ let execute t =
     let data = Option.value (Hashtbl.find t.disk arg) ~default:"" in
     let data = data ^ String.make (512 - String.length data) '\000' in
     respond t ([ 0x00; 0xFF; 0xFF; 0xFE ] @ List.map (String.to_list data) ~f:Char.to_int @ [ 0x12; 0x34 ])
+  | 24, _ ->
+    t.writing <- Some arg;
+    respond t [ 0x00 ]
   | _ -> respond t [ 0x05 ]
+;;
+
+(* A byte while a CMD24 waits for its data: the token, then 512 bytes and
+   two of CRC. *)
+let write_byte t block byte =
+  if Queue.is_empty t.data && byte <> 0xFE
+  then ()
+  else (
+    Queue.enqueue t.data byte;
+    if Queue.length t.data = 1 + 512 + 2
+    then (
+      let b = Queue.to_array t.data in
+      Queue.clear t.data;
+      Hashtbl.set t.disk ~key:block ~data:(String.init 512 ~f:(fun i -> Char.of_int_exn b.(i + 1)));
+      t.writes <- t.writes + 1;
+      t.writing <- None;
+      respond t [ 0x05; 0x00; 0xFF ]))
 ;;
 
 let step t ~sck ~mosi ~cs_n =
@@ -83,6 +111,9 @@ let step t ~sck ~mosi ~cs_n =
       then (
         t.in_bits <- 0;
         let byte = t.in_byte in
+        match t.writing with
+        | Some block -> write_byte t block byte
+        | None ->
         if Queue.is_empty t.command && byte land 0xC0 = 0x40
         then Queue.enqueue t.command byte
         else if not (Queue.is_empty t.command)

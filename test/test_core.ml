@@ -348,6 +348,44 @@ let%expect_test "break: Ctrl-C raises Sys.Break (firmware's zinc_break)" =
     |}]
 ;;
 
+let%expect_test "sd_files: files on the SD card's FAT32, standalone (firmware)" =
+  (* The card: test/fixtures' FAT32 image (its blocks that aren't zeros). *)
+  let image = Stdio.In_channel.read_all "fat32.img" in
+  let disk = Hashtbl.create (module Int) in
+  for blk = 0 to (String.length image / 512) - 1 do
+    let b = String.sub image ~pos:(blk * 512) ~len:512 in
+    if String.exists b ~f:(fun c -> Char.(c <> '\000')) then Hashtbl.set disk ~key:blk ~data:b
+  done;
+  let card = Sd_card.create disk in
+  let t =
+    Lockstep.run
+      ~max_cycles:60_000_000
+      ~layout:Zinc_isa.Layout.ddr
+      ~environment:(environment "sd_files_test")
+      ~firmware:"../firmware/firmware.byte"
+      ~standalone:true
+      ~sd:(Sd_card.step card)
+      ~byte:"programs/sd_files_test.byte"
+      ~trace:"programs/sd_files_test.trace"
+      ()
+  in
+  Stdio.print_s [%sexp (t.outcome : Lockstep.outcome)];
+  List.iter t.console ~f:(Stdio.printf "console|%s\n");
+  Stdio.printf "blocks read %d, written %d\n" card.reads card.writes;
+  [%expect {|
+    (Standalone_halted (steps 4157))
+    console|first line
+    console|second line
+    console|7 squared is 49
+    console|notes.txt
+    console|true false
+    console|[]
+    console|missing: No such file or directory
+    console|done
+    blocks read 31, written 16
+    |}]
+;;
+
 let%expect_test "firmware: caml_int64_format by the firmware" =
   let t =
     Lockstep.run

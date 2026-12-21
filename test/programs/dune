@@ -947,3 +947,16 @@
  (targets break_test.trace)
  (action
   (write-file break_test.trace "")))
+
+(rule
+ (targets sd_files_test.byte)
+ (deps sd_files_test.ml)
+ (action
+  (run %{bin:ocamlc} -use-runtime %{dep:../../tools/i686/ocamlrund} %{deps} -o %{targets})))
+
+;; No trace: it runs standalone, against an SD card model.
+
+(rule
+ (targets sd_files_test.trace)
+ (action
+  (write-file sd_files_test.trace "")))

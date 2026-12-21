@@ -205,3 +205,86 @@ let%expect_test "caml_float_of_string" =
   Stdio.printf "%d checked, %d wrong\n" !total !wrong;
   [%expect {| 30056 checked, 0 wrong |}]
 ;;
+
+(* Fw_files and Fw_fat on a FAT32 image (made by mkfs.vfat: test/fixtures),
+   through the primitives as the core calls them. The image afterwards is
+   left in fat32-after.img, for fsck.vfat. *)
+let%expect_test "files on FAT32" =
+  let image = Stdio.In_channel.read_all "fat32.img" |> Bytes.of_string in
+  let dev =
+    { Zinc_firmware.Fw_fat.read =
+        (fun blk b -> Bytes.blit ~src:image ~src_pos:(blk * 512) ~dst:b ~dst_pos:0 ~len:512)
+    ; write = (fun blk b -> Bytes.blit ~src:b ~src_pos:0 ~dst:image ~dst_pos:(blk * 512) ~len:512)
+    }
+  in
+  let module F = Zinc_firmware.Fw_files in
+  F.use_device dev;
+  (* Open_rdonly 0, Open_wronly 1, Open_append 2, Open_creat 3, Open_trunc 4 *)
+  let chan fd = Stdlib.Obj.repr (0, fd, true) in
+  let try_ f = try f () with Sys_error m -> Stdio.printf "Sys_error %S\n" m in
+  let write path ?(flags = [ 1; 3; 4 ]) s =
+    let fd = F.sys_open path flags 0o644 in
+    F.output (chan fd) (Bytes.of_string s) 0 (String.length s);
+    F.close_channel (chan fd)
+  in
+  let read path =
+    let fd = F.sys_open path [ 0 ] 0 in
+    let c = chan fd in
+    let n = F.size c in
+    let b = Bytes.create n in
+    let got = F.input c b 0 n in
+    F.close_channel c;
+    assert (got = n);
+    Bytes.to_string b
+  in
+  let ls path = Stdio.printf "%s: %s\n" path (String.concat ~sep:" " (Array.to_list (F.read_directory path))) in
+  write "HELLO.TXT" "hello\n";
+  write "a_long_file_name.ml" "let x = 1\nlet y = 2\n";
+  let big = String.init 70_000 ~f:(fun i -> Char.of_int_exn (Char.to_int 'a' + (i % 26))) in
+  write "big.dat" big;
+  write "big.dat" ~flags:[ 1; 2 ] "TAIL";
+  F.mkdir "dir" 0o755;
+  F.mkdir "dir/sub" 0o755;
+  write "dir/sub/inner file.txt" "inner\n";
+  for k = 0 to 39 do
+    write (Printf.sprintf "dir/file-number-%d.txt" k) (Printf.sprintf "%d\n" k)
+  done;
+  ls "/";
+  Stdio.printf "%S %S %b\n" (read "hello.txt") (read "/a_long_file_name.ml") (String.equal (read "big.dat") (big ^ "TAIL"));
+  Stdio.printf "%S %S %d\n" (read "dir/sub/inner file.txt") (read "dir/file-number-39.txt") (Array.length (F.read_directory "dir"));
+  (* input_line by scan_line *)
+  let fd = F.sys_open "a_long_file_name.ml" [ 0 ] 0 in
+  let c = chan fd in
+  let line () =
+    let n = F.input_scan_line c in
+    if n <= 0
+    then None
+    else (
+      let b = Bytes.create n in
+      ignore (F.input c b 0 n);
+      Some (Bytes.To_string.sub b ~pos:0 ~len:(n - 1)))
+  in
+  let l1 = line () in
+  let l2 = line () in
+  let l3 = line () in
+  Stdio.print_s [%sexp (l1 : string option), (l2 : string option), (l3 : string option)];
+  F.seek c 4;
+  Stdio.printf "after seek: %c %d\n" (Char.of_int_exn (F.input_char c)) (F.pos c);
+  F.close_channel c;
+  F.chdir "dir/sub";
+  Stdio.printf "cwd %s, %b %b\n" (F.getcwd ()) (F.file_exists "inner file.txt") (F.file_exists "../file-number-0.txt");
+  F.rename "inner file.txt" "../../moved.txt";
+  F.chdir "/";
+  ls "dir/sub";
+  Stdio.printf "%S\n" (read "moved.txt");
+  F.remove "moved.txt";
+  F.rmdir "dir/sub";
+  try_ (fun () -> F.rmdir "dir");
+  try_ (fun () -> ignore (F.sys_open "nothing" [ 0 ] 0));
+  try_ (fun () -> F.remove "dir");
+  try_ (fun () -> F.mkdir "dir" 0);
+  Stdio.printf "%b %b %b\n" (F.file_exists "moved.txt") (F.is_directory "dir") (F.is_regular_file "big.dat");
+  ls "/";
+  Stdio.Out_channel.write_all "fat32-after.img" ~data:(Bytes.to_string image);
+  [%expect {| |}]
+;;

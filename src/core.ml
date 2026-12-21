@@ -741,6 +741,7 @@ let create
      rather than past a C_CALL. *)
   let interrupted = flag () in
   let fw_resume_here = flag () in
+  let fw_fallback = flag () in
   (* Garbage collector. The current semispace is [from_lo, from_hi); the other
      is [to_lo, to_hi), and they swap after each collection. [fv] is the value
      being forwarded, [fwd_offset] the offset of an infix pointer within its
@@ -1470,6 +1471,7 @@ let create
     (* Through mem_addr, as Memory reads: no new source on data_raddr, whose
        muxes are on the critical path. *)
     [ fw_resume_here <--. 0
+    ; fw_fallback <--. 0
     ; mem_addr
       <-- static_word Primitive.Static.firmware_stubs
           +: uresize (sel_bottom (arg -:. Primitive.Firmware.base) 5) w
@@ -1488,10 +1490,28 @@ let create
   let polls = l.static_words > 0 in
   let break_call =
     [ fw_resume_here <--. 1
+    ; fw_fallback <--. 0
     ; interrupted <--. 0
     ; mem_addr <-- static_word (Primitive.Static.firmware_stubs + break_index)
     ; sm.set_next Fw_read
     ]
+  in
+  (* Without a host or a fallback: raise the image's Failure for the
+     primitive (Primitive.Static.failures), by the C_CALL's program primitive
+     index; or the generic one. *)
+  let no_host_failure =
+    let index = uresize (sel_bottom call.value 16) w -:. Primitive.host_base in
+    let by_index =
+      (host_length.value >=:. 2)
+      &: (uresize (sel_bottom call.value 16) w >=:. Primitive.host_base)
+      &: (index <:. Primitive.Static.max_primitives)
+    in
+    load_late
+      (mux2
+         by_index
+         (static_word Primitive.Static.failures +: index)
+         (static_word Primitive.Static.failure_generic))
+    @ [ raise_after_load <--. 1 ]
   in
   let ccall_arms ~arg ~stk =
     [ ( op C_CALL1
@@ -2592,21 +2612,20 @@ let create
                 (if l.static_words = 0
                  then [ unimplemented <--. 1; sm.set_next Halted ]
                  else (
-                   (* No host: raise the image's Failure for the primitive
-                      (Primitive.Static.failures), by the C_CALL's program
-                      primitive index; or the generic one. *)
-                   let index = uresize (sel_bottom call.value 16) w -:. Primitive.host_base in
-                   let by_index =
-                     (host_length.value >=:. 2)
-                     &: (uresize (sel_bottom call.value 16) w >=:. Primitive.host_base)
-                     &: (index <:. Primitive.Static.max_primitives)
-                   in
-                   load_late
-                     (mux2
-                        by_index
-                        (static_word Primitive.Static.failures +: index)
-                        (static_word Primitive.Static.failure_generic))
-                   @ [ raise_after_load <--. 1 ]))
+                   (* No host: the firmware's fallback for a C_CALL1-5's
+                      primitive (Primitive.Static.fallbacks), else its
+                      Failure (Fw_stub). *)
+                   let id = uresize (sel_bottom call.value 16) w in
+                   [ if_
+                       ((host_length.value ==:. 2)
+                        &: (id <:. Primitive.Static.fallback_slots))
+                       [ fw_resume_here <--. 0
+                       ; fw_fallback <--. 1
+                       ; mem_addr <-- static_word Primitive.Static.fallbacks +: id
+                       ; sm.set_next Fw_read
+                       ]
+                       no_host_failure
+                   ]))
                 (allocate ~words:host_need.value [ sm.set_next Host_call ])
             ] )
         ; ( Copy
@@ -4400,7 +4419,7 @@ let create
         ; ( Fw_stub
           , [ if_
                 (data_q ==:. 0)
-                [ sm.set_next Fetch ]
+                (if l.static_words = 0 then [ sm.set_next Fetch ] else [ if_ fw_fallback.value no_host_failure [ sm.set_next Fetch ] ])
                 (push
                  @ [ accu <-- code_pointer (mux2 fw_resume_here.value pc.value (pc.value +:. 2))
                    ; pc <-- pc_of_code_pointer data_q
@@ -4759,18 +4778,27 @@ let create
                    (* Not in the image: the host's file system's answer
                       (the user's own files, .ocamlinit...); none without
                       one. *)
-                   [ if_
-                       i.standalone
-                       ([ accu <-- val_int 0 ] @ next 2)
-                       (host_call ~nargs:(of_int ~width:w 1) ~length:2)
-                   ]
+                   (if l.static_words > 0
+                    then
+                      (* standalone too: the firmware's fallback looks on
+                         the SD card *)
+                      host_call ~nargs:(of_int ~width:w 1) ~length:2
+                    else
+                      [ if_
+                          i.standalone
+                          ([ accu <-- val_int 0 ] @ next 2)
+                          (host_call ~nargs:(of_int ~width:w 1) ~length:2)
+                      ])
               @@ elif
                    (kind ge_read_directory)
-                   [ if_
-                       i.standalone
-                       ([ accu <-- atom0 ] @ next 2)
-                       (host_call ~nargs:(of_int ~width:w 1) ~length:2)
-                   ]
+                   (if l.static_words > 0
+                    then host_call ~nargs:(of_int ~width:w 1) ~length:2
+                    else
+                      [ if_
+                          i.standalone
+                          ([ accu <-- atom0 ] @ next 2)
+                          (host_call ~nargs:(of_int ~width:w 1) ~length:2)
+                      ])
               @@ elif (kind ge_sys_open) (host_call ~nargs:(of_int ~width:w 3) ~length:2)
                    (* Not_found: predefined exception slot 6. *)
                    (load_late (word_of globals.value +:. 6) @ [ raise_after_load <--. 1 ])

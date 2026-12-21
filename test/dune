@@ -9,9 +9,18 @@
    programs/data/data.bin
    programs/files_test.ml
    ../firmware/firmware.byte
+   fat32.img
    programs/gcstress.byte
    ../tools/i686/ocamlrund))
  (preprocess
   (pps ppx_hardcaml ppx_jane ppx_expect)))
 
 (ocamllex lexer_fixture)
+
+(rule
+ (targets fat32.img)
+ (deps fixtures/fat32.img.gz)
+ (action
+  (with-stdout-to
+   fat32.img
+   (run gzip -dc %{deps}))))

@@ -4,4 +4,4 @@
  (name zinc_sim)
  (libraries zinc_isa zinc_fpga zinc_host hardcaml base stdio)
  (preprocess
-  (pps ppx_jane)))
+  (pps ppx_jane ppx_hardcaml)))

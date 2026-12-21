@@ -76,7 +76,7 @@ let add ?(environment = Host_calls.board_environment) ?(files = []) (image : Ima
             ])));
     write_word (base + Primitive.Static.code_top) (Layout.val_int (Array.length image.code));
     Option.iter image.firmware ~f:(fun f ->
-      List.iteri Primitive.Firmware.names ~f:(fun k _ ->
+      List.iteri Primitive.Firmware.entries ~f:(fun k _ ->
         write_word
           (base + Primitive.Static.firmware_stubs + k)
           (Layout.code_pointer (f.stubs + (k lsl Primitive.Firmware.stub_bits)))));
@@ -150,6 +150,17 @@ let add ?(environment = Host_calls.board_environment) ?(files = []) (image : Ima
         write_word
           (base + Primitive.Static.failures + k)
           (failure (name ^ ": not available without a host")));
+    Option.iter image.firmware ~f:(fun f ->
+      List.iter Primitive.fallbacks ~f:(fun (name, _) ->
+        let k = Option.value_exn (Primitive.Firmware.fallback_index name) in
+        let stub = Layout.code_pointer (f.stubs + (k lsl Primitive.Firmware.stub_bits)) in
+        let set id = write_word (base + Primitive.Static.fallbacks + id) stub in
+        Option.iter (Primitive.id_of_name name) ~f:(fun id ->
+          if id < Primitive.host_base then set id);
+        Array.iteri image.primitives ~f:(fun i n ->
+          if String.equal n name
+             && Image.primitive_id ~layout ~firmware image.primitives i >= Primitive.host_base
+          then set (Primitive.host_base + i))));
     let moved_words = Hash_set.of_list (module Int) (List.map moved ~f:fst) in
     { image with
       data =

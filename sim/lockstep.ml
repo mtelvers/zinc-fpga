@@ -12,7 +12,18 @@ open Hardcaml
 open Zinc_isa
 open Zinc_fpga
 open Zinc_host
-module Sim = Cyclesim.With_interface (Machine.I) (Machine.O)
+(* The machine, and the SD card's pins (Io's), for a model of a card. *)
+module O = struct
+  type 'a t =
+    { machine : 'a Machine.O.t
+    ; sd_sck : 'a
+    ; sd_mosi : 'a
+    ; sd_cs_n : 'a
+    }
+  [@@deriving hardcaml]
+end
+
+module Sim = Cyclesim.With_interface (Machine.I) (O)
 
 type outcome =
   | Matched of { steps : int }
@@ -81,6 +92,7 @@ let run
   ?firmware
   ?(standalone = false)
   ?(interrupts = [])
+  ?sd
   ~byte
   ~trace
   ()
@@ -185,7 +197,7 @@ let run
             o.core
             { ps2_clk = Signal.input "ps2_clk" 1
             ; ps2_data = Signal.input "ps2_data" 1
-          ; sd_miso = Signal.vdd
+          ; sd_miso = Signal.input "sd_miso" 1
           ; sd_card_detect = Signal.gnd
           ; eth = { crs_dv = Signal.gnd; rxd = Signal.zero 2; rx_er = Signal.gnd }
           ; stdio_set = Signal.gnd
@@ -194,7 +206,7 @@ let run
         in
         Signal.(io_rdata <== io.rdata);
         Signal.(interrupt <== io.interrupt);
-        o)
+        { O.machine = o; sd_sck = io.sd_sck; sd_mosi = io.sd_mosi; sd_cs_n = io.sd_cs_n })
   in
   let lookup name = Option.value_exn (Cyclesim.lookup_mem_by_name sim name) in
   let to_bits v = Bits.of_int ~width:32 (v land Layout.mask32) in
@@ -231,7 +243,7 @@ let run
         then Some (address land (slots - 1))
         else None
       in
-      let o = Cyclesim.outputs sim in
+      let o = (Cyclesim.outputs sim).machine in
       let read address =
         if Bits.to_bool !(o.pending_we) && Bits.to_int !(o.pending_addr) = address
         then Bits.to_int !(o.pending_data)
@@ -247,7 +259,7 @@ let run
       (* The backing memory: accept a request [latency] cycles after it
          appears, and answer a read [latency] cycles after that. *)
       let i = Cyclesim.inputs sim
-      and o = Cyclesim.outputs sim in
+      and o = (Cyclesim.outputs sim).machine in
       let state = ref `Idle in
       let service () =
         i.mem_ready := Bits.gnd;
@@ -294,7 +306,7 @@ let run
       read, write, write_code, service
   in
   let i = Cyclesim.inputs sim in
-  let o = (Cyclesim.outputs sim).core in
+  let o = (Cyclesim.outputs sim).machine.core in
   (* The keyboard: [keyboard] typed as PS/2 frames (scan code set 2, each
      key's make code then F0 and the code again), a bit every 32 cycles. *)
   let ps2_clk = Cyclesim.in_port sim "ps2_clk"
@@ -325,7 +337,18 @@ let run
     |> List.concat_map ~f:frame
     |> Queue.of_list
   in
+  (* An SD card: [sd ~sck ~mosi ~cs_n] each cycle gives its data out. *)
+  let sd_miso = Cyclesim.in_port sim "sd_miso" in
+  sd_miso := Bits.vdd;
+  let sd_pins = Cyclesim.outputs sim in
   let cycle () =
+    Option.iter sd ~f:(fun sd ->
+      sd_miso
+      := Bits.of_bool
+           (sd
+              ~sck:(Bits.to_bool !(sd_pins.sd_sck))
+              ~mosi:(Bits.to_bool !(sd_pins.sd_mosi))
+              ~cs_n:(Bits.to_bool !(sd_pins.sd_cs_n))));
     service_backing ();
     (match Queue.dequeue ps2_levels with
      | Some (c, d) ->
