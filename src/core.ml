@@ -355,6 +355,7 @@ module State = struct
     | Fl_wait
     | Fl_alloc
     | Fl_power
+    | Fw_read
     | Fw_stub
     | Tm_convert
     | Tm_wait1
@@ -1609,8 +1610,12 @@ let create
     (id >=:. Primitive.Firmware.base) &: (id <:. Primitive.Firmware.base + Primitive.Firmware.count)
   in
   let firmware_call ~arg =
-    [ data_raddr <-- static_word Primitive.Static.firmware_stubs +: uresize (sel_bottom (arg -:. Primitive.Firmware.base) 5) w
-    ; sm.set_next Fw_stub
+    (* Through mem_addr, as Memory reads: no new source on data_raddr, whose
+       muxes are on the critical path. *)
+    [ mem_addr
+      <-- static_word Primitive.Static.firmware_stubs
+          +: uresize (sel_bottom (arg -:. Primitive.Firmware.base) 5) w
+    ; sm.set_next Fw_read
     ]
   in
   let ccall_arms ~arg ~stk =
@@ -4897,6 +4902,7 @@ let create
                          (mux2 lt (val_int (-1)) (mux2 gt (val_int 1) (val_int 0)))))
             ] )
         ; Fl_power, [ powi_start <-- vdd; sm.set_next Fl_power_wait ]
+        ; Fw_read, [ data_raddr <-- mem_addr.value; sm.set_next Fw_stub ]
         ; ( Fw_stub
           , push
             @ [ accu <-- code_pointer (pc.value +:. 2)
