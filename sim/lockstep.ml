@@ -348,6 +348,16 @@ let run
   (* Run the C primitive the core is waiting on, then let it continue. *)
   let host_call () =
     Int.incr host_calls;
+    (* The firmware may not call the host: standalone there is none. *)
+    if in_firmware (get o.pc)
+    then
+      failwith
+        (Printf.sprintf
+           "the firmware called the host (%s) at pc %d"
+           (Option.value
+              (Host_calls.primitive_name ~call:(get o.call) image (get o.pc))
+              ~default:"?")
+           (get o.pc));
     (match Host_calls.primitive_name ~call:(get o.call) image (get o.pc) with
      | Some name when not (List.mem !host_primitives name ~equal:String.equal) ->
        host_primitives := name :: !host_primitives

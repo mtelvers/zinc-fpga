@@ -217,6 +217,29 @@ let parts x =
   negative, exponent, hi, lo
 ;;
 
+(* Decimal digits of n >= 0, and back: not string_of_int and int_of_string,
+   which are the firmware's own (its C_CALLs to them would go to the host). *)
+let digits_of n =
+  if n = 0
+  then "0"
+  else (
+    let b = Bytes.create 10 in
+    let k = ref 10
+    and n = ref n in
+    while !n > 0 do
+      decr k;
+      Bytes.set b !k (Char.chr (48 + (!n mod 10)));
+      n := !n / 10
+    done;
+    Bytes.sub_string b !k (10 - !k))
+;;
+
+let int_of_digits s =
+  let v = ref 0 in
+  String.iter (fun c -> v := (!v * 10) + Char.code c - 48) s;
+  !v
+;;
+
 (* {1 Decimal digits of a double} *)
 
 (* Decimal big numbers, base 10^4: a * k + c, for k, c < 2^15. *)
@@ -278,9 +301,9 @@ let decimal ~exponent ~hi ~lo =
   in
   let k = Array.length n in
   let buf = Buffer.create (4 * k) in
-  Buffer.add_string buf (string_of_int n.(k - 1));
+  Buffer.add_string buf (digits_of n.(k - 1));
   for i = k - 2 downto 0 do
-    let s = string_of_int n.(i) in
+    let s = digits_of n.(i) in
     Buffer.add_string buf (String.make (4 - String.length s) '0');
     Buffer.add_string buf s
   done;
@@ -396,7 +419,7 @@ let fixed d ~frac ~alt =
 ;;
 
 let exponent_part ~upper e =
-  let s = string_of_int (abs e) in
+  let s = digits_of (abs e) in
   let s = if String.length s < 2 then "0" ^ s else s in
   (if upper then "E" else "e") ^ (if e < 0 then "-" else "+") ^ s
 ;;
@@ -606,7 +629,7 @@ let decimal_value d k =
     let j = ref 0 in
     while !j < n do
       let len = min 4 (n - !j) in
-      let chunk = int_of_string (String.sub d !j len) in
+      let chunk = int_of_digits (String.sub d !j len) in
       let p = if len = 4 then 10000 else if len = 3 then 1000 else if len = 2 then 100 else 10 in
       big := mul_add !big p chunk;
       j := !j + len

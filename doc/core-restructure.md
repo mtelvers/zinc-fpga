@@ -213,8 +213,10 @@ area; BRAM images keep the host path):
   ids.
 
 **Calling.** The firmware's initialisation passes a table of closures
-to `zinc_firmware_register`; the image builder turns that call into
-SETGLOBAL of a slot it reserves after the firmware's globals. (It also
+to `zinc_firmware_register`; the image builder turns that call into a
+branch to SETGLOBAL of a slot it reserves after the firmware's globals and
+a branch to the program's start, so nothing after it runs (the firmware's
+own Std_exit would flush its channels: I/O, a host call). (It also
 turns the firmware's calls to caml_fresh_oo_id, from defining exceptions,
 into constants below zero, so the program's object ids are as without the
 firmware.) A C_CALL with a firmware id falls through every C_CALL arm to

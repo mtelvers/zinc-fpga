@@ -166,14 +166,14 @@ let stub ~slot ~k ~n =
 ;;
 
 (* With [firmware] (a bytecode executable, see firmware/), in a layout with
-   a static area: its code after the program's, run first (its final STOP
-   becomes a branch to the program's start), then its entries' stubs (see
-   [stub]); one global data block, the predefined exceptions (shared), the
+   a static area: its code after the program's, run first up to its
+   registering its table of entry points, which becomes a branch to
+   SETGLOBAL of the table's slot and a branch to the program's start; then
+   its entries' stubs (see [stub]); one global data block, the predefined exceptions (shared), the
    firmware's globals, a slot for its table of entry points, then the
    program's, shifted (in its code and its SYMB section too, so that the
    toplevel numbers new globals after all of them). In the firmware's code,
-   its call registering the table becomes SETGLOBAL of the slot, and its
-   calls to caml_fresh_oo_id (its exceptions) constants below zero, so that
+   its calls to caml_fresh_oo_id (its exceptions) constants below zero, so that
    the program's object ids are as without the firmware. *)
 let create ?(layout = Layout.bram) ?firmware (exe : Bytecode_exe.t) =
   let firmware = if layout.static_words > 0 then firmware else None in
@@ -320,13 +320,21 @@ let create ?(layout = Layout.bram) ?firmware (exe : Bytecode_exe.t) =
       let fcode, ffound =
         relocate ~layout ~prim_offset:(Array.length program_prims) (Bytecode_exe.code fw) primitives
       in
+      let start = Array.length pcode in
+      (* After the firmware's code: SETGLOBAL of the slot, then a branch to
+         the program's start. *)
+      let tail = start + Array.length fcode in
       let fresh = ref 0 in
+      let registered = ref false in
       let ffound =
         List.filter ffound ~f:(fun (pc, name) ->
           match name with
           | "zinc_firmware_register" ->
-            fcode.(pc) <- Opcode.to_int SETGLOBAL;
-            fcode.(pc + 1) <- slot;
+            (* The end of the firmware's initialisation: what follows (its
+               Std_exit, flushing its channels) never runs. *)
+            registered := true;
+            fcode.(pc) <- Opcode.to_int BRANCH;
+            fcode.(pc + 1) <- (tail - (start + pc + 1)) land 0xFFFF_FFFF;
             false
           | "caml_fresh_oo_id" ->
             Int.incr fresh;
@@ -335,14 +343,13 @@ let create ?(layout = Layout.bram) ?firmware (exe : Bytecode_exe.t) =
             false
           | _ -> true)
       in
-      (* The firmware's final STOP: a no-op, then a branch to the program. *)
-      let last = Array.length fcode - 1 in
-      if fcode.(last) <> Opcode.to_int STOP then failwith "image: the firmware doesn't end with STOP";
-      fcode.(last) <- Opcode.to_int CHECK_SIGNALS;
-      let start = Array.length pcode in
-      let branch_at = start + Array.length fcode in
+      if not !registered then failwith "image: the firmware doesn't register its entries";
       let code =
-        Array.concat [ pcode; fcode; [| Opcode.to_int BRANCH; -(branch_at + 1) land 0xFFFF_FFFF |] ]
+        Array.concat
+          [ pcode
+          ; fcode
+          ; [| Opcode.to_int SETGLOBAL; slot; Opcode.to_int BRANCH; -(tail + 3) land 0xFFFF_FFFF |]
+          ]
       in
       let stride = 1 lsl Primitive.Firmware.stub_bits in
       let stubs = Int.round_up (Array.length code) ~to_multiple_of:stride in

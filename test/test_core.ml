@@ -83,8 +83,8 @@ let%expect_test "tags: ocamllex with position memory, and an empty token (firmwa
   let t = run ~layout:Zinc_isa.Layout.ddr ~firmware:true "tags_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 6091)) (t.cycles 125384))
-    output: "ab=12 x=3 cd=456 word ef=7 \nempty: lexing: empty token\n", host calls: 25
+    ((Matched (steps 6091)) (t.cycles 125200))
+    output: "ab=12 x=3 cd=456 word ef=7 \nempty: lexing: empty token\n", host calls: 23
     |}]
 ;;
 
@@ -146,8 +146,8 @@ let%expect_test "conv: format_int, int_of_string (firmware), Bigarray creation" 
   let t = run ~layout:Zinc_isa.Layout.ddr ~firmware:true "conv_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 8298)) (t.cycles 194776))
-    output: "0 7 -42 1000000000 1073741823 -1073741824 123456\n-17|   42|ff|-1234|BEEF|10|2147483647|7fffffff|17777777777|7|0\n123 -45 6 1000 1073741823 -1073741824 F 31 F F F\n5 z 3 77 2 0\n", host calls: 26
+    ((Matched (steps 8298)) (t.cycles 194592))
+    output: "0 7 -42 1000000000 1073741823 -1073741824 123456\n-17|   42|ff|-1234|BEEF|10|2147483647|7fffffff|17777777777|7|0\n123 -45 6 1000 1073741823 -1073741824 F 31 F F F\n5 z 3 77 2 0\n", host calls: 24
     |}]
 ;;
 
@@ -296,10 +296,9 @@ let%expect_test "fmt_small: float strings by the firmware" =
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   Stdio.print_s [%sexp (t.host_primitives : string list)];
   [%expect {|
-    ((Matched (steps 546)) (t.cycles 184514))
-    output: "1.5\n0.0025\n", host calls: 40
-    (caml_ml_flush caml_format_int caml_ml_output caml_ml_output_char
-     caml_int_of_string)
+    ((Matched (steps 546)) (t.cycles 195320))
+    output: "1.5\n0.0025\n", host calls: 8
+    (caml_ml_output caml_ml_output_char caml_ml_flush)
     |}]
 ;;
 
@@ -319,8 +318,8 @@ let%expect_test "firmware: caml_int64_format by the firmware" =
   Stdio.print_s [%sexp (t.host_primitives : string list)];
   [%expect {|
     (Matched (steps 11574))
-    output: "0 0 0 0 00000000 0     | 0\n1 1 1 1 00000001 1     | 1\n-1 ffffffffffffffff 18446744073709551615 1777777777777777777777 -0000001 -1    | -1\n42 2a 42 52 00000042 42    | 42\n9223372036854775807 7fffffffffffffff 9223372036854775807 777777777777777777777 9223372036854775807 9223372036854775807| 9223372036854775807\n-9223372036854775808 8000000000000000 9223372036854775808 1000000000000000000000 -9223372036854775808 -9223372036854775808| -9223372036854775808\n123456789012345 7048860ddf79 123456789012345 3404420603357571 123456789012345 123456789012345| 123456789012345\n-9876543210 fffffffdb34fe916 18446744063833008406 1777777777666323764426 -9876543210 -9876543210| -9876543210\n", host calls: 116
-    (caml_ml_flush caml_ml_output caml_ml_output_char)
+    output: "0 0 0 0 00000000 0     | 0\n1 1 1 1 00000001 1     | 1\n-1 ffffffffffffffff 18446744073709551615 1777777777777777777777 -0000001 -1    | -1\n42 2a 42 52 00000042 42    | 42\n9223372036854775807 7fffffffffffffff 9223372036854775807 777777777777777777777 9223372036854775807 9223372036854775807| 9223372036854775807\n-9223372036854775808 8000000000000000 9223372036854775808 1000000000000000000000 -9223372036854775808 -9223372036854775808| -9223372036854775808\n123456789012345 7048860ddf79 123456789012345 3404420603357571 123456789012345 123456789012345| 123456789012345\n-9876543210 fffffffdb34fe916 18446744063833008406 1777777777666323764426 -9876543210 -9876543210| -9876543210\n", host calls: 114
+    (caml_ml_output caml_ml_output_char caml_ml_flush)
     |}]
 ;;
 
@@ -604,8 +603,8 @@ let%expect_test "calc_test: ocamlyacc (host) and ocamllex (firmware) automata, f
   in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 16204)) (t.cycles 349188))
-    output: "7 9 -2 \n42 80 0 \nparse error\n5 \n", host calls: 142
+    ((Matched (steps 16204)) (t.cycles 351686))
+    output: "7 9 -2 \n42 80 0 \nparse error\n5 \n", host calls: 140
     |}]
 ;;
 
