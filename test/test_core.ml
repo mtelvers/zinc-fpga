@@ -83,7 +83,7 @@ let%expect_test "tags: ocamllex with position memory, and an empty token (firmwa
   let t = run ~layout:Zinc_isa.Layout.ddr ~firmware:true "tags_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 6091)) (t.cycles 109627))
+    ((Matched (steps 6091)) (t.cycles 125384))
     output: "ab=12 x=3 cd=456 word ef=7 \nempty: lexing: empty token\n", host calls: 25
     |}]
 ;;
@@ -93,8 +93,8 @@ let%expect_test "console: the standard library's output on the console, not the 
   Stdio.printf "host output: %S, host calls: %d\n" t.output t.host_calls;
   List.iter t.console ~f:(Stdio.printf "console|%s\n");
   [%expect {|
-    ((Matched (steps 3270)) (t.cycles 18982))
-    host output: "", host calls: 0
+    ((Matched (steps 3270)) (t.cycles 18960))
+    host output: "", host calls: 1
     console|Hello from the console
     console|42 ok
     console|to stderr
@@ -117,7 +117,7 @@ let%expect_test "input: stdin from the console's keyboard, edited" =
   List.iter t.console ~f:(Stdio.printf "console|%s\n");
   [%expect {|
     (Matched (steps 4210))
-    host output: "", host calls: 0
+    host output: "", host calls: 1
     console|abd
     console|12345
     console|first "abd"; then 6 bytes "12345\n"
@@ -137,17 +137,17 @@ let%expect_test "small: dummies, domain-local storage, Obj, blits, named values"
   let t = run ~layout:Zinc_isa.Layout.ddr "small_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 7833)) (t.cycles 39886))
-    output: "1,2,1,2,1 | 5 7 | 252 1000 247 | true | 3 | 0,1,0,1,2,3,4,7 | 0,3,4,5,6,5,6,7\n", host calls: 22
+    ((Matched (steps 7833)) (t.cycles 39355))
+    output: "1,2,1,2,1 | 5 7 | 252 1000 247 | true | 3 | 0,1,0,1,2,3,4,7 | 0,3,4,5,6,5,6,7\n", host calls: 49
     |}]
 ;;
 
-let%expect_test "conv: format_int, int_of_string, Bigarray creation" =
-  let t = run ~layout:Zinc_isa.Layout.ddr "conv_test" in
+let%expect_test "conv: format_int, int_of_string (firmware), Bigarray creation" =
+  let t = run ~layout:Zinc_isa.Layout.ddr ~firmware:true "conv_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 8298)) (t.cycles 41918))
-    output: "0 7 -42 1000000000 1073741823 -1073741824 123456\n-17|   42|ff|-1234|BEEF|10|2147483647|7fffffff|17777777777|7|0\n123 -45 6 1000 1073741823 -1073741824 F 31 F F F\n5 z 3 77 2 0\n", host calls: 30
+    ((Matched (steps 8298)) (t.cycles 194776))
+    output: "0 7 -42 1000000000 1073741823 -1073741824 123456\n-17|   42|ff|-1234|BEEF|10|2147483647|7fffffff|17777777777|7|0\n123 -45 6 1000 1073741823 -1073741824 F 31 F F F\n5 z 3 77 2 0\n", host calls: 26
     |}]
 ;;
 
@@ -200,10 +200,10 @@ let%expect_test "files: the image's files and directories" =
   Stdio.print_s [%sexp (t.host_primitives : string list)];
   [%expect {|
     (Matched (steps 10336))
-    output: "true true false | a.txt b.txt | \"beta\" \" beta\\n\" \"bet\" \"alpha\\n\" | 3,4,5 4 \"alpha\" \"(* The image's files: exists, readdir, open, read and close, in the core. *)\"\n", host calls: 27
+    output: "true true false | a.txt b.txt | \"beta\" \" beta\\n\" \"bet\" \"alpha\\n\" | 3,4,5 4 \"alpha\" \"(* The image's files: exists, readdir, open, read and close, in the core. *)\"\n", host calls: 31
     (caml_sys_file_exists caml_sys_open caml_ml_input_scan_line caml_ml_input
      caml_ml_input_char caml_channel_descriptor caml_ml_close_channel
-     caml_ml_output caml_ml_output_char caml_ml_flush)
+     caml_format_int caml_ml_output caml_ml_output_char caml_ml_flush)
     |}]
 ;;
 
@@ -221,9 +221,9 @@ let%expect_test "obj_lazy: Obj.new_block and lazy values in the core" =
   Stdio.print_s [%sexp (t.host_primitives : string list)];
   [%expect {|
     (Matched (steps 4960))
-    output: "0 3 true\n254 1\n7 0\nObj.new_block\n10 10 0\nundefined\nboom\nagain boom\ntrue\n", host calls: 39
-    (caml_ml_output caml_ml_output_char caml_obj_block caml_ml_flush
-     caml_alloc_dummy_lazy caml_update_dummy_lazy)
+    output: "0 3 true\n254 1\n7 0\nObj.new_block\n10 10 0\nundefined\nboom\nagain boom\ntrue\n", host calls: 48
+    (caml_format_int caml_ml_output caml_ml_output_char caml_obj_block
+     caml_ml_flush caml_alloc_dummy_lazy caml_update_dummy_lazy)
     |}]
 ;;
 
@@ -241,9 +241,9 @@ let%expect_test "ba: bigarray views and blits in the core" =
   Stdio.print_s [%sexp (t.host_primitives : string list)];
   [%expect {|
     (Matched (steps 7389))
-    output: "fghijklmno hijk 4\nX fgXijklmno\nababcdefijklmnopqrstuvwxyz\nababcdefklmnopopqrstuvwxyz\n.uvwxyz......fklm.........\n1000 2000 3000 0\nBigarray.sub: bad sub-array\nff\n", host calls: 162
-    (caml_ba_get_1 caml_ml_output caml_ml_output_char caml_ba_set_1 caml_ml_flush
-     caml_ba_fill caml_int32_format caml_ba_sub)
+    output: "fghijklmno hijk 4\nX fgXijklmno\nababcdefijklmnopqrstuvwxyz\nababcdefklmnopopqrstuvwxyz\n.uvwxyz......fklm.........\n1000 2000 3000 0\nBigarray.sub: bad sub-array\nff\n", host calls: 163
+    (caml_ba_get_1 caml_format_int caml_ml_output caml_ml_output_char
+     caml_ba_set_1 caml_ml_flush caml_ba_fill caml_int32_format caml_ba_sub)
     |}]
 ;;
 
@@ -261,9 +261,9 @@ let%expect_test "reify: caml_reify_bytecode" =
   Stdio.print_s [%sexp (t.host_primitives : string list)];
   [%expect {|
     (Matched (steps 26908))
-    output: "2.5\n10 20 30 \n", host calls: 15
-    (caml_float_of_string caml_format_float caml_ml_output caml_ml_output_char
-     caml_ml_flush)
+    output: "2.5\n10 20 30 \n", host calls: 19
+    (caml_float_of_string caml_format_int caml_format_float caml_ml_output
+     caml_ml_output_char caml_ml_flush)
     |}]
 ;;
 
@@ -284,9 +284,10 @@ let%expect_test "float: float primitives in the core (float strings: the host)" 
   Stdio.print_s [%sexp (t.host_primitives : string list)];
   [%expect {|
     (Matched (steps 174857))
-    output: "truefalsefalsetruefalsetrue 0|truefalsefalsetruefalsetrue 0|falsetruetruetruefalsefalse -1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|falsetruetruetruefalsefalse -1|\ntruefalsefalsetruefalsetrue 0|truefalsefalsetruefalsetrue 0|falsetruetruetruefalsefalse -1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|falsetruetruetruefalsefalse -1|\nfalsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|truefalsefalsetruefalsetrue 0|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|falsetruetruetruefalsefalse -1|\nfalsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|truefalsefalsetruefalsetrue 0|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|falsetruetruetruefalsefalse -1|\nfalsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|truefalsefalsetruefalsetrue 0|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|falsetruefalsefalsetruetrue 1|\nfalsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|truefalsefalsetruefalsetrue 0|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|falsetruetruetruefalsefalse -1|\nfalsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|truefalsefalsetruefalsetrue 0|falsetruefalsefalsefalsefalse 1|falsetruefalsefalsetruetrue 1|\nfalsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse 0|falsetruefalsefalsefalsefalse -1|\nfalsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|truefalsefalsetruefalsetrue 0|\n-nan\n-0x1.4p+1 0x1.8p+1 -0x1.d6f3454p+26\n3 -3 1000000000 0\n0x1.07774ffbd3a82p+9\n0x1.5555555555555p-2 0x1.0000000000001p+1\n2 2 0 0 0 1 3 4 0 0x1.6a09e667f3bcdp+0 -nan 0x1.1297872d9cbaep-515 0x0p+0 -0x0p+0 0x1.3988e1409212ep+0 -nan 0x1.38d352e5096afp+498 0x1.1297872d9cbaep-515 infinity nan 0x1.bb67ae8584caap+0 \n1.5=0x1.8p+0 -0.0=-0x0p+0 +2.25=0x1.2p+1 1e10=0x1.2a05f2p+33 2.5e-3=0x1.47ae147ae147bp-9 1_000.25=0x1.f42p+9 0.1=0x1.999999999999ap-4 123456789012345=0x1.c12218377de4p+46 0.000123456789012345=0x1.02e85be180b5bp-13 1234567890123456=0x1.18b54f22aebp+50 1e23=0x1.52d02c7e14af6p+76 1e22=0x1.0f0cf064dd592p+73 1e-22=0x1.e392010175ee6p-74 3.=0x1.8p+1 .5=0x1p-1 0e500=0x0p+0 1e=! abc=! -=! .=! nan=nan 0x1p3=0x1p+3 4.9e-324=0x0.0000000000001p-1022 1E+2=0x1.9p+6 00012.50=0x1.9p+3 \n0.1 0.1 0.10000000000000001 0.1 0.1|3.70833333333 3.70833333333333 3.7083333333333335 4 3.70833|1e+15 1e+15 1000000000000000 1e+15 1e+15|1e-05 1e-05 1.0000000000000001e-05 1e-05 1e-05|123.456 123.456 123.456 1e+02 123.456|-2.5 -2.5 -2.5 -2 -2.5|1e+22 1e+22 1e+22 1e+22 1e+22|0. 0 0 0 0|-0. -0 -0 -0 -0|1.5 1.5 1.5 2 1.5|-2.25 -2.25 -2.25 -2 -2.25|1e+300 1e+300 1.0000000000000001e+300 1e+300 1e+300|1e-310 9.99999999999997e-311 9.9999999999999694e-311 1e-310 1e-310|inf inf inf inf inf|nan nan nan nan nan|3. 3 3 3 3|\n3.142   2.5 1.234500e+03\n0x1p+10 0x1.bp+1 -0x1p+3 0x1p+4 0x1.47ae147ae147bp-7 0x1.4f8b588e368f2p-17 0x1p+0 0x1p+0 0x1.01a4c11c742dap+0 0x1.cc3dceaf2b8bbp-38 0x1p+1 \n3.141590 3.14 3 3.141590e+00 3.142e+00 3.1415900000|-2.500000 -2.50 -2 -2.500000e+00 -2.500e+00 -2.5000000000|0.125000 0.12 0 1.250000e-01 1.250e-01 0.1250000000|9.960000 9.96 10 9.960000e+00 9.960e+00 9.9600000000|1000000000000000.000000 1000000000000000.00 1000000000000000 1.000000e+15 1.000e+15 1000000000000000.0000000000|0.001000 0.00 0 1.000000e-03 1.000e-03 0.0010000000|0.000000 0.00 0 1.000000e-07 1.000e-07 0.0000001000|123456.789000 123456.79 123457 1.234568e+05 1.235e+05 123456.7890000000|0.000000 0.00 0 0.000000e+00 0.000e+00 0.0000000000|-0.000000 -0.00 -0 -0.000000e+00 -0.000e+00 -0.0000000000|0.006000 0.01 0 6.000000e-03 6.000e-03 0.0060000000|-0.004000 -0.00 -0 -4.000000e-03 -4.000e-03 -0.0040000000|0.500000 0.50 0 5.000000e-01 5.000e-01 0.5000000000|inf inf inf inf inf inf|-inf -inf -inf -inf -inf -inf|nan nan nan nan nan nan|-nan -nan -nan -nan -nan -nan|\n\n", host calls: 1572
-    (caml_ml_output caml_ml_output_char caml_ml_flush caml_hexstring_of_float
-     caml_power_float caml_float_of_string caml_format_float)
+    output: "truefalsefalsetruefalsetrue 0|truefalsefalsetruefalsetrue 0|falsetruetruetruefalsefalse -1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|falsetruetruetruefalsefalse -1|\ntruefalsefalsetruefalsetrue 0|truefalsefalsetruefalsetrue 0|falsetruetruetruefalsefalse -1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|falsetruetruetruefalsefalse -1|\nfalsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|truefalsefalsetruefalsetrue 0|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|falsetruetruetruefalsefalse -1|\nfalsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|truefalsefalsetruefalsetrue 0|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|falsetruetruetruefalsefalse -1|\nfalsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|truefalsefalsetruefalsetrue 0|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|falsetruefalsefalsetruetrue 1|\nfalsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|truefalsefalsetruefalsetrue 0|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|falsetruetruetruefalsefalse -1|\nfalsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|truefalsefalsetruefalsetrue 0|falsetruefalsefalsefalsefalse 1|falsetruefalsefalsetruetrue 1|\nfalsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse 0|falsetruefalsefalsefalsefalse -1|\nfalsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|truefalsefalsetruefalsetrue 0|\n-nan\n-0x1.4p+1 0x1.8p+1 -0x1.d6f3454p+26\n3 -3 1000000000 0\n0x1.07774ffbd3a82p+9\n0x1.5555555555555p-2 0x1.0000000000001p+1\n2 2 0 0 0 1 3 4 0 0x1.6a09e667f3bcdp+0 -nan 0x1.1297872d9cbaep-515 0x0p+0 -0x0p+0 0x1.3988e1409212ep+0 -nan 0x1.38d352e5096afp+498 0x1.1297872d9cbaep-515 infinity nan 0x1.bb67ae8584caap+0 \n1.5=0x1.8p+0 -0.0=-0x0p+0 +2.25=0x1.2p+1 1e10=0x1.2a05f2p+33 2.5e-3=0x1.47ae147ae147bp-9 1_000.25=0x1.f42p+9 0.1=0x1.999999999999ap-4 123456789012345=0x1.c12218377de4p+46 0.000123456789012345=0x1.02e85be180b5bp-13 1234567890123456=0x1.18b54f22aebp+50 1e23=0x1.52d02c7e14af6p+76 1e22=0x1.0f0cf064dd592p+73 1e-22=0x1.e392010175ee6p-74 3.=0x1.8p+1 .5=0x1p-1 0e500=0x0p+0 1e=! abc=! -=! .=! nan=nan 0x1p3=0x1p+3 4.9e-324=0x0.0000000000001p-1022 1E+2=0x1.9p+6 00012.50=0x1.9p+3 \n0.1 0.1 0.10000000000000001 0.1 0.1|3.70833333333 3.70833333333333 3.7083333333333335 4 3.70833|1e+15 1e+15 1000000000000000 1e+15 1e+15|1e-05 1e-05 1.0000000000000001e-05 1e-05 1e-05|123.456 123.456 123.456 1e+02 123.456|-2.5 -2.5 -2.5 -2 -2.5|1e+22 1e+22 1e+22 1e+22 1e+22|0. 0 0 0 0|-0. -0 -0 -0 -0|1.5 1.5 1.5 2 1.5|-2.25 -2.25 -2.25 -2 -2.25|1e+300 1e+300 1.0000000000000001e+300 1e+300 1e+300|1e-310 9.99999999999997e-311 9.9999999999999694e-311 1e-310 1e-310|inf inf inf inf inf|nan nan nan nan nan|3. 3 3 3 3|\n3.142   2.5 1.234500e+03\n0x1p+10 0x1.bp+1 -0x1p+3 0x1p+4 0x1.47ae147ae147bp-7 0x1.4f8b588e368f2p-17 0x1p+0 0x1p+0 0x1.01a4c11c742dap+0 0x1.cc3dceaf2b8bbp-38 0x1p+1 \n3.141590 3.14 3 3.141590e+00 3.142e+00 3.1415900000|-2.500000 -2.50 -2 -2.500000e+00 -2.500e+00 -2.5000000000|0.125000 0.12 0 1.250000e-01 1.250e-01 0.1250000000|9.960000 9.96 10 9.960000e+00 9.960e+00 9.9600000000|1000000000000000.000000 1000000000000000.00 1000000000000000 1.000000e+15 1.000e+15 1000000000000000.0000000000|0.001000 0.00 0 1.000000e-03 1.000e-03 0.0010000000|0.000000 0.00 0 1.000000e-07 1.000e-07 0.0000001000|123456.789000 123456.79 123457 1.234568e+05 1.235e+05 123456.7890000000|0.000000 0.00 0 0.000000e+00 0.000e+00 0.0000000000|-0.000000 -0.00 -0 -0.000000e+00 -0.000e+00 -0.0000000000|0.006000 0.01 0 6.000000e-03 6.000e-03 0.0060000000|-0.004000 -0.00 -0 -4.000000e-03 -4.000e-03 -0.0040000000|0.500000 0.50 0 5.000000e-01 5.000e-01 0.5000000000|inf inf inf inf inf inf|-inf -inf -inf -inf -inf -inf|nan nan nan nan nan nan|-nan -nan -nan -nan -nan -nan|\n\n", host calls: 1835
+    (caml_format_int caml_ml_output caml_ml_output_char caml_ml_flush
+     caml_hexstring_of_float caml_power_float caml_float_of_string
+     caml_format_float)
     |}]
 ;;
 
@@ -295,9 +296,10 @@ let%expect_test "fmt_small: float strings by the firmware" =
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   Stdio.print_s [%sexp (t.host_primitives : string list)];
   [%expect {|
-    ((Matched (steps 546)) (t.cycles 183779))
-    output: "1.5\n0.0025\n", host calls: 10
-    (caml_ml_flush caml_ml_output caml_ml_output_char)
+    ((Matched (steps 546)) (t.cycles 184514))
+    output: "1.5\n0.0025\n", host calls: 40
+    (caml_ml_flush caml_format_int caml_ml_output caml_ml_output_char
+     caml_int_of_string)
     |}]
 ;;
 
@@ -336,8 +338,9 @@ let%expect_test "realloc: caml_realloc_global in the core" =
   Stdio.print_s [%sexp (t.host_primitives : string list)];
   [%expect {|
     (Matched (steps 4524))
-    output: "0,3,6,9,12\nSTILL HERE\n", host calls: 9
-    (caml_ml_output caml_ml_output_char caml_gc_full_major caml_ml_flush)
+    output: "0,3,6,9,12\nSTILL HERE\n", host calls: 14
+    (caml_format_int caml_ml_output caml_ml_output_char caml_gc_full_major
+     caml_ml_flush)
     |}]
 ;;
 
@@ -357,9 +360,10 @@ let%expect_test "unmarshal: input_value from the image's files" =
   Stdio.print_s [%sexp (t.host_primitives : string list)];
   [%expect {|
     (Matched (steps 8447))
-    output: "0 63 64 -1 200 -129 40000 -40000 1000000000 -1000000000\n\"\" \"short\" 40 300 L\n1,2,3 true true AB5\n3.25 1.5 -2 1e+100 7 -8 9\n12 121 second\n", host calls: 70
-    (caml_ml_output caml_ml_output_char caml_floatarray_get caml_format_float
-     caml_int32_format caml_int64_format caml_nativeint_format caml_ml_flush)
+    output: "0 63 64 -1 200 -129 40000 -40000 1000000000 -1000000000\n\"\" \"short\" 40 300 L\n1,2,3 true true AB5\n3.25 1.5 -2 1e+100 7 -8 9\n12 121 second\n", host calls: 92
+    (caml_format_int caml_ml_output caml_ml_output_char caml_floatarray_get
+     caml_format_float caml_int32_format caml_int64_format caml_nativeint_format
+     caml_ml_flush)
     |}]
 ;;
 
@@ -516,8 +520,8 @@ let%expect_test "printf_test: Printf from the standard library" =
   let t = run "printf_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 3394)) (t.cycles 19369))
-    output: "fib 20 = 6765 (ok)\n", host calls: 22
+    ((Matched (steps 3394)) (t.cycles 19311))
+    output: "fib 20 = 6765 (ok)\n", host calls: 24
     |}]
 ;;
 
@@ -525,8 +529,8 @@ let%expect_test "lists_test: List, Array.sort, String" =
   let t = run "lists_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 47493)) (t.cycles 206466))
-    output: "1617001,2,39801\n", host calls: 19
+    ((Matched (steps 47493)) (t.cycles 206347))
+    output: "1617001,2,39801\n", host calls: 24
     |}]
 ;;
 
@@ -534,8 +538,8 @@ let%expect_test "hashtbl_test: Hashtbl and Buffer" =
   let t = run "hashtbl_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 27114)) (t.cycles 126855))
-    output: "752550100\n", host calls: 19
+    ((Matched (steps 27114)) (t.cycles 124354))
+    output: "752550100\n", host calls: 119
     |}]
 ;;
 
@@ -543,8 +547,8 @@ let%expect_test "prims_test: hardware primitives and their host fallbacks" =
   let t = run "prims_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 5267)) (t.cycles 27416))
-    output: "376 19 5.5 1,3,5,7,9 0 12\n", host calls: 34
+    ((Matched (steps 5267)) (t.cycles 27196))
+    output: "376 19 5.5 1,3,5,7,9 0 12\n", host calls: 44
     |}]
 ;;
 
@@ -552,8 +556,8 @@ let%expect_test "hash_test: caml_hash in hardware" =
   let t = run "hash_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 19143)) (t.cycles 331263))
-    output: "129913994 883721435 911466517 600019664 208076259 0 721651713 856662637 767105082 65890154 335633756 640011927 723237272 256347020 256347020 819188451 841516429 841516429 602560251 94337138 1014741498 282433907 468619635 129913994 771557183 54494416 678737325 742229647 719568011 1043574520 1058613066 181395 1043574520 77309637 1176184 828515708 77309637 182325193 \n958285513 958285513 332890686 \n126479342 1014741498\n", host calls: 106
+    ((Matched (steps 19143)) (t.cycles 328719))
+    output: "129913994 883721435 911466517 600019664 208076259 0 721651713 856662637 767105082 65890154 335633756 640011927 723237272 256347020 256347020 819188451 841516429 841516429 602560251 94337138 1014741498 282433907 468619635 129913994 771557183 54494416 678737325 742229647 719568011 1043574520 1058613066 181395 1043574520 77309637 1176184 828515708 77309637 182325193 \n958285513 958285513 332890686 \n126479342 1014741498\n", host calls: 149
     |}]
 ;;
 
@@ -561,8 +565,8 @@ let%expect_test "compare_test: caml_compare in hardware, with host fallbacks" =
   let t = run "compare_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 17238)) (t.cycles 86073))
-    output: "-1<0=-1<0=-1<1>-1<-1<1>0=-1<0=0>-1>1>1>1>-1<-1<-1<0=1>-1<1>0=1>-1<-1<0=-1<1>0=\nfalsefalsefalse falsefalsefalse falsefalsefalse falsefalsefalse falsefalsefalse truefalsetrue falsefalsetrue falsefalsetrue falsefalsefalse falsetruefalse truefalsetrue truefalsetrue falsefalsefalse falsetruefalse truefalsetrue truefalsetrue \n-1 true true 5\ncompare: functional value\n", host calls: 161
+    ((Matched (steps 17238)) (t.cycles 85500))
+    output: "-1<0=-1<0=-1<1>-1<-1<1>0=-1<0=0>-1>1>1>1>-1<-1<-1<0=1>-1<1>0=1>-1<-1<0=-1<1>0=\nfalsefalsefalse falsefalsefalse falsefalsefalse falsefalsefalse falsefalsefalse truefalsetrue falsefalsetrue falsefalsetrue falsefalsefalse falsetruefalse truefalsetrue truefalsetrue falsefalsefalse falsetruefalse truefalsetrue truefalsetrue \n-1 true true 5\ncompare: functional value\n", host calls: 195
     |}]
 ;;
 
@@ -574,8 +578,8 @@ let%expect_test "effects_test: OCaml 5 effect handlers on fibers" =
     t.host_calls
     t.collections;
   [%expect {|
-    ((Matched (steps 47091)) (t.cycles 550476))
-    output: "counter: 15\nreturned 9\nraised Effects_test.Boom(7)\nreturned 99\nnested: 12\ndiscontinue: 42\nunhandled Get\nreturned 5\nalready resumed\nshallow: 16\ngenerated: 51200\nfibers: 1275\n", host calls: 240, collections: 8
+    ((Matched (steps 47091)) (t.cycles 550215))
+    output: "counter: 15\nreturned 9\nraised Effects_test.Boom(7)\nreturned 99\nnested: 12\ndiscontinue: 42\nunhandled Get\nreturned 5\nalready resumed\nshallow: 16\ngenerated: 51200\nfibers: 1275\n", host calls: 251, collections: 8
     |}]
 ;;
 
@@ -583,8 +587,8 @@ let%expect_test "objects_test: method lookup and object ids" =
   let t = run "objects_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 19791)) (t.cycles 89231))
-    output: "counter: 7\nreveal: 701\ntotal area: 21\nsquare of area 0 (really 9)\ncircle of area 0\nblob of area 0\nlen2: 25\ndistinct ids\ncopy: 8\noriginal: 7\n", host calls: 55
+    ((Matched (steps 19791)) (t.cycles 89022))
+    output: "counter: 7\nreveal: 701\ntotal area: 21\nsquare of area 0 (really 9)\ncircle of area 0\nblob of area 0\nlen2: 25\ndistinct ids\ncopy: 8\noriginal: 7\n", host calls: 65
     |}]
 ;;
 
@@ -600,7 +604,7 @@ let%expect_test "calc_test: ocamlyacc (host) and ocamllex (firmware) automata, f
   in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 16204)) (t.cycles 299241))
+    ((Matched (steps 16204)) (t.cycles 349188))
     output: "7 9 -2 \n42 80 0 \nparse error\n5 \n", host calls: 142
     |}]
 ;;
@@ -609,7 +613,7 @@ let%expect_test "strings_test: string and bytes primitives in hardware" =
   let t = run "strings_test" in
   Stdio.printf "%s\nhost calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 4898)) (t.cycles 27699))
+    ((Matched (steps 4898)) (t.cycles 27662))
     od
     index out of bounds
     index out of bounds
@@ -635,7 +639,7 @@ let%expect_test "strings_test: string and bytes primitives in hardware" =
     a+bb+ccc++dddd
     str
 
-    host calls: 92
+    host calls: 94
     |}]
 ;;
 
@@ -650,8 +654,8 @@ let%expect_test "boxed_test: Int32, Int64 and Nativeint arithmetic in hardware" 
   Stdio.printf "host calls: %d, output: %d lines\n" t.host_calls
     (List.length (String.split_lines t.output));
   [%expect {|
-    ((Matched (steps 79700)) (t.cycles 585377))
-    host calls: 6556, output: 231 lines
+    ((Matched (steps 79700)) (t.cycles 581242))
+    host calls: 6781, output: 231 lines
     |}]
 ;;
 
@@ -665,7 +669,7 @@ let%expect_test "weak_test: weak arrays and ephemerons in hardware" =
   in
   Stdio.printf "%s\nhost calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 216733)) (t.cycles 1144075))
+    ((Matched (steps 216733)) (t.cycles 1135197))
     -.-.-.-.-.-.-.-.-.-.
     -.v1+v2+-.v4+v5+-.v7+v8+-.
     -.v1+v2+-.-.v5+-.v7+v8+-.
@@ -679,7 +683,7 @@ let%expect_test "weak_test: weak arrays and ephemerons in hardware" =
     49 49 no
     49
 
-    host calls: 167
+    host calls: 530
     |}]
 ;;
 
@@ -695,7 +699,7 @@ let%expect_test "weakgc_test: the collector clears dead weak keys and ephemeron 
   in
   Stdio.printf "%s\ncollections: %d\n" t.output t.collections;
   [%expect {|
-    ((Matched (steps 88771)) (t.cycles 1570928))
+    ((Matched (steps 88771)) (t.cycles 1568137))
     AAA BBB CCC DDD EEE FFF GGG HHH
     AAA --- CCC --- EEE --- GGG ---
     4

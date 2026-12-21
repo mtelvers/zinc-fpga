@@ -259,6 +259,7 @@ Then the library families move one by one, each deleting hardware.
 | Firmware call mechanism; Int64 formatting in firmware | 43,093 | 51,950 (81.9%), WNS +0.102 |
 | Lexer engines to firmware, Lx_ deleted | 41,499 | |
 | Float strings to firmware, Fs_/Ff_/Fmt_float deleted | 37,891 | 47,345 (74.7%), WNS +0.142 |
+| Int strings (and Int32/Int64/Nativeint of_string, format) to firmware, Fi_/Ios_ deleted | 37,273 | |
 
 Each firmware function is checked natively against the C runtime, under a
 32-bit ocamlrun (31-bit ints, firmware/check31) and in lockstep on the

@@ -3,9 +3,33 @@
 external c_format_float : string -> float -> string = "caml_format_float"
 external c_float_of_string : string -> float = "caml_float_of_string"
 external c_int64_format : string -> int64 -> string = "caml_int64_format"
+external c_format_int : string -> int -> string = "caml_format_int"
+external c_int32_format : string -> int32 -> string = "caml_int32_format"
+external c_nativeint_format : string -> nativeint -> string = "caml_nativeint_format"
+external c_int_of_string : string -> int = "caml_int_of_string"
+external c_int32_of_string : string -> int32 = "caml_int32_of_string"
+external c_int64_of_string : string -> int64 = "caml_int64_of_string"
+external c_nativeint_of_string : string -> nativeint = "caml_nativeint_of_string"
+
+
 
 let st = Random.State.make [| 13 |]
 let pick l = List.nth l (Random.State.int st (List.length l))
+
+(* A random integer's string, often near a limit, often malformed. *)
+let random_int_string () =
+  let digits base n =
+    let set = match base with 16 -> "0123456789abcdefABCDEF_" | 8 -> "01234567_" | 2 -> "01_" | _ -> "0123456789_" in
+    let set = if Random.State.int st 10 = 0 then "0123456789abcdefgxz_" else set in
+    String.init n (fun _ -> set.[Random.State.int st (String.length set)]) in
+  let sign = pick [ ""; ""; "-"; "+" ] in
+  let prefix, base = pick [ "", 10; "", 10; "0x", 16; "0X", 16; "0o", 8; "0b", 2; "0u", 10 ] in
+  let body = match Random.State.int st 4 with
+    | 0 -> pick [ "2147483647"; "2147483648"; "4294967295"; "4294967296"; "1073741823"; "1073741824"; "9223372036854775807"; "9223372036854775808"; "18446744073709551615"; "18446744073709551616"; "ffffffff"; "7fffffff"; "80000000"; "3fffffff"; "40000000"; "ffffffffffffffff"; "8000000000000000" ]
+    | 1 -> digits base (1 + Random.State.int st 25)
+    | 2 -> pick [ ""; "_"; "1_"; "_1"; "1x"; " 1"; "1 "; "z" ]
+    | _ -> string_of_int (Random.State.int st 1_000_000) in
+  sign ^ prefix ^ body
 
 let random_float () =
   match Random.State.int st 6 with
@@ -44,5 +68,24 @@ let () =
     let fmt = "%" ^ pick [ ""; "+"; "-8"; "08"; "#"; ".3" ] ^ pick [ "d"; "u"; "x"; "X"; "o" ] in
     incr total;
     if c_int64_format fmt v <> Fw_int64.format fmt v then (incr wrong; if !wrong <= 10 then Printf.printf "int64 %s %Ld\n" fmt v)
+  done;
+  for _ = 1 to 20_000 do
+    let s = random_int_string () in
+    let run f = match f s with v -> Ok v | exception Failure m -> Error m in
+    let check name a b = incr total; if a <> b then (incr wrong; if !wrong <= 10 then Printf.printf "%s %S\n" name s) in
+    check "int_of_string" (run c_int_of_string) (run Fw_ints.int_of_string);
+    check "int32_of_string" (run (fun s -> Int32.to_int (c_int32_of_string s))) (run (fun s -> Int32.to_int (Fw_ints.int32_of_string s)));
+    check "int64_of_string" (run (fun s -> Int64.to_string (c_int64_of_string s))) (run (fun s -> Int64.to_string (Fw_ints.int64_of_string s)));
+    check "nativeint_of_string" (run (fun s -> Nativeint.to_string (c_nativeint_of_string s))) (run (fun s -> Nativeint.to_string (Fw_ints.nativeint_of_string s)))
+  done;
+  for _ = 1 to 10_000 do
+    let n = pick [ Random.State.bits st; - (Random.State.bits st); max_int; min_int; 0; -1; Random.State.int st 100 - 50 ] in
+    let fmt = "%" ^ pick [ ""; "+"; "-8"; "08"; "#"; ".3"; " "; "#12" ] ^ pick [ "d"; "i"; "u"; "x"; "X"; "o" ] in
+    let check name a b = incr total; if a <> b then (incr wrong; if !wrong <= 10 then Printf.printf "%s %s %d: %S vs C %S\n" name fmt n b a) in
+    check "format_int" (c_format_int fmt n) (Fw_ints.format_int fmt n);
+    let i32 = Int32.of_int n in
+    check "int32_format" (c_int32_format fmt i32) (Fw_ints.int32_format fmt i32);
+    let ni = Nativeint.of_int n in
+    check "nativeint_format" (c_nativeint_format fmt ni) (Fw_ints.nativeint_format fmt ni)
   done;
   Printf.printf "%d checked, %d wrong\n" !total !wrong

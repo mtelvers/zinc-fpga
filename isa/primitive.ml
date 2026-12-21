@@ -109,8 +109,6 @@ type t =
   | Ml_open_descriptor_out
   | Ml_close_channel
   (* "%d" and decimal only; other formats, prefixes and errors to the host. *)
-  | Format_int
-  | Int_of_string
   | Ba_create (* 1-D *)
   (* The image's files (needs a static area): unknown paths to the host. *)
   | Sys_file_exists
@@ -240,8 +238,6 @@ let name = function
   | Ml_open_descriptor_in -> "caml_ml_open_descriptor_in"
   | Ml_open_descriptor_out -> "caml_ml_open_descriptor_out"
   | Ml_close_channel -> "caml_ml_close_channel"
-  | Format_int -> "caml_format_int"
-  | Int_of_string -> "caml_int_of_string"
   | Ba_create -> "caml_ba_create"
   | Sys_file_exists -> "caml_sys_file_exists"
   | Sys_read_directory -> "caml_sys_read_directory"
@@ -503,6 +499,13 @@ module Firmware = struct
     ; "caml_new_lex_engine", 3
     ; "caml_format_float", 2
     ; "caml_float_of_string", 1
+    ; "caml_format_int", 2
+    ; "caml_int_of_string", 1
+    ; "caml_int32_format", 2
+    ; "caml_int32_of_string", 1
+    ; "caml_int64_of_string", 1
+    ; "caml_nativeint_format", 2
+    ; "caml_nativeint_of_string", 1
     ]
   let names = List.map entries ~f:fst
   let base = 0x1800
