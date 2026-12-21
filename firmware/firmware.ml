@@ -4,10 +4,19 @@
 
 external register : Obj.t array -> unit = "zinc_firmware_register"
 
+(* Built with sets: an array literal of closures would be
+   caml_array_of_uniform_array, a host call. Nothing here may call the host:
+   standalone, there is none. *)
 let () =
-  register
-    [| Obj.repr Fw_int64.format
-     ; Obj.repr Fw_lexing.lex_engine
-     ; Obj.repr Fw_lexing.new_lex_engine
-    |]
+  let entries =
+    [ Obj.repr Fw_int64.format
+    ; Obj.repr Fw_lexing.lex_engine
+    ; Obj.repr Fw_lexing.new_lex_engine
+    ; Obj.repr Fw_float.format
+    ; Obj.repr Fw_float.of_string
+    ]
+  in
+  let table = Array.make (List.length entries) (Obj.repr 0) in
+  List.iteri (fun k e -> table.(k) <- e) entries;
+  register table
 ;;

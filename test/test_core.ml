@@ -83,8 +83,8 @@ let%expect_test "tags: ocamllex with position memory, and an empty token (firmwa
   let t = run ~layout:Zinc_isa.Layout.ddr ~firmware:true "tags_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 6091)) (t.cycles 106418))
-    output: "ab=12 x=3 cd=456 word ef=7 \nempty: lexing: empty token\n", host calls: 26
+    ((Matched (steps 6091)) (t.cycles 109627))
+    output: "ab=12 x=3 cd=456 word ef=7 \nempty: lexing: empty token\n", host calls: 25
     |}]
 ;;
 
@@ -261,12 +261,15 @@ let%expect_test "reify: caml_reify_bytecode" =
   Stdio.print_s [%sexp (t.host_primitives : string list)];
   [%expect {|
     (Matched (steps 26908))
-    output: "2.5\n10 20 30 \n", host calls: 12
-    (caml_ml_output caml_ml_output_char caml_ml_flush)
+    output: "2.5\n10 20 30 \n", host calls: 15
+    (caml_float_of_string caml_format_float caml_ml_output caml_ml_output_char
+     caml_ml_flush)
     |}]
 ;;
 
-let%expect_test "float: float primitives in the core" =
+let%expect_test "float: float primitives in the core (float strings: the host)" =
+  (* Without firmware: its exact conversions take too long to simulate
+     here; fmt_small and test_firmware cover them. *)
   let t =
     Lockstep.run
       ~max_cycles:20_000_000
@@ -281,9 +284,20 @@ let%expect_test "float: float primitives in the core" =
   Stdio.print_s [%sexp (t.host_primitives : string list)];
   [%expect {|
     (Matched (steps 174857))
-    output: "truefalsefalsetruefalsetrue 0|truefalsefalsetruefalsetrue 0|falsetruetruetruefalsefalse -1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|falsetruetruetruefalsefalse -1|\ntruefalsefalsetruefalsetrue 0|truefalsefalsetruefalsetrue 0|falsetruetruetruefalsefalse -1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|falsetruetruetruefalsefalse -1|\nfalsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|truefalsefalsetruefalsetrue 0|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|falsetruetruetruefalsefalse -1|\nfalsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|truefalsefalsetruefalsetrue 0|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|falsetruetruetruefalsefalse -1|\nfalsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|truefalsefalsetruefalsetrue 0|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|falsetruefalsefalsetruetrue 1|\nfalsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|truefalsefalsetruefalsetrue 0|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|falsetruetruetruefalsefalse -1|\nfalsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|truefalsefalsetruefalsetrue 0|falsetruefalsefalsefalsefalse 1|falsetruefalsefalsetruetrue 1|\nfalsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse 0|falsetruefalsefalsefalsefalse -1|\nfalsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|truefalsefalsetruefalsetrue 0|\n-nan\n-0x1.4p+1 0x1.8p+1 -0x1.d6f3454p+26\n3 -3 1000000000 0\n0x1.07774ffbd3a82p+9\n0x1.5555555555555p-2 0x1.0000000000001p+1\n2 2 0 0 0 1 3 4 0 0x1.6a09e667f3bcdp+0 -nan 0x1.1297872d9cbaep-515 0x0p+0 -0x0p+0 0x1.3988e1409212ep+0 -nan 0x1.38d352e5096afp+498 0x1.1297872d9cbaep-515 infinity nan 0x1.bb67ae8584caap+0 \n1.5=0x1.8p+0 -0.0=-0x0p+0 +2.25=0x1.2p+1 1e10=0x1.2a05f2p+33 2.5e-3=0x1.47ae147ae147bp-9 1_000.25=0x1.f42p+9 0.1=0x1.999999999999ap-4 123456789012345=0x1.c12218377de4p+46 0.000123456789012345=0x1.02e85be180b5bp-13 1234567890123456=0x1.18b54f22aebp+50 1e23=0x1.52d02c7e14af6p+76 1e22=0x1.0f0cf064dd592p+73 1e-22=0x1.e392010175ee6p-74 3.=0x1.8p+1 .5=0x1p-1 0e500=0x0p+0 1e=! abc=! -=! .=! nan=nan 0x1p3=0x1p+3 4.9e-324=0x0.0000000000001p-1022 1E+2=0x1.9p+6 00012.50=0x1.9p+3 \n0.1 0.1 0.10000000000000001 0.1 0.1|3.70833333333 3.70833333333333 3.7083333333333335 4 3.70833|1e+15 1e+15 1000000000000000 1e+15 1e+15|1e-05 1e-05 1.0000000000000001e-05 1e-05 1e-05|123.456 123.456 123.456 1e+02 123.456|-2.5 -2.5 -2.5 -2 -2.5|1e+22 1e+22 1e+22 1e+22 1e+22|0. 0 0 0 0|-0. -0 -0 -0 -0|1.5 1.5 1.5 2 1.5|-2.25 -2.25 -2.25 -2 -2.25|1e+300 1e+300 1.0000000000000001e+300 1e+300 1e+300|1e-310 9.99999999999997e-311 9.9999999999999694e-311 1e-310 1e-310|inf inf inf inf inf|nan nan nan nan nan|3. 3 3 3 3|\n3.142   2.5 1.234500e+03\n0x1p+10 0x1.bp+1 -0x1p+3 0x1p+4 0x1.47ae147ae147bp-7 0x1.4f8b588e368f2p-17 0x1p+0 0x1p+0 0x1.01a4c11c742dap+0 0x1.cc3dceaf2b8bbp-38 0x1p+1 \n3.141590 3.14 3 3.141590e+00 3.142e+00 3.1415900000|-2.500000 -2.50 -2 -2.500000e+00 -2.500e+00 -2.5000000000|0.125000 0.12 0 1.250000e-01 1.250e-01 0.1250000000|9.960000 9.96 10 9.960000e+00 9.960e+00 9.9600000000|1000000000000000.000000 1000000000000000.00 1000000000000000 1.000000e+15 1.000e+15 1000000000000000.0000000000|0.001000 0.00 0 1.000000e-03 1.000e-03 0.0010000000|0.000000 0.00 0 1.000000e-07 1.000e-07 0.0000001000|123456.789000 123456.79 123457 1.234568e+05 1.235e+05 123456.7890000000|0.000000 0.00 0 0.000000e+00 0.000e+00 0.0000000000|-0.000000 -0.00 -0 -0.000000e+00 -0.000e+00 -0.0000000000|0.006000 0.01 0 6.000000e-03 6.000e-03 0.0060000000|-0.004000 -0.00 -0 -4.000000e-03 -4.000e-03 -0.0040000000|0.500000 0.50 0 5.000000e-01 5.000e-01 0.5000000000|inf inf inf inf inf inf|-inf -inf -inf -inf -inf -inf|nan nan nan nan nan nan|-nan -nan -nan -nan -nan -nan|\n\n", host calls: 1387
+    output: "truefalsefalsetruefalsetrue 0|truefalsefalsetruefalsetrue 0|falsetruetruetruefalsefalse -1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|falsetruetruetruefalsefalse -1|\ntruefalsefalsetruefalsetrue 0|truefalsefalsetruefalsetrue 0|falsetruetruetruefalsefalse -1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|falsetruetruetruefalsefalse -1|\nfalsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|truefalsefalsetruefalsetrue 0|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|falsetruetruetruefalsefalse -1|\nfalsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|truefalsefalsetruefalsetrue 0|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|falsetruetruetruefalsefalse -1|\nfalsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|truefalsefalsetruefalsetrue 0|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|falsetruefalsefalsetruetrue 1|\nfalsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|truefalsefalsetruefalsetrue 0|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|falsetruetruetruefalsefalse -1|\nfalsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|truefalsefalsetruefalsetrue 0|falsetruefalsefalsefalsefalse 1|falsetruefalsefalsetruetrue 1|\nfalsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse -1|falsetruefalsefalsefalsefalse 0|falsetruefalsefalsefalsefalse -1|\nfalsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruefalsefalsetruetrue 1|falsetruetruetruefalsefalse -1|falsetruefalsefalsefalsefalse 1|truefalsefalsetruefalsetrue 0|\n-nan\n-0x1.4p+1 0x1.8p+1 -0x1.d6f3454p+26\n3 -3 1000000000 0\n0x1.07774ffbd3a82p+9\n0x1.5555555555555p-2 0x1.0000000000001p+1\n2 2 0 0 0 1 3 4 0 0x1.6a09e667f3bcdp+0 -nan 0x1.1297872d9cbaep-515 0x0p+0 -0x0p+0 0x1.3988e1409212ep+0 -nan 0x1.38d352e5096afp+498 0x1.1297872d9cbaep-515 infinity nan 0x1.bb67ae8584caap+0 \n1.5=0x1.8p+0 -0.0=-0x0p+0 +2.25=0x1.2p+1 1e10=0x1.2a05f2p+33 2.5e-3=0x1.47ae147ae147bp-9 1_000.25=0x1.f42p+9 0.1=0x1.999999999999ap-4 123456789012345=0x1.c12218377de4p+46 0.000123456789012345=0x1.02e85be180b5bp-13 1234567890123456=0x1.18b54f22aebp+50 1e23=0x1.52d02c7e14af6p+76 1e22=0x1.0f0cf064dd592p+73 1e-22=0x1.e392010175ee6p-74 3.=0x1.8p+1 .5=0x1p-1 0e500=0x0p+0 1e=! abc=! -=! .=! nan=nan 0x1p3=0x1p+3 4.9e-324=0x0.0000000000001p-1022 1E+2=0x1.9p+6 00012.50=0x1.9p+3 \n0.1 0.1 0.10000000000000001 0.1 0.1|3.70833333333 3.70833333333333 3.7083333333333335 4 3.70833|1e+15 1e+15 1000000000000000 1e+15 1e+15|1e-05 1e-05 1.0000000000000001e-05 1e-05 1e-05|123.456 123.456 123.456 1e+02 123.456|-2.5 -2.5 -2.5 -2 -2.5|1e+22 1e+22 1e+22 1e+22 1e+22|0. 0 0 0 0|-0. -0 -0 -0 -0|1.5 1.5 1.5 2 1.5|-2.25 -2.25 -2.25 -2 -2.25|1e+300 1e+300 1.0000000000000001e+300 1e+300 1e+300|1e-310 9.99999999999997e-311 9.9999999999999694e-311 1e-310 1e-310|inf inf inf inf inf|nan nan nan nan nan|3. 3 3 3 3|\n3.142   2.5 1.234500e+03\n0x1p+10 0x1.bp+1 -0x1p+3 0x1p+4 0x1.47ae147ae147bp-7 0x1.4f8b588e368f2p-17 0x1p+0 0x1p+0 0x1.01a4c11c742dap+0 0x1.cc3dceaf2b8bbp-38 0x1p+1 \n3.141590 3.14 3 3.141590e+00 3.142e+00 3.1415900000|-2.500000 -2.50 -2 -2.500000e+00 -2.500e+00 -2.5000000000|0.125000 0.12 0 1.250000e-01 1.250e-01 0.1250000000|9.960000 9.96 10 9.960000e+00 9.960e+00 9.9600000000|1000000000000000.000000 1000000000000000.00 1000000000000000 1.000000e+15 1.000e+15 1000000000000000.0000000000|0.001000 0.00 0 1.000000e-03 1.000e-03 0.0010000000|0.000000 0.00 0 1.000000e-07 1.000e-07 0.0000001000|123456.789000 123456.79 123457 1.234568e+05 1.235e+05 123456.7890000000|0.000000 0.00 0 0.000000e+00 0.000e+00 0.0000000000|-0.000000 -0.00 -0 -0.000000e+00 -0.000e+00 -0.0000000000|0.006000 0.01 0 6.000000e-03 6.000e-03 0.0060000000|-0.004000 -0.00 -0 -4.000000e-03 -4.000e-03 -0.0040000000|0.500000 0.50 0 5.000000e-01 5.000e-01 0.5000000000|inf inf inf inf inf inf|-inf -inf -inf -inf -inf -inf|nan nan nan nan nan nan|-nan -nan -nan -nan -nan -nan|\n\n", host calls: 1572
     (caml_ml_output caml_ml_output_char caml_ml_flush caml_hexstring_of_float
      caml_power_float caml_float_of_string caml_format_float)
+    |}]
+;;
+
+let%expect_test "fmt_small: float strings by the firmware" =
+  let t = run ~max_cycles:3_000_000 ~layout:Zinc_isa.Layout.ddr ~firmware:true "fmt_small" in
+  Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
+  Stdio.print_s [%sexp (t.host_primitives : string list)];
+  [%expect {|
+    ((Matched (steps 546)) (t.cycles 183779))
+    output: "1.5\n0.0025\n", host calls: 10
+    (caml_ml_flush caml_ml_output caml_ml_output_char)
     |}]
 ;;
 
@@ -303,9 +317,8 @@ let%expect_test "firmware: caml_int64_format by the firmware" =
   Stdio.print_s [%sexp (t.host_primitives : string list)];
   [%expect {|
     (Matched (steps 11574))
-    output: "0 0 0 0 00000000 0     | 0\n1 1 1 1 00000001 1     | 1\n-1 ffffffffffffffff 18446744073709551615 1777777777777777777777 -0000001 -1    | -1\n42 2a 42 52 00000042 42    | 42\n9223372036854775807 7fffffffffffffff 9223372036854775807 777777777777777777777 9223372036854775807 9223372036854775807| 9223372036854775807\n-9223372036854775808 8000000000000000 9223372036854775808 1000000000000000000000 -9223372036854775808 -9223372036854775808| -9223372036854775808\n123456789012345 7048860ddf79 123456789012345 3404420603357571 123456789012345 123456789012345| 123456789012345\n-9876543210 fffffffdb34fe916 18446744063833008406 1777777777666323764426 -9876543210 -9876543210| -9876543210\n", host calls: 117
-    (caml_array_of_uniform_array caml_ml_flush caml_ml_output
-     caml_ml_output_char)
+    output: "0 0 0 0 00000000 0     | 0\n1 1 1 1 00000001 1     | 1\n-1 ffffffffffffffff 18446744073709551615 1777777777777777777777 -0000001 -1    | -1\n42 2a 42 52 00000042 42    | 42\n9223372036854775807 7fffffffffffffff 9223372036854775807 777777777777777777777 9223372036854775807 9223372036854775807| 9223372036854775807\n-9223372036854775808 8000000000000000 9223372036854775808 1000000000000000000000 -9223372036854775808 -9223372036854775808| -9223372036854775808\n123456789012345 7048860ddf79 123456789012345 3404420603357571 123456789012345 123456789012345| 123456789012345\n-9876543210 fffffffdb34fe916 18446744063833008406 1777777777666323764426 -9876543210 -9876543210| -9876543210\n", host calls: 116
+    (caml_ml_flush caml_ml_output caml_ml_output_char)
     |}]
 ;;
 
@@ -344,7 +357,7 @@ let%expect_test "unmarshal: input_value from the image's files" =
   Stdio.print_s [%sexp (t.host_primitives : string list)];
   [%expect {|
     (Matched (steps 8447))
-    output: "0 63 64 -1 200 -129 40000 -40000 1000000000 -1000000000\n\"\" \"short\" 40 300 L\n1,2,3 true true AB5\n3.25 1.5 -2 1e+100 7 -8 9\n12 121 second\n", host calls: 67
+    output: "0 63 64 -1 200 -129 40000 -40000 1000000000 -1000000000\n\"\" \"short\" 40 300 L\n1,2,3 true true AB5\n3.25 1.5 -2 1e+100 7 -8 9\n12 121 second\n", host calls: 70
     (caml_ml_output caml_ml_output_char caml_floatarray_get caml_format_float
      caml_int32_format caml_int64_format caml_nativeint_format caml_ml_flush)
     |}]
@@ -530,8 +543,8 @@ let%expect_test "prims_test: hardware primitives and their host fallbacks" =
   let t = run "prims_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 5267)) (t.cycles 27651))
-    output: "376 19 5.5 1,3,5,7,9 0 12\n", host calls: 33
+    ((Matched (steps 5267)) (t.cycles 27416))
+    output: "376 19 5.5 1,3,5,7,9 0 12\n", host calls: 34
     |}]
 ;;
 
@@ -587,8 +600,8 @@ let%expect_test "calc_test: ocamlyacc (host) and ocamllex (firmware) automata, f
   in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 16204)) (t.cycles 296068))
-    output: "7 9 -2 \n42 80 0 \nparse error\n5 \n", host calls: 143
+    ((Matched (steps 16204)) (t.cycles 299241))
+    output: "7 9 -2 \n42 80 0 \nparse error\n5 \n", host calls: 142
     |}]
 ;;
 

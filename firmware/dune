@@ -3,7 +3,7 @@
 
 (library
  (name zinc_firmware)
- (modules fw_int64 fw_lexing))
+ (modules fw_int64 fw_lexing fw_float))
 
 (rule
  (targets prims.txt)
@@ -16,6 +16,28 @@
 
 (rule
  (targets firmware.byte)
- (deps fw_int64.ml fw_lexing.ml firmware.ml prims.txt)
+ (deps fw_int64.ml fw_lexing.ml fw_float.ml firmware.ml prims.txt)
  (action
-  (run %{bin:ocamlc} -use-prims prims.txt fw_int64.ml fw_lexing.ml firmware.ml -o firmware.byte)))
+  (run %{bin:ocamlc} -use-prims prims.txt fw_int64.ml fw_lexing.ml fw_float.ml firmware.ml -o firmware.byte)))
+
+; The firmware with 31-bit ints, as the core has them: under tools/i686's
+; ocamlrun, against its C primitives.
+
+(rule
+ (targets check31.out)
+ (deps
+  fw_int64.ml
+  fw_float.ml
+  check31.ml
+  %{project_root}/tools/i686/ocamlrun)
+ (action
+  (progn
+   (run %{bin:ocamlc} fw_int64.ml fw_float.ml check31.ml -o check31.byte)
+   (with-stdout-to
+    check31.out
+    (run %{project_root}/tools/i686/ocamlrun ./check31.byte)))))
+
+(rule
+ (alias runtest)
+ (action
+  (diff check31.expected check31.out)))

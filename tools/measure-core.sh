@@ -3,7 +3,7 @@
 # the post-synthesis estimate of its worst slack at 50 MHz. A few minutes,
 # against a full build's twenty-five: for judging changes to the core.
 #
-#   tools/measure-core.sh [PART]      PART: core (default), fpu, fmt_float, powi,
+#   tools/measure-core.sh [PART]      PART: core (default), fpu, powi,
 #                                     or core-without PREFIX,PREFIX... (the
 #                                     core with those states emptied)
 

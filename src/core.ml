@@ -339,22 +339,6 @@ module State = struct
     | Tm_divide
     | Tm_wait2
     | Fl_power_wait
-    | Fs_header_ff
-    | Ff_last
-    | Ff_w0
-    | Ff_w1
-    | Ff_x0
-    | Ff_x1
-    | Ff_start
-    | Ff_wait
-    | Ff_write
-    | Fs_header
-    | Fs_last
-    | Fs_read
-    | Fs_convert
-    | Fs_wait1
-    | Fs_scale
-    | Fs_wait2
     | Rf_f0
     | Rf_f1
     | Rf_f3
@@ -876,38 +860,6 @@ let create
     Powi.create
       { Powi.I.clock = i.clock; clear = i.clear; start = powi_start.value; x = fa.value; n = powi_n.value }
   in
-  (* float_of_string (Fs_ states): the digits as an integer, how many are
-     significant, how many after the point, where we are (0 the integer
-     part, 1 the fraction, 2 the exponent's sign, 3 its digits), the
-     exponent and its sign, the number's sign. *)
-  let fs_mant = vreg ~width:64 in
-  let fs_digits = vreg ~width:6 in
-  let fs_frac = reg () in
-  let fs_phase = vreg ~width:2 in
-  let fs_exp = reg () in
-  let fs_exp_neg = flag () in
-  let fs_exp_digits = flag () in
-  let fs_neg = flag () in
-  let fs_any = flag () in
-  (* format_float (Ff_ states): the format's length, the precision, the
-     formatter, its answer, and the string's words written so far. *)
-  let ff_length = reg () in
-  let ff_precision = vreg ~width:7 in
-  let ff_style = vreg ~width:2 in
-  let ff_start = Variable.wire ~default:gnd in
-  let fmt =
-    Fmt_float.create
-      { Fmt_float.I.clock = i.clock
-      ; clear = i.clear
-      ; start = ff_start.value
-      ; x = fa.value
-      ; style = ff_style.value
-      ; precision = sel_bottom ff_precision.value 5
-      }
-  in
-  let ff_chars = vreg ~width:256 in
-  let ff_len = vreg ~width:6 in
-  let ff_k = reg () in
   let fpu =
     Fpu.create
       { Fpu.I.clock = i.clock
@@ -1353,7 +1305,7 @@ let create
   in
   (* The byte stream's callers: where a refill returns to. *)
   let bs_returns =
-    State.[ Iv_code; Iv_bytes; Iv_strbyte; Iv_name; Ios_read; Fs_read; Tp_next; Blit_loop ]
+    State.[ Iv_code; Iv_bytes; Iv_strbyte; Iv_name; Ios_read; Tp_next; Blit_loop ]
   in
   let bs_return st =
     Option.value_exn (List.findi bs_returns ~f:(fun _ s -> State.compare s st = 0)) |> fst
@@ -1508,13 +1460,6 @@ let create
     (id >=:. first_float) &: (id <:. first_float + List.length Primitive.float_kinds)
   in
   let fl_binary k = (k <=:. 3) |: ((k >=:. 8) &: (k <=:. 14)) |: (k ==:. 17) in
-  (* 10^k, k <= 22: exact doubles. *)
-  let fs_power k =
-    mux
-      (sel_bottom k 5)
-      (List.init 32 ~f:(fun n ->
-         of_int64 ~width:64 (Int64.bits_of_float (if n <= 22 then 10. **. Float.of_int n else 0.))))
-  in
   let float_start ~arg ~stk =
     let kind = sel_bottom (arg -:. first_float) 5 in
     [ fl_kind <-- kind
@@ -1591,9 +1536,6 @@ let create
                        ; heap <-- heap.value +:. 3
                        ; pc <-- pc.value +:. 2
                        ]))
-            @@ elif
-                 (arg ==:. Primitive.id Float_of_string)
-                 [ data_raddr <-- word_of accu.value -:. 1; sm.set_next Fs_header ]
             @@ elif
                  (arg ==:. Primitive.id Int_of_string)
                  [ data_raddr <-- word_of accu.value -:. 1; sm.set_next Ios_header ]
@@ -1794,10 +1736,6 @@ let create
       ; ( op C_CALL2
         , [ if_ (is_static arg) (static_answer ~arg ~n:2)
             @@ elif (is_float arg) (float_start ~arg ~stk)
-            @@ elif
-                 (arg ==:. Primitive.id Format_float)
-                 (* (format, x): "%g" or "%.Ng", N <= 18; else the host. *)
-                 [ fl_b <-- stk; data_raddr <-- word_of accu.value -:. 1; sm.set_next Fs_header_ff ]
             @@ elif
                  (arg ==:. Primitive.id Ba_blit)
                  (* (src, dst): each resolved to its data's byte address
@@ -3852,223 +3790,6 @@ let create
                 @@ elif ((c ==:. Char.to_int '_') &: (p_b.value <>:. 0)) step
                      (host_call ~nargs:(of_int ~width:w 1) ~length:2)
               ]))
-            ] )
-        ; (* float_of_string: [+-]digits[.digits][(e|E)[+-]digits], '_'
-             anywhere, at most 15 significant digits and a power of ten
-             up to 22: the digits (an exact double) times or over the
-             power (exact too), one rounding, as strtod's (Clinger's fast
-             path). Anything else: the host. *)
-          ( Fs_header
-          , [ p_count <-- size_of data_q
-            ; data_raddr <-- word_of accu.value +: size_of data_q -:. 1
-            ; sm.set_next Fs_last
-            ] )
-        ; ( Fs_last
-          , [ p_c <-- sll p_count.value 2 -:. 1 -: uresize (sel_top data_q 8) w
-            ; bs_addr <-- accu.value
-            ; p_count <--. 0
-            ; fs_mant <--. 0
-            ; fs_digits <--. 0
-            ; fs_frac <--. 0
-            ; fs_phase <--. 0
-            ; fs_exp <--. 0
-            ; fs_exp_neg <--. 0
-            ; fs_exp_digits <--. 0
-            ; fs_neg <--. 0
-            ; fs_any <--. 0
-            ; sm.set_next Fs_read
-            ] )
-        ; ( Fs_read
-          , let k = mux2 fs_exp_neg.value (zero w -: fs_exp.value) fs_exp.value -: fs_frac.value in
-            let to_host = host_call ~nargs:(of_int ~width:w 1) ~length:2 in
-            [ if_
-                (p_count.value ==: p_c.value)
-                [ if_
-                    (~:(fs_any.value) |: ((fs_phase.value >=:. 2) &: ~:(fs_exp_digits.value)))
-                    to_host
-                  @@ elif
-                       (fs_mant.value ==:. 0)
-                       (* Zero, whatever the exponent. *)
-                       [ fl_r <-- (fs_neg.value @: zero 63); fl_kind <--. 4; sm.set_next Fl_alloc ]
-                  @@ elif
-                       ((k >+. 22) |: (k <+. -22))
-                       to_host
-                       [ fa <-- fs_mant.value
-                       ; fb <-- fs_power (mux2 (msb k) (zero w -: k) k)
-                       ; fpu_op <--. Fpu.Op.of_uint53
-                       ; fs_exp <-- k
-                       ; sm.set_next Fs_convert
-                       ]
-                ]
-                (bs_take ~ret:Fs_read (fun c ->
-                  let is c' = c ==:. Char.to_int c' in
-              let digit = (c >=:. Char.to_int '0') &: (c <=:. Char.to_int '9') in
-              let d = uresize (c -:. Char.to_int '0') 64 in
-              let step = [ p_count <-- p_count.value +:. 1; sm.set_next Fs_read ] in
-              let to_host = host_call ~nargs:(of_int ~width:w 1) ~length:2 in
-              let phase k = fs_phase.value ==:. k in
-              [ if_ (is '_') step
-                @@ elif
-                     ((p_count.value ==:. 0) &: (is '-' |: is '+'))
-                     ([ fs_neg <-- is '-' ] @ step)
-                @@ elif
-                     (digit &: (phase 0 |: phase 1))
-                     [ if_
-                         ((fs_mant.value ==:. 0) &: (d ==:. 0))
-                         (* A leading zero: insignificant, but after the point
-                            it still moves the point. *)
-                         ([ fs_any <--. 1; when_ (phase 1) [ fs_frac <-- fs_frac.value +:. 1 ] ] @ step)
-                         [ if_
-                             (fs_digits.value ==:. 15)
-                             to_host
-                             ([ fs_mant <-- sll fs_mant.value 3 +: sll fs_mant.value 1 +: d
-                              ; fs_digits <-- fs_digits.value +:. 1
-                              ; fs_any <--. 1
-                              ; when_ (phase 1) [ fs_frac <-- fs_frac.value +:. 1 ]
-                              ]
-                              @ step)
-                         ]
-                     ]
-                @@ elif ((is '.') &: phase 0) ([ fs_phase <--. 1 ] @ step)
-                @@ elif ((is 'e' |: is 'E') &: ~:(fs_phase.value.:(1)) &: fs_any.value) ([ fs_phase <--. 2 ] @ step)
-                @@ elif
-                     ((is '-' |: is '+') &: phase 2)
-                     ([ fs_exp_neg <-- is '-'; fs_phase <--. 3 ] @ step)
-                @@ elif
-                     (digit &: fs_phase.value.:(1))
-                     [ if_
-                         (fs_exp.value >:. 1000)
-                         to_host
-                         ([ fs_exp <-- sll fs_exp.value 3 +: sll fs_exp.value 1 +: sel_bottom d w
-                          ; fs_exp_digits <--. 1
-                          ; fs_phase <--. 3
-                          ]
-                          @ step)
-                     ]
-                     to_host
-              ]))
-            ] )
-        ; Fs_convert, [ fpu_start <-- vdd; sm.set_next Fs_wait1 ]
-        ; ( Fs_wait1
-          , [ when_
-                fpu.done_
-                [ fa <-- fpu.result
-                ; fpu_op <-- mux2 (msb fs_exp.value) (of_int ~width:3 Fpu.Op.div) (of_int ~width:3 Fpu.Op.mul)
-                ; if_
-                    (fs_exp.value ==:. 0)
-                    [ fl_r <-- (fs_neg.value @: fpu.result.:[62, 0]); fl_kind <--. 4; sm.set_next Fl_alloc ]
-                    [ sm.set_next Fs_scale ]
-                ]
-            ] )
-        ; Fs_scale, [ fpu_start <-- vdd; sm.set_next Fs_wait2 ]
-        ; ( Fs_wait2
-          , [ when_
-                fpu.done_
-                [ fl_r <-- (fs_neg.value @: fpu.result.:[62, 0]); fl_kind <--. 4; sm.set_next Fl_alloc ]
-            ] )
-        ; (* format_float: the format's length (its last word), its
-             words, then the double's, then the formatter; the string. *)
-          ( Fs_header_ff
-          , [ p_count <-- size_of data_q
-            ; if_
-                ((size_of data_q ==:. 1) |: (size_of data_q ==:. 2))
-                [ data_raddr <-- word_of accu.value +: size_of data_q -:. 1; sm.set_next Ff_last ]
-                (host_call ~nargs:(of_int ~width:w 2) ~length:2)
-            ] )
-        ; ( Ff_last
-          , [ ff_length <-- sll p_count.value 2 -:. 1 -: uresize (sel_top data_q 8) w
-            ; data_raddr <-- word_of accu.value
-            ; sm.set_next Ff_w0
-            ] )
-        ; ( Ff_w0
-          , let byte n = data_q.:[(8 * n) + 7, 8 * n] in
-            let is n c = byte n ==:. Char.to_int c in
-            let digit n = (byte n >=:. Char.to_int '0') &: (byte n <=:. Char.to_int '9') in
-            let value n = sel_bottom (byte n -:. Char.to_int '0') 7 in
-            (* The conversion: g, f or e (Fmt_float.Style). *)
-            let conv n = is n 'g' |: is n 'f' |: is n 'e' in
-            let style n =
-              mux2 (is n 'f') (of_int ~width:2 Fmt_float.Style.f)
-                (mux2 (is n 'e') (of_int ~width:2 Fmt_float.Style.e) (of_int ~width:2 Fmt_float.Style.g))
-            in
-            let to_host = host_call ~nargs:(of_int ~width:w 2) ~length:2 in
-            [ if_
-                (~:(is 0 '%'))
-                to_host
-              @@ elif
-                   ((ff_length.value ==:. 2) &: conv 1)
-                   [ ff_precision <--. 6
-                   ; ff_style <-- style 1
-                   ; data_raddr <-- word_of fl_b.value
-                   ; sm.set_next Ff_x0
-                   ]
-              @@ elif
-                   ((ff_length.value ==:. 4) &: is 1 '.' &: digit 2 &: conv 3)
-                   [ ff_precision <-- value 2
-                   ; ff_style <-- style 3
-                   ; data_raddr <-- word_of fl_b.value
-                   ; sm.set_next Ff_x0
-                   ]
-              @@ elif
-                   ((ff_length.value ==:. 5) &: is 1 '.' &: digit 2 &: digit 3)
-                   [ ff_precision <-- (sll (value 2) 3 +: sll (value 2) 1) +: value 3
-                   ; data_raddr <-- word_of accu.value +:. 1
-                   ; sm.set_next Ff_w1
-                   ]
-                   to_host
-            ] )
-        ; ( Ff_w1
-          , [ if_
-                (let c = sel_bottom data_q 8 in
-                 ((c ==:. Char.to_int 'g') |: (c ==:. Char.to_int 'f') |: (c ==:. Char.to_int 'e'))
-                 &: (ff_precision.value <=:. 26))
-                [ ff_style
-                  <-- (let c = sel_bottom data_q 8 in
-                       mux2 (c ==:. Char.to_int 'f') (of_int ~width:2 Fmt_float.Style.f)
-                         (mux2 (c ==:. Char.to_int 'e') (of_int ~width:2 Fmt_float.Style.e)
-                            (of_int ~width:2 Fmt_float.Style.g)))
-                ; data_raddr <-- word_of fl_b.value
-                ; sm.set_next Ff_x0
-                ]
-                (host_call ~nargs:(of_int ~width:w 2) ~length:2)
-            ] )
-        ; Ff_x0, [ fa <-- (fa.value.:[63, 32] @: data_q); data_raddr <-- word_of fl_b.value +:. 1; sm.set_next Ff_x1 ]
-        ; Ff_x1, [ fa <-- (data_q @: fa.value.:[31, 0]); sm.set_next Ff_start ]
-        ; Ff_start, [ ff_start <-- vdd; sm.set_next Ff_wait ]
-        ; ( Ff_wait
-          , [ when_
-                fmt.done_
-                [ if_
-                    fmt.ok
-                    (let words = srl (uresize fmt.length w +:. 4) 2 in
-                     allocate
-                       ~words:(words +:. 1)
-                       (write heap.value (header ~size:words ~tag:(of_int ~width:w Layout.string_tag))
-                        @ [ ff_chars <-- fmt.chars
-                          ; ff_len <-- fmt.length
-                          ; p_count <-- words
-                          ; ff_k <--. 0
-                          ; sm.set_next Ff_write
-                          ]))
-                    (host_call ~nargs:(of_int ~width:w 2) ~length:2)
-                ]
-            ] )
-        ; ( Ff_write
-          , (* A word of the string a cycle; the last ends with its
-               padding's count. *)
-            let k = ff_k.value in
-            let word = mux (sel_bottom k 4) (List.init 16 ~f:(fun n -> if n < 8 then ff_chars.value.:[(32 * n) + 31, 32 * n] else zero 32)) in
-            let last = k ==: p_count.value -:. 1 in
-            let pad = sel_bottom (sll p_count.value 2 -:. 1 -: uresize ff_len.value w) 8 in
-            let word = mux2 last (word |: (pad @: zero 24)) word in
-            [ if_
-                (k ==: p_count.value)
-                ([ accu <-- pointer (heap.value +:. 1)
-                 ; heap <-- heap.value +:. 1 +: p_count.value
-                 ; sp <-- sp.value +:. 1
-                 ]
-                 @ next 2)
-                (write (heap.value +:. 1 +: k) word @ [ ff_k <-- k +:. 1 ])
             ] )
         ; ( Fi_header
           , (* format_int "%d" or "%i" only: the format is one word, '%'

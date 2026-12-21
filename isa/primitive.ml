@@ -146,8 +146,6 @@ type t =
   | Classify_float
   | Sqrt_float
   | Power_float
-  | Float_of_string
-  | Format_float
   | Sys_exit
   | Sys_get_stdlib_dirs
   | Sys_time
@@ -275,8 +273,6 @@ let name = function
   | Classify_float -> "caml_classify_float"
   | Sqrt_float -> "caml_sqrt_float"
   | Power_float -> "caml_power_float"
-  | Float_of_string -> "caml_float_of_string"
-  | Format_float -> "caml_format_float"
   | Sys_exit -> "caml_sys_exit"
   | Sys_get_stdlib_dirs -> "caml_sys_get_stdlib_dirs"
   | Sys_time -> "caml_sys_time"
@@ -502,7 +498,12 @@ let host_base = 0x2000
 module Firmware = struct
   (* Name and arity. *)
   let entries =
-    [ "caml_int64_format", 2; "caml_lex_engine", 3; "caml_new_lex_engine", 3 ]
+    [ "caml_int64_format", 2
+    ; "caml_lex_engine", 3
+    ; "caml_new_lex_engine", 3
+    ; "caml_format_float", 2
+    ; "caml_float_of_string", 1
+    ]
   let names = List.map entries ~f:fst
   let base = 0x1800
   let count = List.length names
