@@ -15,6 +15,7 @@ module I = struct
     ; init_heap : 'a [@bits 32]
     ; init_env : 'a [@bits 32]
     ; init_globals : 'a [@bits 32]
+    ; init_pc : 'a [@bits 32]
     ; load_code_we : 'a
     ; load_code_addr : 'a [@bits Layout.code_bits]
     ; load_code_data : 'a [@bits 32]
@@ -77,6 +78,7 @@ let create ~layout ?semispace_words ?(memory = Bram) (i : _ I.t) : _ O.t =
       ; init_heap = i.init_heap
       ; init_env = i.init_env
       ; init_globals = i.init_globals
+      ; init_pc = i.init_pc
       ; code_q
       ; data_q
       ; stall

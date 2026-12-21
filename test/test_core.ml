@@ -285,6 +285,28 @@ let%expect_test "float: float primitives in the core" =
     |}]
 ;;
 
+let%expect_test "firmware: caml_int64_format by the firmware" =
+  let t =
+    Lockstep.run
+      ~max_cycles:50_000_000
+      ~layout:Zinc_isa.Layout.ddr
+      ~environment:(environment "int64_test")
+      ~firmware:"../firmware/firmware.byte"
+      ~byte:"programs/int64_test.byte"
+      ~trace:"programs/int64_test.trace"
+      ()
+  in
+  Stdio.print_s [%sexp (t.outcome : Lockstep.outcome)];
+  Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
+  Stdio.print_s [%sexp (t.host_primitives : string list)];
+  [%expect {|
+    (Matched (steps 11574))
+    output: "0 0 0 0 00000000 0     | 0\n1 1 1 1 00000001 1     | 1\n-1 ffffffffffffffff 18446744073709551615 1777777777777777777777 -0000001 -1    | -1\n42 2a 42 52 00000042 42    | 42\n9223372036854775807 7fffffffffffffff 9223372036854775807 777777777777777777777 9223372036854775807 9223372036854775807| 9223372036854775807\n-9223372036854775808 8000000000000000 9223372036854775808 1000000000000000000000 -9223372036854775808 -9223372036854775808| -9223372036854775808\n123456789012345 7048860ddf79 123456789012345 3404420603357571 123456789012345 123456789012345| 123456789012345\n-9876543210 fffffffdb34fe916 18446744063833008406 1777777777666323764426 -9876543210 -9876543210| -9876543210\n", host calls: 117
+    (caml_array_of_uniform_array caml_ml_flush caml_ml_output
+     caml_ml_output_char)
+    |}]
+;;
+
 let%expect_test "realloc: caml_realloc_global in the core" =
   let t =
     Lockstep.run
@@ -657,7 +679,7 @@ let%expect_test "weakgc_test: the collector clears dead weak keys and ephemeron 
   in
   Stdio.printf "%s\ncollections: %d\n" t.output t.collections;
   [%expect {|
-    ((Matched (steps 88771)) (t.cycles 1570944))
+    ((Matched (steps 88771)) (t.cycles 1570928))
     AAA BBB CCC DDD EEE FFF GGG HHH
     AAA --- CCC --- EEE --- GGG ---
     4

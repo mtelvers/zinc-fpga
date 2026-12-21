@@ -77,26 +77,43 @@ let run
   ?(keyboard = "")
   ?files
   ?system
+  ?firmware
   ~byte
   ~trace
   ()
   =
   let image =
-    Static_answers.add ?environment ?files (Image.create ~layout (Bytecode_exe.read byte))
+    Static_answers.add
+      ?environment
+      ?files
+      (Image.create ~layout ?firmware:(Option.map firmware ~f:Bytecode_exe.read) (Bytecode_exe.read byte))
+  in
+  (* The program's own code; the firmware's (run where ocamlrund runs a C
+     primitive) is after it, and its steps aren't compared: a C_CALL to it is
+     one step, as in ocamlrund. *)
+  let program_length =
+    match image.firmware with
+    | Some f -> f.code_start
+    | None -> Array.length image.code
+  in
+  let in_firmware pc =
+    match image.firmware with
+    | Some f -> pc >= f.code_start && pc < f.code_end
+    | None -> false
   in
   Host_calls.State.reset ();
   (* Steps outside the program are the runtime's own code: raise_unhandled_effect
      (ACC 0; RAISE), which the core does directly. *)
   let all_steps = Trace.read trace |> Array.of_list in
   let reference =
-    Array.filter all_steps ~f:(fun (r : Trace.step) -> r.pc < Array.length image.code)
+    Array.filter all_steps ~f:(fun (r : Trace.step) -> r.pc < program_length)
   in
   (* Code compiled at run time (caml_reify_bytecode) is elsewhere in
      ocamlrund than in the core: each fragment's offset (theirs - ours) is
      learnt from the first closure or code pointer into it compared, and
      their steps there are compared with ours. Their other steps outside
      the program are the runtime's own code. *)
-  let code_length = Array.length image.code in
+  let code_length = program_length in
   let in_program pc = pc >= 0 && pc < code_length in
   (* (our start, theirs - ours) per fragment; ours are contiguous, so each
      runs to the next one's start. *)
@@ -314,6 +331,7 @@ let run
   i.init_heap := to_bits image.heap;
   i.init_env := to_bits image.env;
   i.init_globals := to_bits image.globals;
+  i.init_pc := to_bits image.start_pc;
   i.start := Bits.vdd;
   cycle ();
   i.start := Bits.gnd;
@@ -556,6 +574,10 @@ let run
             } )
     else if cycles >= max_cycles
     then cycles, Out_of_cycles { steps }
+    else if get o.at_instruction = 1 && in_firmware (get o.pc)
+    then (
+      cycle ();
+      loop ~cycles:(cycles + 1) ~steps)
     else if get o.at_instruction = 1
     then
       if finished ()

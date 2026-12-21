@@ -153,6 +153,8 @@ type t =
   | Sys_exit
   | Sys_get_stdlib_dirs
   | Sys_time
+  (* The firmware's initialisation hands over its table of entry points. *)
+  | Firmware_register
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
@@ -284,6 +286,7 @@ let name = function
   | Sys_exit -> "caml_sys_exit"
   | Sys_get_stdlib_dirs -> "caml_sys_get_stdlib_dirs"
   | Sys_time -> "caml_sys_time"
+  | Firmware_register -> "zinc_firmware_register"
 ;;
 
 (* What the core passes as the first argument (otherwise the tables) when it
@@ -461,8 +464,12 @@ module Static = struct
      the id each is renumbered to, by its index in the program's PRIM
      table (as [Image.renumber_primitives]). *)
   let code_top = fd_table + (2 * fd_slots)
-  let primitive_count = code_top + 1
-  let primitive_ids = code_top + 2
+
+  (* With firmware: the global slot of its table of entry points (a raw
+     int), else -1. *)
+  let firmware_slot = code_top + 1
+  let primitive_count = code_top + 2
+  let primitive_ids = code_top + 3
 
   (* Primitives that need the static area besides these. *)
   let also_needed_by =
@@ -499,6 +506,18 @@ let unsupported = 0xFFFF
    primitive from the C_CALL alone (the core reports it with each host
    call), in code compiled at run time too. *)
 let host_base = 0x2000
+
+(* Primitives the firmware (firmware/) implements, in the order of its table
+   of entry points: a C_CALL to one calls it (in images with firmware). *)
+module Firmware = struct
+  let names = [ "caml_int64_format" ]
+  let base = 0x1800
+  let count = List.length names
+
+  let id name =
+    Option.map (List.findi names ~f:(fun _ n -> String.equal n name)) ~f:(fun (k, _) -> base + k)
+  ;;
+end
 
 (* The name a C_CALL's (renumbered) operand stands for, given the
    program's PRIM table. *)

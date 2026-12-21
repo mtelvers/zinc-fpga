@@ -39,6 +39,7 @@ type register =
   | Display
   | Host_heap
   | Stdio (* 1: the program's stdin, stdout and stderr are the board's console *)
+  | Pc (* where the core starts (with firmware, its initialisation) *)
 
 let register_index = function
   | Sp -> 0
@@ -48,6 +49,7 @@ let register_index = function
   | Display -> 4
   | Host_heap -> 5
   | Stdio -> 6
+  | Pc -> 7
 ;;
 
 let be32 v =
@@ -241,6 +243,7 @@ let load_stream (image : Image.t) =
     ; set Heap image.heap
     ; set Env image.env
     ; set Globals image.globals
+    ; set Pc image.start_pc
     ]
   in
   String.concat (code @ data @ registers)

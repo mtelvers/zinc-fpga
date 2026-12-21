@@ -1153,7 +1153,13 @@ let run_more ~(output : output) ~environment ~system ~(image : Image.t) c name a
                  match Opcode.of_int w with
                  | Some op when w < 200 -> Printf.sprintf "%d(%s)" w (Opcode.to_string op)
                  | _ -> Int.to_string w))));
-    let code, found = Image.renumber_primitives ~layout:image.layout words image.primitives in
+    let code, found =
+      Image.renumber_primitives
+        ~layout:image.layout
+        ~firmware:(Option.is_some image.firmware)
+        words
+        image.primitives
+    in
     (* The top of the code: shared with the core, which compiles too, when
        the layout has a static area. *)
     let top_word = Layout.static_base image.layout + Primitive.Static.code_top in

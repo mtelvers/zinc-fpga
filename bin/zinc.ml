@@ -157,11 +157,19 @@ let library_files () =
       path, Stdio.In_channel.read_all path)
 ;;
 
+(* The firmware (firmware/firmware.byte) to link into images, from
+   ZINC_FIRMWARE; without it, images have none (the host or the core does
+   those primitives). *)
+let firmware_file () = Sys.getenv "ZINC_FIRMWARE"
+
 let build ~layout byte =
   Static_answers.add
     ~environment:(environment ())
     ~files:(library_files ())
-    (Image.create ~layout (Bytecode_exe.read byte))
+    (Image.create
+       ~layout
+       ?firmware:(Option.map (firmware_file ()) ~f:Bytecode_exe.read)
+       (Bytecode_exe.read byte))
 ;;
 
 let image_of ~(layout : Layout.t) byte =
@@ -174,7 +182,9 @@ let image_of ~(layout : Layout.t) byte =
       , Primitive.Boxed.base
       , Primitive.Static.names
       , (environment ()).getenv
-      , library_files () )
+      , library_files ()
+      , Primitive.Firmware.names
+      , Option.map (firmware_file ()) ~f:Stdlib.Digest.file )
       []
   in
   let cache = Printf.sprintf "%s.image-%s" byte (Stdlib.Digest.to_hex (Stdlib.Digest.string key)) in

@@ -7,6 +7,12 @@ open! Base
 open Zinc_isa
 module Obj = Stdlib.Obj
 
+type firmware =
+  { code_start : int (* its code: [code_start, code_end) *)
+  ; code_end : int
+  ; slot : int (* the global slot of its table of entry points *)
+  }
+
 type t =
   { code : int array (* with C_CALL operands renumbered, see [Primitive] *)
   ; primitive_at : (int * string) list (* pc of each C_CALL -> primitive name *)
@@ -15,8 +21,12 @@ type t =
   ; globals : int (* value: pointer to the global data block *)
   ; env : int (* value: initial environment, Atom(0) *)
   ; layout : Layout.t
-  ; primitives : string array (* the PRIM section: C_CALL operands index it *)
-  ; exe : Bytecode_exe.t
+  ; primitives : string array
+    (* the PRIM section: C_CALL operands index it (with firmware, the
+       program's then the firmware's) *)
+  ; exe : Bytecode_exe.t (* with firmware, its SYMB section shifted *)
+  ; start_pc : int (* where execution starts: the firmware's initialisation, or 0 *)
+  ; firmware : firmware option
   }
 
 (* Pack bytes into little-endian 32-bit words. *)
@@ -37,25 +47,32 @@ let string_body s =
 
 (* Walk the code instruction by instruction, renumbering C_CALL operands from
    the executable's PRIM table to [Primitive.id]. *)
-(* What a C_CALL to the program's primitive [index] becomes. *)
-let primitive_id ~(layout : Layout.t) primitives index =
+(* What a C_CALL to the program's primitive [index] becomes: a primitive
+   the firmware implements, when the image has firmware; else the core's,
+   or the host's. *)
+let primitive_id ~(layout : Layout.t) ?(firmware = false) primitives index =
   let name = primitives.(index) in
-  (* Static answers need the layout's static area (see Static_answers). *)
-  let needs_static =
-    Option.is_some (Primitive.Static.id name)
-    || List.mem Primitive.Static.also_needed_by name ~equal:String.equal
-  in
-  let id = if needs_static && layout.static_words = 0 then None else Primitive.id_of_name name in
-  Option.value id ~default:(Primitive.host_base + index)
+  match if firmware then Primitive.Firmware.id name else None with
+  | Some id -> id
+  | None ->
+    (* Static answers need the layout's static area (see Static_answers). *)
+    let needs_static =
+      Option.is_some (Primitive.Static.id name)
+      || List.mem Primitive.Static.also_needed_by name ~equal:String.equal
+    in
+    let id = if needs_static && layout.static_words = 0 then None else Primitive.id_of_name name in
+    Option.value id ~default:(Primitive.host_base + index)
 ;;
-
-let renumber_primitives ~(layout : Layout.t) code primitives =
+(* Walk the code instruction by instruction: C_CALL operands (indices into
+   the PRIM table, plus [prim_offset]) become [Primitive] ids; global
+   indices pass through [global]. *)
+let relocate ~(layout : Layout.t) ?(firmware = false) ?(prim_offset = 0) ?(global = Fn.id) code primitives =
   let code = Array.copy code in
   let found = ref [] in
   let remap ~pc ~at =
-    let name = primitives.(code.(at)) in
-    found := (pc, name) :: !found;
-    code.(at) <- primitive_id ~layout primitives code.(at)
+    let index = code.(at) + prim_offset in
+    found := (pc, primitives.(index)) :: !found;
+    code.(at) <- primitive_id ~layout ~firmware primitives index
   in
   let rec walk pc =
     if pc < Array.length code
@@ -77,6 +94,9 @@ let renumber_primitives ~(layout : Layout.t) code primitives =
           let n = code.(pc + 1) in
           2 + (n land 0xFFFF) + (n lsr 16)
         | Closurerec -> 3 + code.(pc + 1)
+        | Getglobal | Setglobal | Getglobal_Uint ->
+          code.(pc + 1) <- global code.(pc + 1);
+          1 + Option.value_exn (Opcode.operand_words op)
         | _ -> 1 + Option.value_exn (Opcode.operand_words op)
       in
       walk (pc + length))
@@ -85,7 +105,49 @@ let renumber_primitives ~(layout : Layout.t) code primitives =
   code, List.rev !found
 ;;
 
-let create ?(layout = Layout.bram) (exe : Bytecode_exe.t) =
+let renumber_primitives ~layout ?firmware code primitives =
+  relocate ~layout ?firmware code primitives
+;;
+
+(* The SYMB section (Symtable's {cnt; tbl}, tbl a map from global names to
+   indices): the number of predefined globals (the exceptions, shared), and
+   the section with every other index shifted by [shift]. *)
+let symb_predefined symb =
+  let v : Obj.t = Stdlib.Marshal.from_string symb 0 in
+  let rec count (t : Obj.t) =
+    if Obj.is_int t
+    then 0
+    else
+      (if Obj.tag (Obj.field t 1) = 1 then 1 else 0)
+      + count (Obj.field t 0)
+      + count (Obj.field t 3)
+  in
+  count (Obj.field v 1)
+;;
+
+let symb_shift symb ~predefined ~shift =
+  let v : Obj.t = Stdlib.Marshal.from_string symb 0 in
+  let rec walk (t : Obj.t) =
+    if not (Obj.is_int t)
+    then (
+      let d : int = Obj.obj (Obj.field t 2) in
+      if d >= predefined then Obj.set_field t 2 (Obj.repr (d + shift));
+      walk (Obj.field t 0);
+      walk (Obj.field t 3))
+  in
+  walk (Obj.field v 1);
+  Obj.set_field v 0 (Obj.repr ((Obj.obj (Obj.field v 0) : int) + shift));
+  Stdlib.Marshal.to_string v []
+;;
+(* With [firmware] (a bytecode executable, see firmware/), in a layout with
+   a static area: its code after the program's, run first (its final STOP
+   becomes a branch to the program's start); one global data block, the
+   predefined exceptions (shared), the firmware's globals, a slot for its
+   table of entry points (Primitive.Static.firmware_slot), then the
+   program's, shifted (in its code and its SYMB section too, so that the
+   toplevel numbers new globals after all of them). *)
+let create ?(layout = Layout.bram) ?firmware (exe : Bytecode_exe.t) =
+  let firmware = if layout.static_words > 0 then firmware else None in
   let data = ref [] in
   let heap = ref Layout.heap_start in
   let store word v = data := (word, v land Layout.mask32) :: !data in
@@ -190,20 +252,76 @@ let create ?(layout = Layout.bram) (exe : Bytecode_exe.t) =
     seen := (o, v) :: !seen;
     v
   in
-  let globals = copy (Bytecode_exe.data exe) in
-  if Array.length (Bytecode_exe.code exe) > layout.code_words
+  let program_prims = Array.of_list (Bytecode_exe.primitives exe) in
+  let globals, code, primitive_at, primitives, exe, start_pc, firmware_range =
+    match firmware with
+    | None ->
+      let globals = copy (Bytecode_exe.data exe) in
+      let code, primitive_at = renumber_primitives ~layout (Bytecode_exe.code exe) program_prims in
+      globals, code, primitive_at, program_prims, exe, 0, None
+    | Some (fw : Bytecode_exe.t) ->
+      let symb = Bytecode_exe.section exe "SYMB" in
+      let predefined = symb_predefined symb in
+      let pdata : Obj.t = Bytecode_exe.data exe
+      and fdata : Obj.t = Bytecode_exe.data fw in
+      let fw_globals = Obj.size fdata - predefined in
+      let slot = predefined + fw_globals in
+      let shift = fw_globals + 1 in
+      let merged =
+        Array.init (Obj.size pdata + shift) ~f:(fun k ->
+          if k < predefined
+          then Obj.field pdata k
+          else if k < slot
+          then Obj.field fdata k
+          else if k = slot
+          then Obj.repr 0
+          else Obj.field pdata (k - shift))
+      in
+      let globals = copy (Obj.repr merged) in
+      let fw_prims = Array.of_list (Bytecode_exe.primitives fw) in
+      let primitives = Array.append program_prims fw_prims in
+      let pcode, pfound =
+        relocate
+          ~layout
+          ~firmware:true
+          ~global:(fun g -> if g >= predefined then g + shift else g)
+          (Bytecode_exe.code exe)
+          primitives
+      in
+      let fcode, ffound =
+        relocate ~layout ~prim_offset:(Array.length program_prims) (Bytecode_exe.code fw) primitives
+      in
+      (* The firmware's final STOP: a no-op, then a branch to the program. *)
+      let last = Array.length fcode - 1 in
+      if fcode.(last) <> Opcode.to_int STOP then failwith "image: the firmware doesn't end with STOP";
+      fcode.(last) <- Opcode.to_int CHECK_SIGNALS;
+      let start = Array.length pcode in
+      let branch_at = start + Array.length fcode in
+      let code =
+        Array.concat [ pcode; fcode; [| Opcode.to_int BRANCH; -(branch_at + 1) land 0xFFFF_FFFF |] ]
+      in
+      let exe =
+        { exe with
+          sections =
+            List.map exe.sections ~f:(fun (n, d) ->
+              if String.equal n "SYMB" then n, symb_shift symb ~predefined ~shift else n, d)
+        }
+      in
+      ( globals
+      , code
+      , pfound @ List.map ffound ~f:(fun (pc, name) -> pc + start, name)
+      , primitives
+      , exe
+      , start
+      , Some { code_start = start; code_end = Array.length code; slot } )
+  in
+  if Array.length code > layout.code_words
   then
     failwith
       (Printf.sprintf
          "image: %d words of code don't fit in code memory (%d words)"
-         (Array.length (Bytecode_exe.code exe))
+         (Array.length code)
          layout.code_words);
-  let code, primitive_at =
-    renumber_primitives
-      ~layout
-      (Bytecode_exe.code exe)
-      (Array.of_list (Bytecode_exe.primitives exe))
-  in
   { code
   ; primitive_at
   ; data = List.rev !data
@@ -211,7 +329,9 @@ let create ?(layout = Layout.bram) (exe : Bytecode_exe.t) =
   ; globals
   ; env = Layout.atom 0
   ; layout
-  ; primitives = Array.of_list (Bytecode_exe.primitives exe)
+  ; primitives
   ; exe
+  ; start_pc
+  ; firmware = firmware_range
   }
 ;;

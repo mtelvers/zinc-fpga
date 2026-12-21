@@ -8,6 +8,7 @@
    (glob_files programs/files/*)
    programs/data/data.bin
    programs/files_test.ml
+   ../firmware/firmware.byte
    programs/gcstress.byte
    ../tools/i686/ocamlrund))
  (preprocess

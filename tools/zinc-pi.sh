@@ -27,9 +27,13 @@ serial=${ZINC_SERIAL_DEVICE:-$($pi 'ls /dev/serial/by-id/usb-Digilent_Digilent_U
 
 case "${1:-}" in
   build)
-    # A standalone dune project with just what zinc needs: no Hardcaml.
+    # A standalone dune project with just what zinc needs: no Hardcaml. The
+    # firmware is built here (the Pi has no ocamlc of the right version) and
+    # copied over; zinc links it into images (ZINC_FIRMWARE, set by run).
+    (cd "$root" && day10 exec . -- dune build firmware/firmware.byte) > /dev/null
     tar -C "$root" -cf - isa host bin/zinc.ml bin/ddrtest.ml bin/serial.ml \
       | $pi "rm -rf $remote && mkdir -p $remote && tar -C $remote -xf -"
+    $pi_scp "$root/_build/default/firmware/firmware.byte" "mtelvers@localhost:$remote/firmware.byte"
     $pi "cd $remote && cat > dune-project <<'EOF'
 (lang dune 3.11)
 EOF
@@ -57,7 +61,7 @@ opam exec --switch=zinc -- dune build --root . bin/zinc.exe bin/ddrtest.exe 2>&1
     # The FTDI driver's default 16 ms latency timer delays every small read.
     $pi "tty=\$(basename \$(readlink -f $serial));
          echo 1 | sudo -n tee /sys/bus/usb-serial/devices/\$tty/latency_timer >/dev/null;
-         ZINC_DEBUG=${ZINC_DEBUG:-} ZINC_PATH_MAP=${ZINC_PATH_MAP:-} OCAMLLIB=${OCAMLLIB:-} ZINC_DEBUG_REIFY=${ZINC_DEBUG_REIFY:-} ZINC_PROFILE=${ZINC_PROFILE:-} ZINC_IMAGE=${ZINC_IMAGE:-} ZINC_SERIAL='socat - $serial,b2000000,raw,echo=0' $remote/_build/default/bin/zinc.exe run $name $*;
+         ZINC_DEBUG=${ZINC_DEBUG:-} ZINC_PATH_MAP=${ZINC_PATH_MAP:-} OCAMLLIB=${OCAMLLIB:-} ZINC_DEBUG_REIFY=${ZINC_DEBUG_REIFY:-} ZINC_PROFILE=${ZINC_PROFILE:-} ZINC_IMAGE=${ZINC_IMAGE:-} ZINC_FIRMWARE=\${ZINC_FIRMWARE-\$HOME/$remote/firmware.byte} ZINC_SERIAL='socat - $serial,b2000000,raw,echo=0' $remote/_build/default/bin/zinc.exe run $name $*;
          status=\$?; touch -c $name $name.image-*; exit \$status"
     ;;
   ddrtest)
@@ -72,7 +76,7 @@ opam exec --switch=zinc -- dune build --root . bin/zinc.exe bin/ddrtest.exe 2>&1
     $pi_scp "$byte" "mtelvers@localhost:$name"
     # The image holds the program's environment (getenv answers from it):
     # pass on the variables a run would.
-    $pi "${OCAMLLIB:+OCAMLLIB=$OCAMLLIB} $remote/_build/default/bin/zinc.exe image $name $name.img && rm -f $name" < /dev/null
+    $pi "${OCAMLLIB:+OCAMLLIB=$OCAMLLIB} ZINC_FIRMWARE=\$HOME/$remote/firmware.byte $remote/_build/default/bin/zinc.exe image $name $name.img && rm -f $name" < /dev/null
     ZINC_IMAGE=$name.img "$0" run "$root/_build/default/board/sdwrite.bc"
     $pi "rm -f $name.img" < /dev/null
     ;;

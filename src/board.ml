@@ -246,6 +246,7 @@ let create_with
   let init_heap = reg 32 in
   let init_env = reg 32 in
   let init_globals = reg 32 in
+  let init_pc = reg 32 in
   let display = reg 32 in
   let display_set = reg 1 in
   let host_heap = reg 32 in
@@ -335,6 +336,7 @@ let create_with
       ; init_heap = init_heap.value
       ; init_env = init_env.value
       ; init_globals = init_globals.value
+      ; init_pc = init_pc.value
       ; load_code_we = code_we.value
       ; load_code_addr = sel_bottom (mux2 bulk_pending.value bulk_addr.value address) Layout.code_bits
       ; load_code_data = mux2 bulk_pending.value bulk_data.value data
@@ -560,6 +562,7 @@ let create_with
                         ; of_int ~width:3 4, [ display <-- data; display_set <--. 1 ]
                         ; of_int ~width:3 5, [ host_heap <-- data ]
                         ; of_int ~width:3 6, [ stdio_set <-- vdd ]
+                        ; of_int ~width:3 7, [ init_pc <-- data ]
                         ]
                     ]
                     @ done_ )
