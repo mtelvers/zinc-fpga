@@ -355,12 +355,7 @@ module State = struct
     | Fl_wait
     | Fl_alloc
     | Fl_power
-    | Fwr_slot
-    | Fw_slot
-    | Fw_slot2
-    | Fw_table
-    | Fw_table2
-    | Fw_closure
+    | Fw_stub
     | Tm_convert
     | Tm_wait1
     | Tm_divide
@@ -926,11 +921,6 @@ let create
   let fpu_op = vreg ~width:3 in
   (* x ** n, n an integer (Powi), for caml_power_float. *)
   let powi_start = Variable.wire ~default:gnd in
-  (* A call into the firmware (Fw_ states): which entry, how many arguments,
-     and an address read from memory, registered before it is used as one. *)
-  let fw_k = vreg ~width:8 in
-  let fw_n = vreg ~width:3 in
-  let fw_addr = reg () in
   (* Sys.time: cycles since reset, over the clock's rate. *)
   let cycles = Variable.reg spec ~width:64 in
   compile [ cycles <-- cycles.value +:. 1 ];
@@ -1512,22 +1502,18 @@ let create
       ]
   in
   (* APPLY1-3: slide the [n] arguments down three slots and put a return frame
-     (return address, env, extra_args) above them. Also a call into the
-     firmware, returning past its C_CALL ([length] 2) to [closure]. *)
-  let apply ?(length = 1) ?closure n =
+     (return address, env, extra_args) above them. *)
+  let apply n =
     let base = sp.value -:. 3 in
     sequence
       ~copy:(`Up, sp.value, base, of_int ~width:w n)
       ~writes:
-        [ base +:. n, code_pointer (pc.value +:. length)
+        [ base +:. n, code_pointer (pc.value +:. 1)
         ; base +:. (n + 1), env.value
         ; base +:. (n + 2), val_long extra_args.value
         ]
       After.jump
-    @ [ sp <-- base
-      ; extra_args <--. n - 1
-      ; jump_closure <-- Option.value closure ~default:accu.value
-      ]
+    @ [ sp <-- base; extra_args <--. n - 1; jump_closure <-- accu.value ]
   in
   (* APPTERM: slide [nargs] arguments to the top of the current frame of
      [slotsize] words, discarding the rest, and jump. *)
@@ -1614,25 +1600,22 @@ let create
         [ data_raddr <-- word_of accu.value; sm.set_next Fl_a0 ]
     ]
   in
-  (* A primitive the firmware implements: push accu (the arguments are then
-     sp[0..n-1], as APPLYn has them), then find its closure in the table of
-     entry points (Fw_ states) and apply it, returning past the C_CALL. *)
+  (* A primitive the firmware implements: push accu, put the return address
+     (past the C_CALL) in accu, and jump to the entry's stub, which the image
+     builder made (Image.stub): it makes the return frame below the arguments
+     and applies the entry's closure. The stubs' address is in the static
+     area. *)
   let is_firmware id =
     (id >=:. Primitive.Firmware.base) &: (id <:. Primitive.Firmware.base + Primitive.Firmware.count)
   in
-  let firmware_call ~arg ~n =
-    write (sp.value -:. 1) accu.value
-    @ [ sp <-- sp.value -:. 1
-      ; fw_n <--. n
-      ; fw_k <-- sel_bottom (arg -:. Primitive.Firmware.base) 8
-      ; data_raddr <-- static_word Primitive.Static.firmware_slot
-      ; sm.set_next Fw_slot
-      ]
+  let firmware_call ~arg =
+    [ data_raddr <-- static_word Primitive.Static.firmware_stubs +: uresize (sel_bottom (arg -:. Primitive.Firmware.base) 5) w
+    ; sm.set_next Fw_stub
+    ]
   in
   let ccall_arms ~arg ~stk =
     [ ( op C_CALL1
         , [ if_ (is_static arg) (static_answer ~arg ~n:1)
-            @@ elif (is_firmware arg) (firmware_call ~arg ~n:1)
             @@ elif (is_float arg) (float_start ~arg ~stk)
             @@ elif (is_boxed arg) (boxed_start ~stk arg)
             @@ elif
@@ -1647,13 +1630,6 @@ let create
                      (is_block accu.value)
                      [ data_raddr <-- word_of accu.value -:. 1; sm.set_next Dup_header ]
                      (next 2)
-                 ]
-            @@ elif
-                 (arg ==:. Primitive.id Firmware_register)
-                 (* The table of entry points into its global slot. *)
-                 [ data_raddr <-- static_word Primitive.Static.firmware_slot
-                 ; fw_n <--. 0
-                 ; sm.set_next Fwr_slot
                  ]
             @@ elif
                  (arg ==:. Primitive.id Sys_exit)
@@ -1887,7 +1863,6 @@ let create
           ] )
       ; ( op C_CALL2
         , [ if_ (is_static arg) (static_answer ~arg ~n:2)
-            @@ elif (is_firmware arg) (firmware_call ~arg ~n:2)
             @@ elif (is_float arg) (float_start ~arg ~stk)
             @@ elif
                  (arg ==:. Primitive.id Format_float)
@@ -2050,7 +2025,6 @@ let create
           ] )
       ; ( op C_CALL3
         , [ if_ (is_static arg) (static_answer ~arg ~n:3)
-            @@ elif (is_firmware arg) (firmware_call ~arg ~n:3)
             @@ elif
                  (arg ==:. Primitive.id Sys_open)
                  (* (path, flags, perm): the path in the image's files. *)
@@ -2120,8 +2094,7 @@ let create
                  (host_call ~nargs:(of_int ~width:w 3) ~length:2)
           ] )
       ; ( op C_CALL4
-        , [ if_ (is_firmware arg) (firmware_call ~arg ~n:4)
-            @@ elif
+        , [ if_
               (is_primitive arg Primitive.[ Ml_output; Ml_output_bytes; Ml_input ])
               (* (channel, buf, ofs, len) *)
               [ ch_kind <-- mux2 (arg ==:. Primitive.id Ml_input) (of_int ~width:3 4) (of_int ~width:3 2)
@@ -2170,8 +2143,7 @@ let create
               (host_call ~nargs:(of_int ~width:w 4) ~length:2)
           ] )
       ; ( op C_CALL5
-        , [ if_ (is_firmware arg) (firmware_call ~arg ~n:5)
-            @@ elif
+        , [ if_
               (arg ==:. Primitive.id Array_blit)
               (* (a1, o1, a2, o2, len): accu and sp[0..3]. *)
               [ p_a <-- word_of accu.value +: long_val stk
@@ -2752,6 +2724,9 @@ let create
             ] )
         ; ( Host_check
           , [ if_
+                (is_firmware (uresize (sel_bottom call.value 16) w) &: (host_length.value ==:. 2))
+                (firmware_call ~arg:(uresize (sel_bottom call.value 16) w))
+            @@ elif
                 i.standalone
                 [ unimplemented <--. 1; sm.set_next Halted ]
                 (allocate ~words:host_need.value [ sm.set_next Host_call ])
@@ -4922,29 +4897,12 @@ let create
                          (mux2 lt (val_int (-1)) (mux2 gt (val_int 1) (val_int 0)))))
             ] )
         ; Fl_power, [ powi_start <-- vdd; sm.set_next Fl_power_wait ]
-        ; (* The firmware: registering its table; calling an entry. *)
-          Fwr_slot, [ fw_addr <-- data_q; sm.set_next Fw_closure ]
-        ; Fw_slot, [ fw_addr <-- data_q; sm.set_next Fw_slot2 ]
-        ; Fw_slot2, [ data_raddr <-- word_of globals.value +: fw_addr.value; sm.set_next Fw_table ]
-        ; Fw_table, [ fw_addr <-- data_q; sm.set_next Fw_table2 ]
-        ; ( Fw_table2
-          , [ data_raddr <-- word_of fw_addr.value +: uresize fw_k.value w; sm.set_next Fw_closure ] )
-        ; ( Fw_closure
-          , [ if_
-                (fw_n.value ==:. 0)
-                (* Registering: [fw_addr] the slot. The end of the firmware's
-                   initialisation: object ids start again for the program,
-                   as they would without the firmware (the firmware's own
-                   objects never meet the program's). *)
-                (write (word_of globals.value +: fw_addr.value) accu.value
-                 @ [ accu <-- val_unit; oo_id <--. 0 ]
-                 @ next 2)
-                [ switch
-                    fw_n.value
-                    (List.init 5 ~f:(fun k ->
-                       of_int ~width:3 (k + 1), apply ~length:2 ~closure:data_q (k + 1)))
-                ]
-            ] )
+        ; ( Fw_stub
+          , push
+            @ [ accu <-- code_pointer (pc.value +:. 2)
+              ; pc <-- pc_of_code_pointer data_q
+              ; sm.set_next Fetch
+              ] )
         ; (* Sys.time: the cycles as a double, divided by the clock's rate. *)
           Tm_convert, [ fpu_start <-- vdd; sm.set_next Tm_wait1 ]
         ; ( Tm_wait1

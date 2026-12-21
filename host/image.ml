@@ -8,9 +8,10 @@ open Zinc_isa
 module Obj = Stdlib.Obj
 
 type firmware =
-  { code_start : int (* its code: [code_start, code_end) *)
+  { code_start : int (* its code, then its entries' stubs: [code_start, code_end) *)
   ; code_end : int
   ; slot : int (* the global slot of its table of entry points *)
+  ; stubs : int (* the first entry's stub *)
   }
 
 type t =
@@ -139,13 +140,41 @@ let symb_shift symb ~predefined ~shift =
   Obj.set_field v 0 (Obj.repr ((Obj.obj (Obj.field v 0) : int) + shift));
   Stdlib.Marshal.to_string v []
 ;;
+(* An entry's stub, where the core jumps from a C_CALL to it (Core:
+   firmware_call) with its [n] arguments on the stack and the return address
+   (past the C_CALL) in accu. Make the return frame (PUSH_RETADDR takes env
+   and extra_args, still the caller's, and the return address is put in),
+   copy the arguments above it, move it below them, and apply entry [k] of
+   the table in global [slot] (whose RETURN then pops the arguments and the
+   frame, as the C_CALL would have). *)
+let stub ~slot ~k ~n =
+  let op o = Opcode.to_int o in
+  let frame = [ op PUSH; op PUSH_RETADDR; 0; op ACC; 3; op ASSIGN; 0 ] in
+  (* The frame (0 .. 2), the return address (3), the arguments (4 ..). *)
+  let copy_args = List.concat (List.init n ~f:(fun _ -> [ op ACC; n + 3; op PUSH ])) in
+  (* Copies (0 .. n-1), the frame (n .. n+2), the return address, the
+     arguments. The frame goes to the bottom, the copies above it. *)
+  let move_frame =
+    List.concat_map [ 2; 1; 0 ] ~f:(fun j -> [ op ACC; n + j; op ASSIGN; (2 * n) + 1 + j ])
+  in
+  let move_args = List.concat (List.init n ~f:(fun i -> [ op ACC; i; op ASSIGN; n + 1 + i ])) in
+  frame
+  @ copy_args
+  @ move_frame
+  @ move_args
+  @ [ op POP; n + 1; op GETGLOBALFIELD; slot; k; op APPLY; n ]
+;;
+
 (* With [firmware] (a bytecode executable, see firmware/), in a layout with
    a static area: its code after the program's, run first (its final STOP
-   becomes a branch to the program's start); one global data block, the
-   predefined exceptions (shared), the firmware's globals, a slot for its
-   table of entry points (Primitive.Static.firmware_slot), then the
+   becomes a branch to the program's start), then its entries' stubs (see
+   [stub]); one global data block, the predefined exceptions (shared), the
+   firmware's globals, a slot for its table of entry points, then the
    program's, shifted (in its code and its SYMB section too, so that the
-   toplevel numbers new globals after all of them). *)
+   toplevel numbers new globals after all of them). In the firmware's code,
+   its call registering the table becomes SETGLOBAL of the slot, and its
+   calls to caml_fresh_oo_id (its exceptions) constants below zero, so that
+   the program's object ids are as without the firmware. *)
 let create ?(layout = Layout.bram) ?firmware (exe : Bytecode_exe.t) =
   let firmware = if layout.static_words > 0 then firmware else None in
   let data = ref [] in
@@ -291,6 +320,21 @@ let create ?(layout = Layout.bram) ?firmware (exe : Bytecode_exe.t) =
       let fcode, ffound =
         relocate ~layout ~prim_offset:(Array.length program_prims) (Bytecode_exe.code fw) primitives
       in
+      let fresh = ref 0 in
+      let ffound =
+        List.filter ffound ~f:(fun (pc, name) ->
+          match name with
+          | "zinc_firmware_register" ->
+            fcode.(pc) <- Opcode.to_int SETGLOBAL;
+            fcode.(pc + 1) <- slot;
+            false
+          | "caml_fresh_oo_id" ->
+            Int.incr fresh;
+            fcode.(pc) <- Opcode.to_int CONSTINT;
+            fcode.(pc + 1) <- -(!fresh) land 0xFFFF_FFFF;
+            false
+          | _ -> true)
+      in
       (* The firmware's final STOP: a no-op, then a branch to the program. *)
       let last = Array.length fcode - 1 in
       if fcode.(last) <> Opcode.to_int STOP then failwith "image: the firmware doesn't end with STOP";
@@ -299,6 +343,17 @@ let create ?(layout = Layout.bram) ?firmware (exe : Bytecode_exe.t) =
       let branch_at = start + Array.length fcode in
       let code =
         Array.concat [ pcode; fcode; [| Opcode.to_int BRANCH; -(branch_at + 1) land 0xFFFF_FFFF |] ]
+      in
+      let stride = 1 lsl Primitive.Firmware.stub_bits in
+      let stubs = Int.round_up (Array.length code) ~to_multiple_of:stride in
+      let code =
+        Array.concat
+          (code
+           :: Array.create ~len:(stubs - Array.length code) (Opcode.to_int STOP)
+           :: List.mapi Primitive.Firmware.entries ~f:(fun k (_, n) ->
+             let s = Array.of_list (stub ~slot ~k ~n) in
+             assert (Array.length s <= stride);
+             Array.append s (Array.create ~len:(stride - Array.length s) (Opcode.to_int STOP))))
       in
       let exe =
         { exe with
@@ -313,7 +368,7 @@ let create ?(layout = Layout.bram) ?firmware (exe : Bytecode_exe.t) =
       , primitives
       , exe
       , start
-      , Some { code_start = start; code_end = Array.length code; slot } )
+      , Some { code_start = start; code_end = Array.length code; slot; stubs } )
   in
   if Array.length code > layout.code_words
   then

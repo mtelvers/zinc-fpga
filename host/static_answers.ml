@@ -73,11 +73,11 @@ let add ?(environment = Host_calls.board_environment) ?(files = []) (image : Ima
             ; (if List.is_empty names then Layout.atom 0 else alloc ~tag:0 (List.map names ~f:string))
             ])));
     write_word (base + Primitive.Static.code_top) (Layout.val_int (Array.length image.code));
-    write_word
-      (base + Primitive.Static.firmware_slot)
-      (match image.firmware with
-       | Some f -> f.slot
-       | None -> -1 land Layout.mask32);
+    Option.iter image.firmware ~f:(fun f ->
+      List.iteri Primitive.Firmware.names ~f:(fun k _ ->
+        write_word
+          (base + Primitive.Static.firmware_stubs + k)
+          (Layout.code_pointer (f.stubs + (k lsl Primitive.Firmware.stub_bits)))));
     write_word (base + Primitive.Static.primitive_count) (Array.length image.primitives);
     let firmware = Option.is_some image.firmware in
     Array.iteri image.primitives ~f:(fun k _ ->

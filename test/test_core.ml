@@ -584,7 +584,7 @@ let%expect_test "calc_test: ocamlyacc and ocamllex automata (host primitives), f
   in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 16204)) (t.cycles 150712))
+    ((Matched (steps 16204)) (t.cycles 150728))
     output: "7 9 -2 \n42 80 0 \nparse error\n5 \n", host calls: 140
     |}]
 ;;
@@ -634,7 +634,7 @@ let%expect_test "boxed_test: Int32, Int64 and Nativeint arithmetic in hardware" 
   Stdio.printf "host calls: %d, output: %d lines\n" t.host_calls
     (List.length (String.split_lines t.output));
   [%expect {|
-    ((Matched (steps 79700)) (t.cycles 585393))
+    ((Matched (steps 79700)) (t.cycles 585377))
     host calls: 6556, output: 231 lines
     |}]
 ;;

@@ -212,13 +212,29 @@ area; BRAM images keep the host path):
 - the program's C_CALLs to primitives the firmware implements get firmware
   ids.
 
-**Calling.** The firmware's initialisation registers a table of closures
-(an intrinsic stores it in a global slot the image builder reserves and
-records in the static area). A C_CALLn with a firmware id: push accu (the
-arguments are then sp[0..n-1], as APPLYn wants), load closure k from the
-table, and apply it with a return frame at pc + 2. The firmware's RETURN
-pops the arguments and the frame: exactly a C_CALL's effect. Allocation,
-the GC and exceptions need nothing special.
+**Calling.** The firmware's initialisation passes a table of closures
+to `zinc_firmware_register`; the image builder turns that call into
+SETGLOBAL of a slot it reserves after the firmware's globals. (It also
+turns the firmware's calls to caml_fresh_oo_id, from defining exceptions,
+into constants below zero, so the program's object ids are as without the
+firmware.) A C_CALL with a firmware id falls through every C_CALL arm to
+the host fallback, Host_check, which tests for firmware ids once: it reads
+the entry's stub address (a code pointer in the static area), pushes accu,
+puts the return address (pc + 2) in accu and jumps. The stub is bytecode
+the builder generates per entry (`Image.stub`): PUSH, PUSH_RETADDR (which
+takes env and extra_args, still the caller's) with the return address put
+in, the arguments copied above the frame, the frame moved below them,
+GETGLOBALFIELD of the entry's closure, APPLY n. The firmware's RETURN pops
+the arguments and the frame: exactly a C_CALL's effect. Allocation, the GC
+and exceptions need nothing special.
+
+The hardware cost is about 430 LUTs (core out of context, 42,662 ->
+43,093): Fw_stub, the Host_check test and the start pc input. First
+tries cost more: the registration and table walk as states, with a
+slide-and-apply sequence for n arguments, +2,015; one generic slide-and-apply, +1,732; the frame
+written by hardware above the arguments, +1,229; a firmware test in every
+C_CALL arm rather than in Host_check, +713. Bytecode is cheaper than
+datapath: the stub's ~20 steps are nothing next to a library function.
 
 **Testing.** Lockstep folds the steps inside firmware code into the C_CALL
 (ocamlrund runs the C primitive as one step). Firmware functions can also
@@ -229,8 +245,8 @@ be tested natively against the C runtime.
 1. firmware/ with one primitive from the host-only list (Int64 formatting),
    built by dune.
 2. The image merge: code, globals and SYMB shift, the reserved slot,
-   initialisation chaining.
-3. The core: the register intrinsic and the C_CALL-to-firmware call.
+   initialisation chaining, the stubs.
+3. The core: the C_CALL-to-firmware call (Host_check, Fw_stub).
 4. Lockstep: firmware steps folded; a test program against ocamlrund.
 5. The board: the toplevel with firmware.
 Then the library families move one by one, each deleting hardware.
