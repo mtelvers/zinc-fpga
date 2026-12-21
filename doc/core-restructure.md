@@ -250,3 +250,18 @@ be tested natively against the C runtime.
 4. Lockstep: firmware steps folded; a test program against ocamlrund.
 5. The board: the toplevel with firmware.
 Then the library families move one by one, each deleting hardware.
+
+### Progress
+
+| Step | Core LUTs (out of context) | Board |
+|---|---|---|
+| Before firmware | 42,662 | 53.1K LUTs (83.7%) |
+| Firmware call mechanism; Int64 formatting in firmware | 43,093 | 51,950 (81.9%), WNS +0.102 |
+| Lexer engines to firmware, Lx_ deleted | 41,499 | |
+| Float strings to firmware, Fs_/Ff_/Fmt_float deleted | 37,891 | 47,345 (74.7%), WNS +0.142 |
+
+Each firmware function is checked natively against the C runtime, under a
+32-bit ocamlrun (31-bit ints, firmware/check31) and in lockstep on the
+core. The firmware may not call the host: standalone there is none.
+Exact float conversion is slow to simulate (1e-310: ~2M cycles, ~20 ms on
+the board), so float_test keeps the host path in simulation.
