@@ -4,8 +4,8 @@ external io_write : int -> int -> unit = "zinc_io_write"
 
 let () =
   io_write 0x0103 1;
-  (match Sys.opaque_identity (sin 1.0) with
-   | _ -> print_endline "sin returned"
+  (match Sys.command "ls" with
+   | _ -> print_endline "Sys.command returned"
    | exception Failure m -> print_endline ("Failure: " ^ m));
   (match Sys.getcwd () with
    | _ -> print_endline "getcwd returned"

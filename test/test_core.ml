@@ -83,7 +83,7 @@ let%expect_test "tags: ocamllex with position memory, and an empty token (firmwa
   let t = run ~layout:Zinc_isa.Layout.ddr ~firmware:true "tags_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 6091)) (t.cycles 125200))
+    ((Matched (steps 6091)) (t.cycles 151800))
     output: "ab=12 x=3 cd=456 word ef=7 \nempty: lexing: empty token\n", host calls: 23
     |}]
 ;;
@@ -146,7 +146,7 @@ let%expect_test "conv: format_int, int_of_string (firmware), Bigarray creation" 
   let t = run ~layout:Zinc_isa.Layout.ddr ~firmware:true "conv_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 8298)) (t.cycles 194592))
+    ((Matched (steps 8298)) (t.cycles 221192))
     output: "0 7 -42 1000000000 1073741823 -1073741824 123456\n-17|   42|ff|-1234|BEEF|10|2147483647|7fffffff|17777777777|7|0\n123 -45 6 1000 1073741823 -1073741824 F 31 F F F\n5 z 3 77 2 0\n", host calls: 24
     |}]
 ;;
@@ -296,7 +296,7 @@ let%expect_test "fmt_small: float strings by the firmware" =
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   Stdio.print_s [%sexp (t.host_primitives : string list)];
   [%expect {|
-    ((Matched (steps 546)) (t.cycles 195320))
+    ((Matched (steps 546)) (t.cycles 221920))
     output: "1.5\n0.0025\n", host calls: 8
     (caml_ml_output caml_ml_output_char caml_ml_flush)
     |}]
@@ -317,9 +317,9 @@ let%expect_test "standalone: a primitive without a host raises Failure" =
   Stdio.print_s [%sexp (t.outcome : Lockstep.outcome)];
   List.iter t.console ~f:(Stdio.printf "console|%s\n");
   [%expect {|
-    (Standalone_halted (steps 5215))
-    console|Failure: caml_sin_float: not available without a host
-    console|Failure("caml_sys_getcwd: not available without a host")
+    (Standalone_halted (steps 3246))
+    console|Failure: caml_sys_system_command: not available without a host
+    console|getcwd returned
     console|Not_found still matches
     console|done
     |}]
@@ -800,7 +800,7 @@ let%expect_test "calc_test: ocamlyacc (host) and ocamllex (firmware) automata, f
   in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 16204)) (t.cycles 351686))
+    ((Matched (steps 16204)) (t.cycles 398568))
     output: "7 9 -2 \n42 80 0 \nparse error\n5 \n", host calls: 140
     |}]
 ;;
@@ -850,7 +850,7 @@ let%expect_test "boxed_test: Int32, Int64 and Nativeint arithmetic in hardware" 
   Stdio.printf "host calls: %d, output: %d lines\n" t.host_calls
     (List.length (String.split_lines t.output));
   [%expect {|
-    ((Matched (steps 79700)) (t.cycles 581242))
+    ((Matched (steps 79700)) (t.cycles 581267))
     host calls: 6781, output: 231 lines
     |}]
 ;;
@@ -865,7 +865,7 @@ let%expect_test "weak_test: weak arrays and ephemerons in hardware" =
   in
   Stdio.printf "%s\nhost calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 216733)) (t.cycles 1135197))
+    ((Matched (steps 216733)) (t.cycles 1135222))
     -.-.-.-.-.-.-.-.-.-.
     -.v1+v2+-.v4+v5+-.v7+v8+-.
     -.v1+v2+-.-.v5+-.v7+v8+-.
@@ -895,7 +895,7 @@ let%expect_test "weakgc_test: the collector clears dead weak keys and ephemeron 
   in
   Stdio.printf "%s\ncollections: %d\n" t.output t.collections;
   [%expect {|
-    ((Matched (steps 88771)) (t.cycles 1568137))
+    ((Matched (steps 88771)) (t.cycles 1555803))
     AAA BBB CCC DDD EEE FFF GGG HHH
     AAA --- CCC --- EEE --- GGG ---
     4
