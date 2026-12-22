@@ -1018,3 +1018,14 @@
  (targets break_at_input_test.trace)
  (action
   (write-file break_at_input_test.trace "")))
+
+(rule
+ (targets break_repeat_test.byte)
+ (deps break_repeat_test.ml)
+ (action
+  (run %{bin:ocamlc} -use-runtime %{dep:../../tools/i686/ocamlrund} %{deps} -o %{targets})))
+
+(rule
+ (targets break_repeat_test.trace)
+ (action
+  (write-file break_repeat_test.trace "")))

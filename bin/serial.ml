@@ -17,8 +17,8 @@ let default_serial = "socat - /dev/ttyUSB1,b2000000,raw,echo=0"
 let bytes_sent = ref 0
 let bytes_received = ref 0
 
-(* A Ctrl-C to forward to the board (set by a signal handler): sent while
-   waiting for the board's answer, between packets, never inside one. *)
+(* A Ctrl-C to forward to the board (set by a signal handler): zinc sends
+   it with its next await, never inside an exchange. *)
 let interrupt_pending = ref false
 
 let serial_link command =
@@ -46,10 +46,6 @@ let serial_link command =
     bytes_received := !bytes_received + n;
     let b = Bytes.create n in
     let rec loop pos =
-      if !interrupt_pending
-      then (
-        interrupt_pending := false;
-        send Protocol.interrupt);
       if pos < n
       then (
         (* A signal (Ctrl-C, forwarded to the board) interrupts the wait:

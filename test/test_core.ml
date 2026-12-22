@@ -499,6 +499,42 @@ let%expect_test "break while reading: Ctrl-C, no Return; a dropped partial line"
     |}]
 ;;
 
+let%expect_test "break: Ctrl-C held down (repeats, back to back and 10 ms apart)" =
+  let run keyboard =
+    let t =
+      Lockstep.run
+        ~max_cycles:8_000_000
+        ~layout:Zinc_isa.Layout.ddr
+        ~environment:(environment "break_repeat_test")
+        ~firmware:"../firmware/firmware.byte"
+        ~standalone:true
+        ~keyboard
+        ~byte:"programs/break_repeat_test.byte"
+        ~trace:"programs/break_repeat_test.trace"
+        ()
+    in
+    Stdio.print_s [%sexp (t.outcome : Lockstep.outcome)];
+    List.iter t.console ~f:(Stdio.printf "console|%s\n")
+  in
+  run "\001\001\003\003\003\003\003\003";
+  run "\001\001\003\001\003\001\003\001\003\001\003\001\003";
+  [%expect {|
+    (Uncaught_exception (steps 316695))
+    console|Interrupted 1
+    console|Interrupted 2
+    console|Interrupted 3
+    console|Interrupted 4
+    console|Interrupted 5
+    (Standalone_halted (steps 316776))
+    console|Interrupted 1
+    console|Interrupted 2
+    console|Interrupted 3
+    console|Interrupted 4
+    console|Interrupted 5
+    console|done
+    |}]
+;;
+
 let%expect_test "firmware: caml_int64_format by the firmware" =
   let t =
     Lockstep.run

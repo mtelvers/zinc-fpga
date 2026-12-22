@@ -311,7 +311,23 @@ let run ?(from_sd = false) ?(console = false) byte globals =
     Option.iter
       (Option.filter (Sys.getenv "ZINC_INTERRUPT_AFTER") ~f:(fun s -> not (String.is_empty s)))
       ~f:(fun s ->
-      Stdlib.Sys.set_signal Stdlib.Sys.sigalrm (Stdlib.Sys.Signal_handle interrupt);
+      (* ZINC_INTERRUPT_REPEAT=n: n of them, 50 ms apart, as a held key *)
+      let repeat =
+        Option.value_map (Sys.getenv "ZINC_INTERRUPT_REPEAT") ~default:1 ~f:(fun s ->
+          if String.is_empty s then 1 else Int.of_string s)
+      in
+      let left = ref repeat in
+      Stdlib.Sys.set_signal
+        Stdlib.Sys.sigalrm
+        (Stdlib.Sys.Signal_handle
+           (fun _ ->
+             Serial.interrupt_pending := true;
+             Int.decr left;
+             if !left > 0
+             then
+               ignore
+                 (Unix.setitimer ITIMER_REAL { it_interval = 0.0; it_value = 0.05 }
+                  : Unix.interval_timer_status)));
       ignore (Unix.alarm (Int.of_string s) : int));
     link.send (Protocol.go ^ Protocol.await_packet);
     (* Run until the core stops, or the program calls exit. *)
@@ -320,7 +336,14 @@ let run ?(from_sd = false) ?(console = false) byte globals =
       wait s stack
     (* Each answer goes with the next await. *)
     and resume packet =
-      link.send (packet ^ Protocol.await_packet);
+      let interrupt =
+        if !Serial.interrupt_pending
+        then (
+          Serial.interrupt_pending := false;
+          Protocol.interrupt)
+        else ""
+      in
+      link.send (packet ^ interrupt ^ Protocol.await_packet);
       next ()
     and wait (s : Protocol.status) stack =
       core_cycles := !core_cycles + ((s.cycles - !last_cycles) land 0xFFFF_FFFF);
