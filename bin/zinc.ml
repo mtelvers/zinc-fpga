@@ -304,6 +304,15 @@ let run ?(from_sd = false) ?(console = false) byte globals =
     (* The program sees our environment variables (OCAMLLIB, say). *)
     let environment = environment () in
     Host_calls.State.reset ();
+    (* Ctrl-C here is the board's (Sys.Break if the program catches it);
+       ZINC_INTERRUPT_AFTER=s sends one s seconds in (for tests). *)
+    let interrupt _ = link.send Protocol.interrupt in
+    Stdlib.Sys.set_signal Stdlib.Sys.sigint (Stdlib.Sys.Signal_handle interrupt);
+    Option.iter
+      (Option.filter (Sys.getenv "ZINC_INTERRUPT_AFTER") ~f:(fun s -> not (String.is_empty s)))
+      ~f:(fun s ->
+      Stdlib.Sys.set_signal Stdlib.Sys.sigalrm (Stdlib.Sys.Signal_handle interrupt);
+      ignore (Unix.alarm (Int.of_string s) : int));
     link.send (Protocol.go ^ Protocol.await_packet);
     (* Run until the core stops, or the program calls exit. *)
     let rec next () =
@@ -518,6 +527,15 @@ let status () =
       ((j lsr 20) land 3)
       ((j lsr 19) land 1)
       ((j lsr 4) land 15);
+    (match Protocol.last_stop link with
+     | None -> Stdio.printf "no standalone run has stopped\n"
+     | Some (uncaught, unimplemented, out_of_memory, pc) ->
+       Stdio.printf
+         "the last standalone run stopped at pc %d%s%s%s\n"
+         pc
+         (if uncaught then ", an uncaught exception" else "")
+         (if unimplemented then ", unimplemented" else "")
+         (if out_of_memory then ", out of memory" else ""));
     let v = Protocol.get_be32 (Protocol.query link (Protocol.packet 'V' ~address:0 ~data:0) ~bytes:4) 0 in
     Stdio.printf
       "its load: %d bytes taken from the card, stopped by the watchdog %d (memory busy %d)\n"

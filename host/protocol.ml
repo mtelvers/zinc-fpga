@@ -93,6 +93,18 @@ let set_globals v = packet 'K' ~address:3 ~data:v
 (* During a host call: collect, then run the call again. *)
 let host_collect = packet 'K' ~address:4 ~data:0
 
+(* Ctrl-C: as the board's keyboard's (no reply). *)
+let interrupt = packet 'K' ~address:5 ~data:0
+
+(* Why the last standalone run stopped (before the board booted again):
+   None if none has; else (uncaught, unimplemented, out of memory, pc). *)
+let last_stop link =
+  let v = get_be32 (query link (packet 'Y' ~address:0 ~data:0) ~bytes:4) 0 in
+  if v land (1 lsl 31) = 0
+  then None
+  else Some (v land (1 lsl 30) <> 0, v land (1 lsl 29) <> 0, v land (1 lsl 28) <> 0, v land 0xFF_FFFF)
+;;
+
 let ping link = String.equal (query link (packet 'P' ~address:0 ~data:0) ~bytes:4) "ZINC"
 let peek link address = get_be32 (query link (packet 'M' ~address ~data:0) ~bytes:4) 0
 

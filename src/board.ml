@@ -288,6 +288,11 @@ let create_with
   let autoboot_stalled = reg 1 in
   let autoboot_busy = reg 1 in
   let standalone = reg 1 in
+  (* The host's Ctrl-C ('K' 5); and why the last standalone run stopped
+     ('Y'), kept across the boot again that follows: bit 31 set, 30
+     uncaught, 29 unimplemented, 28 out of memory, 23-0 the pc. *)
+  let host_interrupt = Variable.wire ~default:gnd in
+  let last_stop = reg 32 in
   let stdio_force = Variable.wire ~default:gnd in
   let sw0 = Signal.reg spec (Signal.reg spec i.sw0) in
   (* With DDR2, the board brings it up itself (Ddr_init_hw), starting
@@ -386,7 +391,7 @@ let create_with
       }
   in
   io_rdata <== io.rdata;
-  interrupt <== io.interrupt;
+  interrupt <== (io.interrupt |: host_interrupt.value);
   let tx = Uart.Tx.create ~clocks_per_bit spec ~send:send.value ~data:(sel_top response.value 8) in
   let steps = reg 32 in
   let cycles = reg 32 in
@@ -473,7 +478,12 @@ let create_with
          after a reset. *)
       when_
         (if has_dram then standalone.value &: core.halted &: ~:(uart_rx.valid) else gnd)
-        [ standalone <--. 0; autoboot <--. 0 ]
+        [ standalone <--. 0
+        ; autoboot <--. 0
+        ; last_stop
+          <-- (vdd @: core.uncaught @: core.unimplemented @: core.out_of_memory @: zero 4)
+              @: sel_bottom core.pc 24
+        ]
     ; (* Performance counters, cleared on start. *)
       if_
         start.value
@@ -584,6 +594,7 @@ let create_with
                         ; of_int ~width:3 2, [ host_retry <-- vdd ]
                         ; of_int ~width:3 3, [ host_set_globals <-- vdd ]
                         ; of_int ~width:3 4, [ host_collect <-- vdd ]
+                        ; of_int ~width:3 5, [ host_interrupt <-- vdd ]
                         ]
                     ]
                     @ done_ )
@@ -607,6 +618,7 @@ let create_with
                   , [ received <--. 0; await_count <--. 0; sm.set_next Await ] )
                 ; char 'X', [ core_reset <-- vdd ] @ done_
                 ; char 'L', [ load_start <-- vdd; from_sd <--. 1 ] @ done_
+                ; char 'Y', [ received <--. 0 ] @ reply ~bytes:4 last_stop.value
                 ; ( char 'V'
                   , [ received <--. 0 ]
                     @ reply
