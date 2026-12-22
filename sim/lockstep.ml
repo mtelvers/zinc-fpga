@@ -330,11 +330,20 @@ let run
         List.init 16 ~f:(fun _ -> true, d) @ List.init 16 ~f:(fun _ -> false, d))
       @ List.init 200 ~f:(fun _ -> true, true)
     in
+    (* '\003' is Ctrl-C; '\001' a pause of 500,000 cycles (10 ms). *)
     String.to_list keyboard
     |> List.concat_map ~f:(fun c ->
-      let k = code c in
-      [ k; 0xF0; k ])
-    |> List.concat_map ~f:frame
+      if Char.equal c '\001'
+      then List.init 500_000 ~f:(fun _ -> true, true)
+      else
+        List.concat_map
+          ~f:frame
+          (if Char.equal c '\003'
+           then (* Ctrl down, C, C up, Ctrl up *)
+             [ 0x14; 0x21; 0xF0; 0x21; 0xF0; 0x14 ]
+           else (
+             let k = code c in
+             [ k; 0xF0; k ])))
     |> Queue.of_list
   in
   (* An SD card: [sd ~sck ~mosi ~cs_n] each cycle gives its data out. *)

@@ -306,7 +306,7 @@ let run ?(from_sd = false) ?(console = false) byte globals =
     Host_calls.State.reset ();
     (* Ctrl-C here is the board's (Sys.Break if the program catches it);
        ZINC_INTERRUPT_AFTER=s sends one s seconds in (for tests). *)
-    let interrupt _ = link.send Protocol.interrupt in
+    let interrupt _ = Serial.interrupt_pending := true in
     Stdlib.Sys.set_signal Stdlib.Sys.sigint (Stdlib.Sys.Signal_handle interrupt);
     Option.iter
       (Option.filter (Sys.getenv "ZINC_INTERRUPT_AFTER") ~f:(fun s -> not (String.is_empty s)))

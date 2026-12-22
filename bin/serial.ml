@@ -17,6 +17,10 @@ let default_serial = "socat - /dev/ttyUSB1,b2000000,raw,echo=0"
 let bytes_sent = ref 0
 let bytes_received = ref 0
 
+(* A Ctrl-C to forward to the board (set by a signal handler): sent while
+   waiting for the board's answer, between packets, never inside one. *)
+let interrupt_pending = ref false
+
 let serial_link command =
   let timeout = ref 5.0 in
   let to_child_r, to_child_w = Unix.pipe ~cloexec:true () in
@@ -31,7 +35,10 @@ let serial_link command =
     let b = Bytes.of_string s in
     let rec loop pos =
       if pos < Bytes.length b
-      then loop (pos + Unix.write to_child_w b pos (Bytes.length b - pos))
+      then (
+        match Unix.write to_child_w b pos (Bytes.length b - pos) with
+        | exception Unix.Unix_error (Unix.EINTR, _, _) -> loop pos
+        | n -> loop (pos + n))
     in
     loop 0
   in
@@ -39,14 +46,22 @@ let serial_link command =
     bytes_received := !bytes_received + n;
     let b = Bytes.create n in
     let rec loop pos =
+      if !interrupt_pending
+      then (
+        interrupt_pending := false;
+        send Protocol.interrupt);
       if pos < n
       then (
+        (* A signal (Ctrl-C, forwarded to the board) interrupts the wait:
+           wait again. *)
         match Unix.select [ from_child_r ] [] [] !timeout with
+        | exception Unix.Unix_error (Unix.EINTR, _, _) -> loop pos
         | [], _, _ -> raise Protocol.Timeout
         | _ ->
-          let got = Unix.read from_child_r b pos (n - pos) in
-          if got = 0 then failwith "serial link closed";
-          loop (pos + got))
+          (match Unix.read from_child_r b pos (n - pos) with
+           | exception Unix.Unix_error (Unix.EINTR, _, _) -> loop pos
+           | 0 -> failwith "serial link closed"
+           | got -> loop (pos + got)))
     in
     loop 0;
     Bytes.to_string b

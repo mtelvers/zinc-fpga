@@ -325,7 +325,7 @@ let%expect_test "standalone: a primitive without a host raises Failure" =
     |}]
 ;;
 
-let%expect_test "break: Ctrl-C raises Sys.Break (firmware's zinc_break)" =
+let%expect_test "break: Ctrl-C (typed) raises Sys.Break (firmware's zinc_break)" =
   let t =
     Lockstep.run
       ~max_cycles:3_000_000
@@ -333,7 +333,7 @@ let%expect_test "break: Ctrl-C raises Sys.Break (firmware's zinc_break)" =
       ~environment:(environment "break_test")
       ~firmware:"../firmware/firmware.byte"
       ~standalone:true
-      ~interrupts:[ 1_000_000; 2_000_000 ]
+      ~keyboard:"\001\001\003\001\001\003"
       ~byte:"programs/break_test.byte"
       ~trace:"programs/break_test.trace"
       ()
@@ -341,7 +341,7 @@ let%expect_test "break: Ctrl-C raises Sys.Break (firmware's zinc_break)" =
   Stdio.print_s [%sexp (t.outcome : Lockstep.outcome)];
   List.iter t.console ~f:(Stdio.printf "console|%s\n");
   [%expect {|
-    (Standalone_halted (steps 576146))
+    (Standalone_halted (steps 568532))
     console|Break out of a loop
     console|Break out of a recursion
     console|done
