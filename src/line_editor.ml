@@ -117,7 +117,12 @@ let create ~clock ~clear ~enable ~key_valid ~key_byte ~take : _ O.t =
                  @@ elif releasing.value []
                  @@ elif (b ==:. 0x58) [ caps <-- ~:(caps.value) ]
                  @@ elif (msb b) []
-                 @@ elif (ch ==:. 3) [ interrupt <-- vdd ]
+                 @@ elif (ch ==:. 3)
+                      (* Ctrl-C: the program's (Sys.Break), and the line so
+                         far dropped, as a shell does *)
+                      ([ interrupt <-- vdd; length <--. 0 ]
+                       (* what follows on a line of its own *)
+                       @ [ when_ (length.value <>:. 0) (echo (of_int ~width:8 10)) ])
                  @@ elif
                       (ch ==:. 8)
                       [ when_

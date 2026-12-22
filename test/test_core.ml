@@ -451,6 +451,54 @@ let%expect_test "read_line on the console, standalone (firmware's scan_line)" =
     |}]
 ;;
 
+let%expect_test "break after reading a line: Ctrl-C, no Return after it" =
+  let t =
+    Lockstep.run
+      ~max_cycles:4_000_000
+      ~layout:Zinc_isa.Layout.ddr
+      ~environment:(environment "break_after_input_test")
+      ~firmware:"../firmware/firmware.byte"
+      ~standalone:true
+      ~keyboard:"go\n\001\001\003"
+      ~byte:"programs/break_after_input_test.byte"
+      ~trace:"programs/break_after_input_test.trace"
+      ()
+  in
+  Stdio.print_s [%sexp (t.outcome : Lockstep.outcome)];
+  List.iter t.console ~f:(Stdio.printf "console|%s\n");
+  [%expect {|
+    (Standalone_halted (steps 319386))
+    console|go
+    console|read
+    console|Break
+    console|done
+    |}]
+;;
+
+let%expect_test "break while reading: Ctrl-C, no Return; a dropped partial line" =
+  let t =
+    Lockstep.run
+      ~max_cycles:4_000_000
+      ~layout:Zinc_isa.Layout.ddr
+      ~environment:(environment "break_at_input_test")
+      ~firmware:"../firmware/firmware.byte"
+      ~standalone:true
+      ~keyboard:"\001\001ab\003\001after\n"
+      ~byte:"programs/break_at_input_test.byte"
+      ~trace:"programs/break_at_input_test.trace"
+      ()
+  in
+  Stdio.print_s [%sexp (t.outcome : Lockstep.outcome)];
+  List.iter t.console ~f:(Stdio.printf "console|%s\n");
+  [%expect {|
+    (Standalone_halted (steps 724))
+    console|ab
+    console|Break while reading
+    console|after
+    console|after
+    |}]
+;;
+
 let%expect_test "firmware: caml_int64_format by the firmware" =
   let t =
     Lockstep.run

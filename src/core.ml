@@ -3746,7 +3746,12 @@ let create
                 ]
                 [ if_
                     (p_c.value ==:. 0)
-                    [ sm.set_next In_poll ]
+                    (* Waiting for the first: a Ctrl-C breaks in, the
+                       C_CALL itself the place to come back to (nothing
+                       taken or popped yet). *)
+                    (if polls
+                     then [ if_ interrupted.value break_call [ sm.set_next In_poll ] ]
+                     else [ sm.set_next In_poll ])
                     ([ accu <-- val_long p_c.value; sp <-- sp.value +:. 3 ] @ next 2)
                 ]
             ] )

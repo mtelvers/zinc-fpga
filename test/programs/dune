@@ -996,3 +996,25 @@
  (targets read_line_test.trace)
  (action
   (write-file read_line_test.trace "")))
+
+(rule
+ (targets break_after_input_test.byte)
+ (deps break_after_input_test.ml)
+ (action
+  (run %{bin:ocamlc} -use-runtime %{dep:../../tools/i686/ocamlrund} %{deps} -o %{targets})))
+
+(rule
+ (targets break_after_input_test.trace)
+ (action
+  (write-file break_after_input_test.trace "")))
+
+(rule
+ (targets break_at_input_test.byte)
+ (deps break_at_input_test.ml)
+ (action
+  (run %{bin:ocamlc} -use-runtime %{dep:../../tools/i686/ocamlrund} %{deps} -o %{targets})))
+
+(rule
+ (targets break_at_input_test.trace)
+ (action
+  (write-file break_at_input_test.trace "")))
