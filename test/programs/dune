@@ -1029,3 +1029,17 @@
  (targets break_repeat_test.trace)
  (action
   (write-file break_repeat_test.trace "")))
+
+(rule
+ (copy ../../toplevel/zinc.ml zinc.ml))
+
+(rule
+ (targets edit_test.byte)
+ (deps zinc.ml edit_test.ml)
+ (action
+  (run %{bin:ocamlc} -use-runtime %{dep:../../tools/i686/ocamlrund} zinc.ml edit_test.ml -o %{targets})))
+
+(rule
+ (targets edit_test.trace)
+ (action
+  (write-file edit_test.trace "")))

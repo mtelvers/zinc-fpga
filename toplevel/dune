@@ -1,0 +1,19 @@
+; The board's toplevel: OCaml's, with ZINC's module (zinc.ml: the editor and
+; shell-like helpers) linked in by ocamlmktop. Its primitives are the
+; runtime's and ZINC's devices' (zinc_io_read, zinc_io_write), which the
+; image builder maps to the core's.
+
+(rule
+ (targets prims.txt)
+ (action
+  (with-stdout-to
+   prims.txt
+   (progn
+    (run %{bin:ocamlrun} -p)
+    (echo "zinc_io_read\nzinc_io_write\n")))))
+
+(rule
+ (targets ocaml-toplevel.byte zinc.cmi)
+ (deps zinc.ml prims.txt)
+ (action
+  (run %{bin:ocamlmktop} -use-prims prims.txt zinc.ml -o ocaml-toplevel.byte)))

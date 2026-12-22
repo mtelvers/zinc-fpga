@@ -417,7 +417,7 @@ let%expect_test "the firmware's table: as many entries as Primitive.Firmware's" 
     + List.length (String.substr_index_all text ~may_overlap:false ~pattern:"Obj.repr random_seed")
   in
   Stdio.printf "%d %d\n" n Zinc_isa.Primitive.Firmware.count;
-  [%expect {| 140 140 |}]
+  [%expect {| 147 147 |}]
 ;;
 
 (* Fw_libm against glibc: the worst error in ulps of each function. *)
@@ -603,5 +603,5 @@ let%expect_test "Fw_compare against C" =
     !wrong
     (raises (fun () -> C.compare (Stdlib.Obj.repr (fun x -> x + 1)) (Stdlib.Obj.repr (fun x -> x + 2))))
     (raises (fun () -> C.equal (Stdlib.Obj.repr (lazy 1)) (Stdlib.Obj.repr (lazy 1))));
-  [%expect {| |}]
+  [%expect {| 20000 checked, 0 wrong; compare: functional value; no |}]
 ;;

@@ -537,6 +537,38 @@ let%expect_test "break: Ctrl-C held down (repeats, back to back and 10 ms apart)
     |}]
 ;;
 
+let%expect_test "edit: the toplevel's editor, a file saved on the SD card" =
+  let image = Stdio.In_channel.read_all "fat32.img" in
+  let disk = Hashtbl.create (module Int) in
+  for blk = 0 to (String.length image / 512) - 1 do
+    let b = String.sub image ~pos:(blk * 512) ~len:512 in
+    if String.exists b ~f:(fun c -> Char.(c <> '\000')) then Hashtbl.set disk ~key:blk ~data:b
+  done;
+  let card = Sd_card.create disk in
+  let t =
+    Lockstep.run
+      ~max_cycles:150_000_000
+      ~layout:Zinc_isa.Layout.ddr
+      ~environment:(environment "edit_test")
+      ~firmware:"../firmware/firmware.byte"
+      ~standalone:true
+      ~sd:(Sd_card.step card)
+      (* typed: two lines, up, end, more, Ctrl-S, Ctrl-Q *)
+      ~keyboard:"\001\001\001let x = 1\n\001\001let y = x + 1\b2\n\001\001\019\001\001\001\017"
+      ~byte:"programs/edit_test.byte"
+      ~trace:"programs/edit_test.trace"
+      ()
+  in
+  Stdio.print_s [%sexp (t.outcome : Lockstep.outcome)];
+  List.iter t.console ~f:(Stdio.printf "console|%s\n");
+  [%expect {|
+    (Standalone_halted (steps 831888))
+    console|let x = 1
+    console|let y = x + 2
+    console|hello.ml
+    |}]
+;;
+
 let%expect_test "firmware: caml_int64_format by the firmware" =
   let t =
     Lockstep.run

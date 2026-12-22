@@ -143,18 +143,26 @@ let environment () =
 (* The files an image carries, for the core to read without the host: the
    compiled interfaces in OCAMLLIB (the toplevel's), by the paths a program
    would make of them. Directory listings in the core list these only. *)
+(* The standard library's .cmi files (OCAMLLIB), and ZINC_EXTRA_CMI's (a
+   space-separated list: the board toplevel's own modules, toplevel/), as if
+   in the same directory. *)
 let library_files () =
   match Sys.getenv "OCAMLLIB" with
   | None -> []
   | Some dir ->
-    (try Stdlib.Sys.readdir dir with
-     | Sys_error _ -> [||])
-    |> Array.to_list
-    |> List.filter ~f:(String.is_suffix ~suffix:".cmi")
-    |> List.sort ~compare:String.compare
-    |> List.map ~f:(fun name ->
-      let path = Stdlib.Filename.concat dir name in
-      path, Stdio.In_channel.read_all path)
+    let extra =
+      Option.value_map (Sys.getenv "ZINC_EXTRA_CMI") ~default:[] ~f:(fun s ->
+        String.split s ~on:' ' |> List.filter ~f:(fun s -> not (String.is_empty s)))
+    in
+    ((try Stdlib.Sys.readdir dir with
+      | Sys_error _ -> [||])
+     |> Array.to_list
+     |> List.filter ~f:(String.is_suffix ~suffix:".cmi")
+     |> List.map ~f:(fun name -> name, Stdlib.Filename.concat dir name))
+    @ List.map extra ~f:(fun path -> Stdlib.Filename.basename path, path)
+    |> List.sort ~compare:(fun (a, _) (b, _) -> String.compare a b)
+    |> List.map ~f:(fun (name, source) ->
+      Stdlib.Filename.concat dir name, Stdio.In_channel.read_all source)
 ;;
 
 (* The firmware (firmware/firmware.byte) to link into images, from
@@ -578,8 +586,15 @@ let type_keys text =
         Unix.sleepf 0.005)
     in
     String.iter text ~f:(fun ch ->
-      if Char.equal ch '\003'
-      then send [ 0x14; 0x21; 0xF0; 0x21; 0xF0; 0x14 ]
+      let n = Char.to_int ch in
+      if n >= 2 && n <= 26 && not (List.mem [ 8; 9; 10 ] n ~equal:Int.equal)
+      then (
+        (* Ctrl and a letter: '\003' Ctrl-C, '\019' Ctrl-S *)
+        match
+          List.find Zinc_isa.Keymap.keys ~f:(fun (_, p, _) -> Char.equal p (Char.of_int_exn (n + 0x60)))
+        with
+        | Some (k, _, _) -> send [ 0x14; k; 0xF0; k; 0xF0; 0x14 ]
+        | None -> ())
       else (
         match
           List.find Zinc_isa.Keymap.keys ~f:(fun (_, p, s) -> Char.equal p ch || Char.equal s ch)
@@ -627,8 +642,35 @@ let () =
   match List.tl_exn (Array.to_list (Sys.get_argv ())) with
   | [ "ping" ] -> ping ()
   | [ "status" ] -> status ()
-  | [ "type"; text ] -> type_keys (Stdlib.Scanf.unescaped text)
+  | [ "type"; text ] ->
+    (* \n \t \b \\ and \NNN (decimal); everything else as it is *)
+    let b = Buffer.create (String.length text) in
+    let n = String.length text in
+    let rec go i =
+      if i < n
+      then
+        if Char.equal text.[i] '\\' && i + 1 < n
+        then (
+          match text.[i + 1] with
+          | 'n' -> Buffer.add_char b '\n'; go (i + 2)
+          | 't' -> Buffer.add_char b '\t'; go (i + 2)
+          | 'b' -> Buffer.add_char b '\b'; go (i + 2)
+          | '0' .. '9' when i + 3 < n ->
+            Buffer.add_char b (Char.of_int_exn (Int.of_string (String.sub text ~pos:(i + 1) ~len:3)));
+            go (i + 4)
+          | c -> Buffer.add_char b c; go (i + 2))
+        else (
+          Buffer.add_char b text.[i];
+          go (i + 1))
+    in
+    go 0;
+    type_keys (Buffer.contents b)
   | [ "interrupt" ] -> with_board (fun link _ -> link.send Protocol.interrupt)
+  | [ "peek"; address; count ] ->
+    with_board (fun link _ ->
+      let address = Int.of_string address in
+      Array.iteri (Protocol.peek_block link address ~count:(Int.of_string count)) ~f:(fun k w ->
+        Stdio.printf "%d: %#x\n" (address + k) w))
   | [ "last-call" ] ->
     with_board (fun link _ ->
       let r = Protocol.query link (Protocol.packet 'U' ~address:0 ~data:0) ~bytes:8 in

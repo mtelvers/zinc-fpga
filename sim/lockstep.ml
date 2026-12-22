@@ -332,7 +332,9 @@ let run
         List.init 16 ~f:(fun _ -> true, d) @ List.init 16 ~f:(fun _ -> false, d))
       @ List.init 200 ~f:(fun _ -> true, true)
     in
-    (* '\003' is Ctrl-C; '\001' a pause of 500,000 cycles (10 ms). *)
+    (* '\001' is a pause of 500,000 cycles (10 ms); other control characters
+       Ctrl and a letter ('\003' Ctrl-C), but '\n', '\b' and '\t' their keys;
+       shifted characters with Shift. *)
     String.to_list keyboard
     |> List.concat_map ~f:(fun c ->
       if Char.equal c '\001'
@@ -340,12 +342,18 @@ let run
       else
         List.concat_map
           ~f:frame
-          (if Char.equal c '\003'
-           then (* Ctrl down, C, C up, Ctrl up *)
-             [ 0x14; 0x21; 0xF0; 0x21; 0xF0; 0x14 ]
+          (let n = Char.to_int c in
+           if n >= 2 && n <= 26 && not (List.mem [ 8; 9; 10 ] n ~equal:Int.equal)
+           then (
+             let k = code (Char.of_int_exn (n + 0x60)) in
+             [ 0x14; k; 0xF0; k; 0xF0; 0x14 ])
            else (
-             let k = code c in
-             [ k; 0xF0; k ])))
+             match List.find Line_editor.keys ~f:(fun (_, p, _) -> Char.equal p c) with
+             | Some (k, _, _) -> [ k; 0xF0; k ]
+             | None ->
+               (match List.find Line_editor.keys ~f:(fun (_, _, s) -> Char.equal s c) with
+                | Some (k, _, _) -> [ 0x12; k; 0xF0; k; 0xF0; 0x12 ]
+                | None -> failwith (Printf.sprintf "lockstep keyboard: no key for %C" c)))))
     |> Queue.of_list
   in
   (* An SD card: [sd ~sck ~mosi ~cs_n] each cycle gives its data out. *)

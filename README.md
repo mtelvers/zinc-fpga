@@ -108,12 +108,41 @@ tools/zinc-pi.sh build                     # build zinc on the Pi
 tools/zinc-pi.sh run prog.byte             # load and run a bytecode executable
 ```
 
-The OCaml toplevel, given a copy of the standard library's `.cmi` files on
-the Pi:
+The OCaml toplevel (`toplevel/`: OCaml's, built by `ocamlmktop` with a
+`Zinc` module), given a copy of the standard library's `.cmi` files on the
+Pi:
 
 ```
-OCAMLLIB=/path/to/stdlib tools/zinc-pi.sh run _build/ocaml-toplevel.byte
+day10 exec . -- dune build toplevel
+OCAMLLIB=/path/to/stdlib tools/zinc-pi.sh run _build/default/toplevel/ocaml-toplevel.byte
 ```
+
+### Without a host
+
+Written to the SD card, the toplevel runs on the board alone: SW0 up, then
+CPU RESET, and it boots from the card onto the VGA screen and keyboard.
+
+```
+OCAMLLIB=/path/to/stdlib tools/zinc-pi.sh sd-write _build/default/toplevel/ocaml-toplevel.byte
+```
+
+Files are the card's FAT32 partition's (readable on a PC too), and
+`Zinc` has an editor and a few shell-like helpers:
+
+```
+# Zinc.edit "hello.ml";;      (* Ctrl-S save, Ctrl-Q quit, Ctrl-K cut a line *)
+# #use "hello.ml";;
+# Zinc.ls ();;  Zinc.cat "hello.ml";;  Zinc.rm "old.ml";;  Zinc.cd "dir";;
+```
+
+Ctrl-C interrupts (`Sys.Break`); `#quit` (or anything that stops the
+program) boots it again. What would need the host raises `Failure "...:
+not available without a host"`; the library functions it's often asked for
+(maths, `Random`, files, float arrays, `Digest`...) are the firmware's
+(`firmware/`). For testing a board without its keyboard, from the Pi:
+`zinc type "..."` types (`\003` is Ctrl-C), `zinc hold 1|0` keeps it
+standalone while the host talks to it, `zinc status` shows why the last
+standalone run stopped.
 
 The device programs, after `day10 exec . -- dune build board`:
 
