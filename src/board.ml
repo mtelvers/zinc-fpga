@@ -490,7 +490,9 @@ let create_with
          (exit, #quit, anything uncaught): boot again, from the card, as
          after a reset. *)
       when_
-        (if has_dram then standalone.value &: core.halted &: ~:(uart_rx.valid) else gnd)
+        (if has_dram
+         then standalone.value &: ~:(standalone_hold.value) &: core.halted &: ~:(uart_rx.valid)
+         else gnd)
         [ standalone <--. 0
         ; autoboot <--. 0
         ; last_stop
@@ -635,6 +637,8 @@ let create_with
                 ; char 'X', [ core_reset <-- vdd ] @ done_
                 ; char 'L', [ load_start <-- vdd; from_sd <--. 1 ] @ done_
                 ; char 'T', [ received <--. 0 ] @ reply ~bytes:4 last_stop.value
+                ; (* debugging: the last firmware call's stub and return *)
+                  char 'U', [ received <--. 0 ] @ reply ~bytes:8 (core.last_stub @: core.last_return)
                 ; ( char 'V'
                   , [ received <--. 0 ]
                     @ reply
@@ -660,7 +664,7 @@ let create_with
             ; (* Unknown command: drop it. *)
               when_
                 (List.fold
-                   [ 'C'; 'D'; 'R'; 'G'; 'K'; 'M'; 'B'; 'S'; 'P'; 'X'; 'W'; 'Q'; 'Y'; 'Z'; 'A'; 'L'; 'J'; 'V'; 'T' ]
+                   [ 'C'; 'D'; 'R'; 'G'; 'K'; 'M'; 'B'; 'S'; 'P'; 'X'; 'W'; 'Q'; 'Y'; 'Z'; 'A'; 'L'; 'J'; 'V'; 'T'; 'U' ]
                    ~init:vdd
                    ~f:(fun acc c -> acc &: (command <>: char c)))
                 done_

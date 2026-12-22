@@ -82,6 +82,8 @@ module O = struct
   type 'a t =
     { running : 'a
     ; halted : 'a
+    ; last_stub : 'a [@bits 32] (* debugging: the last firmware call's stub address read *)
+    ; last_return : 'a [@bits 32] (* and the code pointer it returns to *)
     ; unimplemented : 'a
     ; uncaught : 'a (* stopped on an exception with no handler *)
     ; out_of_memory : 'a (* the heap is full even after a collection *)
@@ -742,6 +744,8 @@ let create
   let interrupted = flag () in
   let fw_resume_here = flag () in
   let fw_fallback = flag () in
+  let last_stub = reg () in
+  let last_return = reg () in
   (* Garbage collector. The current semispace is [from_lo, from_hi); the other
      is [to_lo, to_hi), and they swap after each collection. [fv] is the value
      being forwarded, [fwd_offset] the offset of an infix pointer within its
@@ -4426,7 +4430,9 @@ let create
                 (data_q ==:. 0)
                 (if l.static_words = 0 then [ sm.set_next Fetch ] else [ if_ fw_fallback.value no_host_failure [ sm.set_next Fetch ] ])
                 (push
-                 @ [ accu <-- code_pointer (mux2 fw_resume_here.value pc.value (pc.value +:. 2))
+                 @ [ last_stub <-- data_q
+                   ; last_return <-- code_pointer (mux2 fw_resume_here.value pc.value (pc.value +:. 2))
+                   ; accu <-- code_pointer (mux2 fw_resume_here.value pc.value (pc.value +:. 2))
                    ; pc <-- pc_of_code_pointer data_q
                    ; sm.set_next Fetch
                    ])
@@ -5544,6 +5550,8 @@ let create
     ];
   { O.running
   ; halted = sm.is Halted
+  ; last_stub = last_stub.value
+  ; last_return = last_return.value
   ; unimplemented = unimplemented.value
   ; uncaught = uncaught.value
   ; out_of_memory = out_of_memory.value

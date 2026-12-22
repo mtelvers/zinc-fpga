@@ -628,6 +628,14 @@ let () =
   | [ "ping" ] -> ping ()
   | [ "status" ] -> status ()
   | [ "type"; text ] -> type_keys (Stdlib.Scanf.unescaped text)
+  | [ "interrupt" ] -> with_board (fun link _ -> link.send Protocol.interrupt)
+  | [ "last-call" ] ->
+    with_board (fun link _ ->
+      let r = Protocol.query link (Protocol.packet 'U' ~address:0 ~data:0) ~bytes:8 in
+      Stdio.printf
+        "the last firmware call: stub %#x, returning to %#x\n"
+        (Protocol.get_be32 r 0)
+        (Protocol.get_be32 r 4))
   | [ "hold"; on ] -> with_board (fun link _ -> link.send (Protocol.hold_standalone (String.equal on "1")))
   | [ "sd-load-early" ] -> sd_load_early ()
   | [ "image"; byte; out ] ->
