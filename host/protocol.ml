@@ -99,7 +99,7 @@ let interrupt = packet 'K' ~address:5 ~data:0
 (* Why the last standalone run stopped (before the board booted again):
    None if none has; else (uncaught, unimplemented, out of memory, pc). *)
 let last_stop link =
-  let v = get_be32 (query link (packet 'Y' ~address:0 ~data:0) ~bytes:4) 0 in
+  let v = get_be32 (query link (packet 'T' ~address:0 ~data:0) ~bytes:4) 0 in
   if v land (1 lsl 31) = 0
   then None
   else Some (v land (1 lsl 30) <> 0, v land (1 lsl 29) <> 0, v land (1 lsl 28) <> 0, v land 0xFF_FFFF)

@@ -39,6 +39,9 @@
    'Z'  the same for data
    'W'  write DDR2 controller register [address] (a byte address) -> "k"
    'Q'  read DDR2 controller register [address]                  -> 4 bytes
+   'T'  why the last standalone run stopped (kept across the boot again):
+        bit 31 set if one has, 30 uncaught, 29 unimplemented, 28 out of
+        memory, 23-0 the pc                                -> 4 bytes
 
    Status flags bit 7: the board has DDR2 (code and data are cached in front
    of it; the host must initialise it with 'W' and 'Q' first); bit 6: the
@@ -289,7 +292,7 @@ let create_with
   let autoboot_busy = reg 1 in
   let standalone = reg 1 in
   (* The host's Ctrl-C ('K' 5); and why the last standalone run stopped
-     ('Y'), kept across the boot again that follows: bit 31 set, 30
+     ('T'), kept across the boot again that follows: bit 31 set, 30
      uncaught, 29 unimplemented, 28 out of memory, 23-0 the pc. *)
   let host_interrupt = Variable.wire ~default:gnd in
   let last_stop = reg 32 in
@@ -618,7 +621,7 @@ let create_with
                   , [ received <--. 0; await_count <--. 0; sm.set_next Await ] )
                 ; char 'X', [ core_reset <-- vdd ] @ done_
                 ; char 'L', [ load_start <-- vdd; from_sd <--. 1 ] @ done_
-                ; char 'Y', [ received <--. 0 ] @ reply ~bytes:4 last_stop.value
+                ; char 'T', [ received <--. 0 ] @ reply ~bytes:4 last_stop.value
                 ; ( char 'V'
                   , [ received <--. 0 ]
                     @ reply
@@ -644,7 +647,7 @@ let create_with
             ; (* Unknown command: drop it. *)
               when_
                 (List.fold
-                   [ 'C'; 'D'; 'R'; 'G'; 'K'; 'M'; 'B'; 'S'; 'P'; 'X'; 'W'; 'Q'; 'Y'; 'Z'; 'A'; 'L'; 'J'; 'V' ]
+                   [ 'C'; 'D'; 'R'; 'G'; 'K'; 'M'; 'B'; 'S'; 'P'; 'X'; 'W'; 'Q'; 'Y'; 'Z'; 'A'; 'L'; 'J'; 'V'; 'T' ]
                    ~init:vdd
                    ~f:(fun acc c -> acc &: (command <>: char c)))
                 done_
