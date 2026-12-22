@@ -407,7 +407,7 @@ let%expect_test "stdlib fallbacks: Random, maths, bytes, float arrays, Digest, %
   List.iter t.console ~f:(Stdio.printf "console|%s\n");
   Stdio.printf "same as the reference: %b\n" ([%equal: string list] t.console reference);
   [%expect {|
-    (Standalone_halted (steps 17885))
+    (Standalone_halted (steps 25852))
     console|864 320 147 296 351 386
     console|0.584 false
     console|2 -2 3 -3 1.5
@@ -423,6 +423,8 @@ let%expect_test "stdlib fallbacks: Random, maths, bytes, float arrays, Digest, %
     console|a2004f37730b9445670a738fa0fc9ee5
     console|0x1p+0 0x1.999999999999ap-4 -0x1.ep+1
     console|gc true
+    console|true false -1 true
+    console|compare: functional value
     console|done
     same as the reference: true
     |}]

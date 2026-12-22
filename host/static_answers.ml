@@ -150,6 +150,20 @@ let add ?(environment = Host_calls.board_environment) ?(files = []) (image : Ima
         write_word
           (base + Primitive.Static.failures + k)
           (failure (name ^ ": not available without a host")));
+    (* Every slot of the firmware's tables written, 0 for none: memory isn't
+       cleared between images, and a stale slot is a wild jump. *)
+    for k = 0 to Primitive.Static.fallback_slots - 1 do
+      write_word (base + Primitive.Static.fallbacks + k) 0
+    done;
+    for k = 0 to Primitive.Static.firmware_slots - 1 do
+      if k >= Primitive.Firmware.count || Option.is_none image.firmware
+      then write_word (base + Primitive.Static.firmware_stubs + k) 0
+    done;
+    for k = 0 to Primitive.Static.max_primitives - 1 do
+      if k >= Array.length image.primitives
+         || Image.primitive_id ~layout ~firmware image.primitives k < Primitive.host_base
+      then write_word (base + Primitive.Static.failures + k) 0
+    done;
     Option.iter image.firmware ~f:(fun f ->
       List.iter Primitive.fallbacks ~f:(fun (name, _) ->
         let k = Option.value_exn (Primitive.Firmware.fallback_index name) in

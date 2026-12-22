@@ -565,3 +565,43 @@ let%expect_test "Fw_extra: MD5 and %h against C" =
   Stdio.printf "%d checked, %d wrong\n" !total !wrong;
   [%expect {| 20301 checked, 0 wrong |}]
 ;;
+
+external c_compare : Stdlib.Obj.t -> Stdlib.Obj.t -> int = "caml_compare"
+external c_equal : Stdlib.Obj.t -> Stdlib.Obj.t -> bool = "caml_equal"
+external c_lessthan : Stdlib.Obj.t -> Stdlib.Obj.t -> bool = "caml_lessthan"
+
+let%expect_test "Fw_compare against C" =
+  let module C = Zinc_firmware.Fw_compare in
+  let st = Random.State.make [| 31 |] in
+  let rec value depth : Stdlib.Obj.t =
+    match Random.State.int st (if depth > 3 then 4 else 8) with
+    | 0 -> Stdlib.Obj.repr (Random.State.int st 5 - 2)
+    | 1 -> Stdlib.Obj.repr (List.nth_exn [ 0.; -0.; 1.5; Float.nan; Float.infinity ] (Random.State.int st 5))
+    | 2 -> Stdlib.Obj.repr (List.nth_exn [ ""; "a"; "ab"; "b" ] (Random.State.int st 4))
+    | 3 -> Stdlib.Obj.repr (List.nth_exn [ Stdlib.Not_found; Stdlib.Exit; Stdlib.Not_found; Failure "x" ] (Random.State.int st 4))
+    | 4 -> Stdlib.Obj.repr (value (depth + 1), value (depth + 1))
+    | 5 -> Stdlib.Obj.repr [| 1.5; Float.nan |]
+    | 6 -> Stdlib.Obj.repr (List.init (Random.State.int st 100) ~f:(fun i -> i % 3))
+    | _ -> Stdlib.Obj.repr (Some (value (depth + 1)))
+  in
+  let wrong = ref 0
+  and total = ref 0 in
+  for _ = 1 to 20_000 do
+    let a = value 0 in
+    let b = if Random.State.int st 4 = 0 then a else value 0 in
+    Int.incr total;
+    if not
+         (Int.equal (Int.compare (c_compare a b) 0) (Int.compare (C.compare a b) 0)
+          && Bool.equal (c_equal a b) (C.equal a b)
+          && Bool.equal (c_lessthan a b) (C.lessthan a b))
+    then Int.incr wrong
+  done;
+  let raises f = match f () with _ -> "no" | exception Invalid_argument m -> m in
+  Stdio.printf
+    "%d checked, %d wrong; %s; %s\n"
+    !total
+    !wrong
+    (raises (fun () -> C.compare (Stdlib.Obj.repr (fun x -> x + 1)) (Stdlib.Obj.repr (fun x -> x + 2))))
+    (raises (fun () -> C.equal (Stdlib.Obj.repr (lazy 1)) (Stdlib.Obj.repr (lazy 1))));
+  [%expect {| |}]
+;;

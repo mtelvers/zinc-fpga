@@ -640,6 +640,14 @@ let fallbacks =
   ; "caml_md5_string", 3
   ; "caml_md5_bytes", 3
   ; "caml_hexstring_of_float", 3
+  ; (* firmware/fw_compare.ml: what the core's compare leaves to the host *)
+    "caml_compare", 2
+  ; "caml_equal", 2
+  ; "caml_notequal", 2
+  ; "caml_lessthan", 2
+  ; "caml_lessequal", 2
+  ; "caml_greaterthan", 2
+  ; "caml_greaterequal", 2
   ]
 ;;
 

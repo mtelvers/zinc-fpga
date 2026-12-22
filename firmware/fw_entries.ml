@@ -155,6 +155,13 @@ let table () =
     ; Obj.repr Fw_extra.md5_string
     ; Obj.repr Fw_extra.md5_bytes
     ; Obj.repr Fw_extra.hexstring_of_float
+    ; Obj.repr Fw_compare.compare
+    ; Obj.repr Fw_compare.equal
+    ; Obj.repr Fw_compare.notequal
+    ; Obj.repr Fw_compare.lessthan
+    ; Obj.repr Fw_compare.lessequal
+    ; Obj.repr Fw_compare.greaterthan
+    ; Obj.repr Fw_compare.greaterequal
     ]
   in
   let table = Array.make (List.length entries) (Obj.repr 0) in

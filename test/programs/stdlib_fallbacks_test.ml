@@ -30,5 +30,11 @@ let () =
   print_endline (Digest.to_hex (Digest.string "The quick brown fox"));
   Printf.printf "%h %h %h\n" 1.0 0.1 (-3.75);
   Printf.printf "gc %b\n" ((Gc.stat ()).Gc.minor_collections >= 0);
+  (* compare: what the core leaves to the host (exceptions, deep lists) *)
+  Printf.printf "%b %b %d %b\n" (Not_found = Not_found) (Exit = Not_found) (compare (Failure "a") (Failure "b"))
+    (List.init 200 (fun i -> i) = List.init 200 (fun i -> i));
+  (match compare (fun x -> x) (fun x -> x) with
+   | _ -> print_endline "no exception"
+   | exception Invalid_argument m -> print_endline m);
   print_endline "done"
 ;;
