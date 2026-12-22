@@ -9,6 +9,8 @@
    programs/data/data.bin
    programs/files_test.ml
    ../firmware/firmware.byte
+   ../firmware/fw_entries.ml
+   programs/stdlib_fallbacks_test.out
    fat32.img
    programs/gcstress.byte
    ../tools/i686/ocamlrund))

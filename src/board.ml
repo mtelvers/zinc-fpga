@@ -468,6 +468,12 @@ let create_with
             [ load_start <-- vdd; from_sd <--. 1; autoboot <--. 1; autoboot_taken <--. 0 ]
         ]
     ; when_ ((autoboot.value ==:. 1) &: sd_take.value) [ autoboot_taken <-- autoboot_taken.value +:. 1 ]
+    ; (* With DDR2 (the toplevel's board), a standalone run that stops
+         (exit, #quit, anything uncaught): boot again, from the card, as
+         after a reset. *)
+      when_
+        (if has_dram then standalone.value &: core.halted &: ~:(uart_rx.valid) else gnd)
+        [ standalone <--. 0; autoboot <--. 0 ]
     ; (* Performance counters, cleared on start. *)
       if_
         start.value

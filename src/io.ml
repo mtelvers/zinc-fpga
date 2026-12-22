@@ -103,7 +103,10 @@ let create ?(ps2_idle_cycles = 100_000) ~clock ~clear (core : _ Core.O.t) (i : _
             (mux2
                (is Io_map.stdio)
                (uresize stdio 32)
-               (mux2 (is Io_map.tty_in) editor.value (zero 32)))))
+               (mux2
+                  (is Io_map.tty_in)
+                  editor.value
+                  (mux2 (is Io_map.tty_line) (uresize editor.remaining 32) (zero 32))))))
   in
   { O.interrupt = editor.interrupt
   ; red = console.red

@@ -196,7 +196,25 @@ let input_char (chan : Obj.t) : int =
 (* As caml_ml_input_scan_line: n > 0, a line of n bytes (its newline
    included) is ready; n < 0, -n bytes are but no newline among them; 0,
    the end of the file. Looks at most 65536 bytes ahead. *)
+(* The console (fd 0, standalone: stdio is the console): how many
+   characters of the line editor's line, once Enter ends it, are still to be
+   read (Io_map.tty_line), which the core's own caml_ml_input then reads; 0
+   until then. Set by firmware.ml (it reads the board). *)
+let console_line : (unit -> int) ref = ref (fun () -> bad_fd ())
+
+let console_scan_line () =
+  (* polls: Ctrl-C still breaks in *)
+  let rec wait () =
+    let n = !console_line () in
+    if n = 0 then wait () else n
+  in
+  wait ()
+;;
+
 let input_scan_line (chan : Obj.t) : int =
+  if fd_of chan = 0
+  then console_scan_line ()
+  else
   let f = channel chan in
   let start = f.pos in
   let limit = min f.entry.size (start + 65536) in

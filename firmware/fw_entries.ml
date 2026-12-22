@@ -1,5 +1,14 @@
 (* The table of entry points, in the order of Zinc_isa.Primitive.Firmware.names. *)
 
+external io_read : int -> int = "zinc_io_read"
+
+(* Random's seed (here: it reads the board). No entropy: the time (cycles) and the console's frame count. *)
+let random_seed () : int array =
+  let t = Sys.time () in
+  let cycles = truncate ((t -. float_of_int (truncate t)) *. 1e9) in
+  [| io_read 0x0102; cycles; truncate t; cycles lxor 0x5A5A5A |]
+;;
+
 (* Built with sets: an array literal of closures would be
    caml_array_of_uniform_array, a host call. Nothing here may call the host:
    standalone, there is none. *)
@@ -50,6 +59,102 @@ let table () =
     ; Obj.repr Fw_files.read_directory
     ; Obj.repr Fw_files.getcwd
     ; Obj.repr Fw_files.chdir
+    ; Obj.repr Fw_misc.floor
+    ; Obj.repr Fw_misc.ceil
+    ; Obj.repr Fw_misc.trunc
+    ; Obj.repr Fw_misc.round
+    ; Obj.repr Fw_misc.copysign
+    ; Obj.repr Fw_misc.nextafter
+    ; Obj.repr Fw_misc.signbit
+    ; Obj.repr Fw_misc.frexp
+    ; Obj.repr Fw_misc.ldexp
+    ; Obj.repr Fw_misc.fmod
+    ; Obj.repr Fw_misc.modf
+    ; Obj.repr Fw_misc.int64_of_float
+    ; Obj.repr Fw_misc.int64_to_float
+    ; Obj.repr Fw_misc.int32_of_float
+    ; Obj.repr Fw_misc.int32_to_float
+    ; Obj.repr Fw_misc.nativeint_of_float
+    ; Obj.repr Fw_misc.nativeint_to_float
+    ; Obj.repr Fw_misc.s16
+    ; Obj.repr Fw_misc.s32
+    ; Obj.repr Fw_misc.s64
+    ; Obj.repr Fw_misc.b16
+    ; Obj.repr Fw_misc.b32
+    ; Obj.repr Fw_misc.b64
+    ; Obj.repr Fw_misc.set16
+    ; Obj.repr Fw_misc.set32
+    ; Obj.repr Fw_misc.set64
+    ; Obj.repr Fw_misc.bswap16
+    ; Obj.repr Fw_misc.int32_bswap
+    ; Obj.repr Fw_misc.int64_bswap
+    ; Obj.repr Fw_misc.nativeint_bswap
+    ; Obj.repr Fw_misc.get
+    ; Obj.repr Fw_misc.unsafe_get
+    ; Obj.repr Fw_misc.set
+    ; Obj.repr Fw_misc.unsafe_set
+    ; Obj.repr Fw_misc.make
+    ; Obj.repr Fw_misc.make
+    ; Obj.repr Fw_misc.floatarray_make
+    ; Obj.repr Fw_misc.create_float
+    ; Obj.repr Fw_misc.sub
+    ; Obj.repr Fw_misc.fill
+    ; Obj.repr Fw_misc.blit
+    ; Obj.repr Fw_misc.append
+    ; Obj.repr Fw_misc.concat
+    ; Obj.repr Fw_misc.of_uniform_array
+    ; Obj.repr Fw_misc.get
+    ; Obj.repr Fw_misc.set
+    ; Obj.repr Fw_misc.unsafe_get
+    ; Obj.repr Fw_misc.unsafe_set
+    ; Obj.repr Fw_misc.blit
+    ; Obj.repr Fw_misc.fill
+    ; Obj.repr Fw_misc.sub
+    ; Obj.repr Fw_misc.append
+    ; Obj.repr Fw_misc.concat
+    ; Obj.repr Fw_misc.gc_stat
+    ; Obj.repr Fw_misc.gc_stat
+    ; Obj.repr Fw_misc.gc_counters
+    ; Obj.repr Fw_misc.gc_unit
+    ; Obj.repr Fw_misc.gc_unit
+    ; Obj.repr Fw_misc.gc_unit
+    ; Obj.repr Fw_misc.gc_unit
+    ; Obj.repr Fw_misc.gc_minor_words
+    ; Obj.repr Fw_misc.final_register
+    ; Obj.repr Fw_misc.final_register
+    ; Obj.repr Fw_misc.gc_unit
+    ; Obj.repr Fw_libm.exp
+    ; Obj.repr Fw_libm.log
+    ; Obj.repr Fw_libm.log10
+    ; Obj.repr Fw_libm.log2
+    ; Obj.repr Fw_libm.log1p
+    ; Obj.repr Fw_libm.expm1
+    ; Obj.repr Fw_libm.exp2
+    ; Obj.repr Fw_libm.sin
+    ; Obj.repr Fw_libm.cos
+    ; Obj.repr Fw_libm.tan
+    ; Obj.repr Fw_libm.asin
+    ; Obj.repr Fw_libm.acos
+    ; Obj.repr Fw_libm.atan
+    ; Obj.repr Fw_libm.atan2
+    ; Obj.repr Fw_libm.sinh
+    ; Obj.repr Fw_libm.cosh
+    ; Obj.repr Fw_libm.tanh
+    ; Obj.repr Fw_libm.asinh
+    ; Obj.repr Fw_libm.acosh
+    ; Obj.repr Fw_libm.atanh
+    ; Obj.repr Fw_libm.hypot
+    ; Obj.repr Fw_libm.cbrt
+    ; Obj.repr Fw_libm.pow
+    ; Obj.repr Fw_extra.ba_get
+    ; Obj.repr Fw_extra.ba_get
+    ; Obj.repr Fw_extra.ba_set
+    ; Obj.repr Fw_extra.ba_set
+    ; Obj.repr Fw_extra.lxm_next
+    ; Obj.repr random_seed
+    ; Obj.repr Fw_extra.md5_string
+    ; Obj.repr Fw_extra.md5_bytes
+    ; Obj.repr Fw_extra.hexstring_of_float
     ]
   in
   let table = Array.make (List.length entries) (Obj.repr 0) in

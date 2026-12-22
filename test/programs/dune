@@ -960,3 +960,39 @@
  (targets sd_files_test.trace)
  (action
   (write-file sd_files_test.trace "")))
+
+(rule
+ (targets stdlib_fallbacks_test.byte)
+ (deps stdlib_fallbacks_test.ml)
+ (action
+  (run %{bin:ocamlc} -use-runtime %{dep:../../tools/i686/ocamlrund} %{deps} -o %{targets})))
+
+;; No trace (it runs standalone); the reference's output to compare with.
+
+(rule
+ (targets stdlib_fallbacks_test.trace)
+ (action
+  (write-file stdlib_fallbacks_test.trace "")))
+
+(rule
+ (targets stdlib_fallbacks_test.out)
+ (deps stdlib_fallbacks_test.byte)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   v=0
+   (with-stdout-to
+    %{targets}
+    (run %{dep:../../tools/i686/ocamlrund} ./stdlib_fallbacks_test.byte)))))
+
+
+(rule
+ (targets read_line_test.byte)
+ (deps read_line_test.ml)
+ (action
+  (run %{bin:ocamlc} -use-runtime %{dep:../../tools/i686/ocamlrund} %{deps} -o %{targets})))
+
+(rule
+ (targets read_line_test.trace)
+ (action
+  (write-file read_line_test.trace "")))

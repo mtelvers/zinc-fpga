@@ -21,6 +21,7 @@ module O = struct
     ; echo_data : 'a [@bits 8]
     ; value : 'a [@bits 32]
     ; interrupt : 'a (* Ctrl-C: a pulse *)
+    ; remaining : 'a [@bits 8] (* of a line handed over, the characters not read yet *)
     }
   [@@deriving hardcaml]
 end
@@ -144,6 +145,7 @@ let create ~clock ~clear ~enable ~key_valid ~key_byte ~take : _ O.t =
         ]
     ];
   { O.interrupt = interrupt.value
+  ; remaining = mux2 ready.value (length.value -: read_at.value) (zero 8)
   ; take_key
   ; echo_valid = echo_valid.value
   ; echo_data = echo_data.value

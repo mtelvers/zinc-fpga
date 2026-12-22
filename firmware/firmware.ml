@@ -9,5 +9,6 @@ external register : Obj.t array -> unit = "zinc_firmware_register"
    Image.create), so the stack must be as the program expects it, empty. *)
 let () =
   Fw_files.use_device { Fw_fat.read = Fw_sd.read_block; write = Fw_sd.write_block };
+  Fw_files.console_line := (fun () -> Fw_sd.io_read 0x0107);
   register (Fw_entries.table ())
 ;;

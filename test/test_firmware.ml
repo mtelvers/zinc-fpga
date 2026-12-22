@@ -286,5 +286,282 @@ let%expect_test "files on FAT32" =
   Stdio.printf "%b %b %b\n" (F.file_exists "moved.txt") (F.is_directory "dir") (F.is_regular_file "big.dat");
   ls "/";
   Stdio.Out_channel.write_all "fat32-after.img" ~data:(Bytes.to_string image);
-  [%expect {| |}]
+  [%expect {|
+    /: HELLO.TXT a_long_file_name.ml big.dat dir
+    "hello\n" "let x = 1\nlet y = 2\n" true
+    "inner\n" "39\n" 41
+    (("let x = 1") ("let y = 2") ())
+    after seek: x 4
+    cwd /dir/sub, true true
+    dir/sub:
+    "inner\n"
+    Sys_error "dir: Directory not empty"
+    Sys_error "nothing: No such file or directory"
+    Sys_error "dir: Is a directory"
+    Sys_error "dir: File exists"
+    false true true
+    /: HELLO.TXT a_long_file_name.ml big.dat dir
+    |}]
+;;
+
+(* Fw_misc against the C runtime. *)
+external c_floor : float -> float = "caml_floor_float"
+external c_ceil : float -> float = "caml_ceil_float"
+external c_trunc : float -> float = "caml_trunc_float"
+external c_round : float -> float = "caml_round_float"
+external c_copysign : float -> float -> float = "caml_copysign_float"
+external c_nextafter : float -> float -> float = "caml_nextafter_float"
+external c_signbit : float -> bool = "caml_signbit_float"
+external c_frexp : float -> float * int = "caml_frexp_float"
+external c_ldexp : float -> int -> float = "caml_ldexp_float"
+external c_fmod : float -> float -> float = "caml_fmod_float"
+external c_modf : float -> float * float = "caml_modf_float"
+external c_int64_of_float : float -> int64 = "caml_int64_of_float"
+external c_int64_to_float : int64 -> float = "caml_int64_to_float"
+external c_int32_to_float : int32 -> float = "caml_int32_to_float"
+external c_bytes_get32 : Bytes.t -> int -> int32 = "caml_bytes_get32"
+external c_bytes_get64 : Bytes.t -> int -> int64 = "caml_bytes_get64"
+external c_bytes_get16 : Bytes.t -> int -> int = "caml_bytes_get16"
+external c_int64_bswap : int64 -> int64 = "caml_int64_bswap"
+external c_int32_bswap : int32 -> int32 = "caml_int32_bswap"
+
+let%expect_test "Fw_misc" =
+  let module M = Zinc_firmware.Fw_misc in
+  let st = Random.State.make [| 17 |] in
+  let same a b =
+    Int64.equal (Int64.bits_of_float a) (Int64.bits_of_float b) || (Float.is_nan a && Float.is_nan b)
+  in
+  let wrong = ref 0
+  and total = ref 0 in
+  let check name ok =
+    Int.incr total;
+    if not ok
+    then (
+      Int.incr wrong;
+      if !wrong <= 12 then Stdio.printf "%s\n" name)
+  in
+  let specials =
+    [ 0.; -0.; 0.5; -0.5; 1.5; -2.5; 0.49999999999999994; 4503599627370495.5; 4503599627370496.;
+      Float.infinity; Float.neg_infinity; Float.nan; Float.max_value; Float.min_value; 5e-324;
+      -5e-324; 1e300; 9.2e18; -9.3e18; 2147483647.9; -2147483648.5 ]
+  in
+  let random_float () =
+    match Random.State.int st 4 with
+    | 0 -> List.nth_exn specials (Random.State.int st (List.length specials))
+    | 1 -> Int64.float_of_bits (Random.State.int64 st Int64.max_value) *. (if Random.State.bool st then 1. else -1.)
+    | 2 -> Random.State.float st 2000. -. 1000.
+    | _ -> Int64.float_of_bits (Random.State.int64 st 0x0010_0000_0000_0000L)
+  in
+  for _ = 1 to 20_000 do
+    let x = random_float ()
+    and y = random_float () in
+    let f1 name c m = check (Printf.sprintf "%s %h" name x) (same (c x) (m x)) in
+    f1 "floor" c_floor M.floor;
+    f1 "ceil" c_ceil M.ceil;
+    f1 "trunc" c_trunc M.trunc;
+    f1 "round" c_round M.round;
+    check (Printf.sprintf "copysign %h %h" x y) (same (c_copysign x y) (M.copysign x y));
+    check (Printf.sprintf "nextafter %h %h" x y) (same (c_nextafter x y) (M.nextafter x y));
+    check (Printf.sprintf "signbit %h" x) (Bool.equal (c_signbit x) (M.signbit x));
+    (let a, b = c_frexp x
+     and a', b' = M.frexp x in
+     check (Printf.sprintf "frexp %h" x) (same a a' && b = b'));
+    let n = Random.State.int st 2200 - 1100 in
+    check (Printf.sprintf "ldexp %h %d" x n) (same (c_ldexp x n) (M.ldexp x n));
+    let y' = if Random.State.bool st then y else Random.State.float st 10. +. 0.001 in
+    check (Printf.sprintf "fmod %h %h" x y') (same (c_fmod x y') (M.fmod x y'));
+    (let a, b = c_modf x
+     and a', b' = M.modf x in
+     check (Printf.sprintf "modf %h" x) (same a a' && same b b'));
+    if Float.is_finite x && Float.(abs x < 9.2e18)
+    then check (Printf.sprintf "int64_of_float %h" x) (Int64.equal (c_int64_of_float x) (M.int64_of_float x));
+    let v = Random.State.int64 st Int64.max_value in
+    let v = if Random.State.bool st then Int64.neg v else Int64.shift_right v (Random.State.int st 63) in
+    check (Printf.sprintf "int64_to_float %Ld" v) (same (c_int64_to_float v) (M.int64_to_float v));
+    let i32 = Random.State.int32 st Int32.max_value in
+    check "int32_to_float" (same (c_int32_to_float i32) (M.int32_to_float i32));
+    check "bswap" (Int64.equal (c_int64_bswap v) (M.int64_bswap v) && Int32.equal (c_int32_bswap i32) (M.int32_bswap i32));
+    let b = Bytes.init 12 ~f:(fun _ -> Char.of_int_exn (Random.State.int st 256)) in
+    let i = Random.State.int st 5 in
+    check "bytes get" (c_bytes_get16 b i = M.b16 b i && Int32.equal (c_bytes_get32 b i) (M.b32 b i) && Int64.equal (c_bytes_get64 b i) (M.b64 b i))
+  done;
+  (* Arrays of floats and others *)
+  let fa = Stdlib.Obj.repr [| 1.5; 2.5; 3.5 |] in
+  let ia = Stdlib.Obj.repr [| 1; 2; 3 |] in
+  let floats (a : Stdlib.Obj.t) : float array = Stdlib.Obj.obj a in
+  let ints (a : Stdlib.Obj.t) : int array = Stdlib.Obj.obj a in
+  Stdio.print_s
+    [%sexp
+      (floats (M.append fa fa) : float array)
+    , (ints (M.append ia ia) : int array)
+    , (floats (M.concat [ fa; M.sub fa 1 2 ]) : float array)
+    , (floats (M.make 2 (Stdlib.Obj.repr 7.25)) : float array)
+    , (Stdlib.Obj.obj (M.get fa 2) : float)
+    , (floats (M.of_uniform_array (Stdlib.Obj.repr [| Stdlib.Obj.repr 1.0; Stdlib.Obj.repr 2.0 |])) : float array)];
+  M.set fa 0 (Stdlib.Obj.repr 9.75);
+  M.blit fa 0 fa 1 2;
+  Stdio.print_s [%sexp (floats fa : float array)];
+  Stdio.printf "%d checked, %d wrong\n" !total !wrong;
+  [%expect {|
+    ((1.5 2.5 3.5 1.5 2.5 3.5) (1 2 3 1 2 3) (1.5 2.5 3.5 2.5 3.5) (7.25 7.25)
+     3.5 (1 2))
+    (9.75 9.75 2.5)
+    315611 checked, 0 wrong
+    |}]
+;;
+
+let%expect_test "the firmware's table: as many entries as Primitive.Firmware's" =
+  let text = Stdio.In_channel.read_all "../firmware/fw_entries.ml" in
+  let n =
+    List.length (String.substr_index_all text ~may_overlap:false ~pattern:"Obj.repr Fw_")
+    + List.length (String.substr_index_all text ~may_overlap:false ~pattern:"Obj.repr random_seed")
+  in
+  Stdio.printf "%d %d\n" n Zinc_isa.Primitive.Firmware.count;
+  [%expect {| 140 140 |}]
+;;
+
+(* Fw_libm against glibc: the worst error in ulps of each function. *)
+let%expect_test "Fw_libm" =
+  let module L = Zinc_firmware.Fw_libm in
+  let st = Random.State.make [| 23 |] in
+  let ulps a b =
+    if Float.is_nan a && Float.is_nan b
+    then 0.
+    else if Float.is_nan a || Float.is_nan b
+    then Float.infinity
+    else if Float.equal a b
+    then 0.
+    else (
+      let u = Float.abs (Float.one_ulp `Up (Float.abs b) -. Float.abs b) in
+      Float.abs (a -. b) /. u)
+  in
+  let arg kind =
+    match Random.State.int st 5 with
+    | 0 -> Random.State.float st 2. -. 1.
+    | 1 -> (Random.State.float st 20. -. 10.) *. kind
+    | 2 -> Float.of_string (Printf.sprintf "%de%d" (Random.State.int st 1000) (Random.State.int st 40 - 20))
+    | 3 -> Int64.float_of_bits (Random.State.int64 st Int64.max_value) *. (if Random.State.bool st then 1. else -1.)
+    | _ -> List.nth_exn [ 0.; -0.; 1.; -1.; 0.5; 2.; 10.; 1000.; 1e-300; 1e300; Float.infinity; Float.neg_infinity; Float.nan; 1e22; 3.14159; 710.; -745. ] (Random.State.int st 17)
+  in
+  let report name f g ?(kind = 1.) () =
+    let worst = ref 0.
+    and at = ref 0. in
+    for _ = 1 to 20_000 do
+      let x = arg kind in
+      let e = ulps (f x) (g x) in
+      if Float.(e > !worst)
+      then (
+        worst := e;
+        at := x)
+    done;
+    Stdio.printf "%-6s %.2f ulps (at %h)\n" name !worst !at
+  in
+  report "exp" L.exp Stdlib.Float.exp ~kind:70. ();
+  report "log" L.log Stdlib.Float.log ();
+  report "log10" L.log10 Stdlib.Float.log10 ();
+  report "log2" L.log2 Stdlib.Float.log2 ();
+  report "log1p" L.log1p Stdlib.Float.log1p ();
+  report "expm1" L.expm1 Stdlib.Float.expm1 ~kind:70. ();
+  report "exp2" L.exp2 Stdlib.Float.exp2 ~kind:100. ();
+  report "sin" L.sin Stdlib.Float.sin ~kind:1e8 ();
+  report "cos" L.cos Stdlib.Float.cos ~kind:1e8 ();
+  report "tan" L.tan Stdlib.Float.tan ~kind:1e8 ();
+  report "asin" L.asin Stdlib.Float.asin ();
+  report "acos" L.acos Stdlib.Float.acos ();
+  report "atan" L.atan Stdlib.Float.atan ();
+  report "sinh" L.sinh Stdlib.Float.sinh ~kind:70. ();
+  report "cosh" L.cosh Stdlib.Float.cosh ~kind:70. ();
+  report "tanh" L.tanh Stdlib.Float.tanh ();
+  report "asinh" L.asinh Stdlib.Float.asinh ();
+  report "acosh" L.acosh Stdlib.Float.acosh ();
+  report "atanh" L.atanh Stdlib.Float.atanh ();
+  report "cbrt" L.cbrt Stdlib.Float.cbrt ();
+  let worst2 name f g =
+    let worst = ref 0.
+    and at = ref (0., 0.) in
+    for _ = 1 to 20_000 do
+      let x = arg 1.
+      and y = arg 1. in
+      let e = ulps (f x y) (g x y) in
+      if Float.(e > !worst)
+      then (
+        worst := e;
+        at := x, y)
+    done;
+    Stdio.printf "%-6s %.2f ulps (at %h, %h)\n" name !worst (fst !at) (snd !at)
+  in
+  worst2 "atan2" L.atan2 Stdlib.Float.atan2;
+  worst2 "hypot" L.hypot Stdlib.Float.hypot;
+  worst2 "pow" L.pow Stdlib.Float.pow;
+  Stdio.print_s
+    [%sexp
+      (L.log10 1000. : float)
+    , (L.log2 8. : float)
+    , (L.exp 1. : float)
+    , (L.sin 1e22 : float)
+    , (L.pow (-8.) (1. /. 3.) : float)
+    , (L.pow 2. 0.5 : float)
+    , (L.cbrt 27. : float)];
+  [%expect {|
+    exp    1.00 ulps (at 0x1.2f0fd0e275432p+9)
+    log    1.00 ulps (at 0x1.72157d063cc74p-1)
+    log10  2.00 ulps (at 0x1.286179a9b5544p-1)
+    log2   1.00 ulps (at 0x1.b120f64c3f91p-1)
+    log1p  1.00 ulps (at 0x1.b5cb8bc8babc6p-1)
+    expm1  1.00 ulps (at 0x1p+0)
+    exp2   1.00 ulps (at -0x1.9f71187a8acfp+8)
+    sin    1.00 ulps (at -0x1.33e07e379132p+28)
+    cos    1.00 ulps (at -0x1.f216499a29a22p+28)
+    tan    2.00 ulps (at 0x1.7e54dd0e45578p-1)
+    asin   2.00 ulps (at -0x1.d4aecd472757ap-2)
+    acos   1.00 ulps (at -0x1.37e49d80baae7p-997)
+    atan   1.00 ulps (at -0x1.c274818e5310fp+2)
+    sinh   2.00 ulps (at 0x1.d95fe08d0608cp-2)
+    cosh   1.00 ulps (at -0x1.0a95e017dccf7p+8)
+    tanh   3.00 ulps (at 0x1.09ba5e353f7cfp-1)
+    asinh  1.00 ulps (at 0x1.560085e9b11fp+0)
+    acosh  1.00 ulps (at 0x1.77d65f19c8e18p+0)
+    atanh  1.00 ulps (at 0x1p-1)
+    cbrt   3.00 ulps (at 0x1.4e04e194935c1p-974)
+    atan2  1.00 ulps (at -0x1.634a2fefed84p-7, 0x1.2bcep+18)
+    hypot  1.00 ulps (at 0x1.0681e36e0a03ep+3, 0x1.921f9f01b866ep+1)
+    pow    1.00 ulps (at 0x1.1b6e1c6a4acap-2, 0x1.4aa893cc52e2p-3)
+    (3 3 2.7182818284590451 -0.85220084976718879 NAN 1.4142135623730951 3)
+    |}]
+;;
+
+external c_hexstring : float -> int -> char -> string = "caml_hexstring_of_float"
+
+let%expect_test "Fw_extra: MD5 and %h against C" =
+  let module E = Zinc_firmware.Fw_extra in
+  let st = Random.State.make [| 29 |] in
+  let wrong = ref 0
+  and total = ref 0 in
+  for n = 0 to 300 do
+    let s = String.init n ~f:(fun _ -> Char.of_int_exn (Random.State.int st 256)) in
+    Int.incr total;
+    if not (String.equal (Stdlib.Digest.string s) (E.md5_string s 0 n))
+    then (
+      Int.incr wrong;
+      if !wrong <= 3 then Stdio.printf "md5 of %d bytes\n" n)
+  done;
+  for _ = 1 to 20_000 do
+    let x =
+      match Random.State.int st 3 with
+      | 0 -> Int64.float_of_bits (Random.State.int64 st Int64.max_value)
+      | 1 -> Int64.float_of_bits (Random.State.int64 st 0x0010_0000_0000_0000L)
+      | _ -> List.nth_exn [ 0.; -0.; 1.; -1.5; Float.infinity; Float.neg_infinity; Float.nan; 0.1; 1e300 ] (Random.State.int st 9)
+    in
+    let prec = Random.State.int st 16 - 2 in
+    let style = List.nth_exn [ '-'; '+'; ' ' ] (Random.State.int st 3) in
+    Int.incr total;
+    let want = c_hexstring x prec style
+    and got = E.hexstring_of_float x prec (Char.to_int style) in
+    if not (String.equal want got)
+    then (
+      Int.incr wrong;
+      if !wrong <= 5 then Stdio.printf "%h %d %c: %S vs C %S\n" x prec style got want)
+  done;
+  Stdio.printf "%d checked, %d wrong\n" !total !wrong;
+  [%expect {| 20301 checked, 0 wrong |}]
 ;;

@@ -447,7 +447,7 @@ module Static = struct
   (* With firmware: a code pointer to each entry's stub (at most
      [firmware_slots]). *)
   let firmware_stubs = code_top + 1
-  let firmware_slots = 64
+  let firmware_slots = 256
 
   (* Without a host (the core's standalone input), a primitive the core
      can't do raises the exception the image builder made for it here,
@@ -541,6 +541,105 @@ let fallbacks =
   ; "caml_sys_read_directory", 1
   ; "caml_sys_getcwd", 1
   ; "caml_sys_chdir", 1
+  ; (* firmware/fw_misc.ml *)
+    "caml_floor_float", 1
+  ; "caml_ceil_float", 1
+  ; "caml_trunc_float", 1
+  ; "caml_round_float", 1
+  ; "caml_copysign_float", 2
+  ; "caml_nextafter_float", 2
+  ; "caml_signbit_float", 1
+  ; "caml_frexp_float", 1
+  ; "caml_ldexp_float", 2
+  ; "caml_fmod_float", 2
+  ; "caml_modf_float", 1
+  ; "caml_int64_of_float", 1
+  ; "caml_int64_to_float", 1
+  ; "caml_int32_of_float", 1
+  ; "caml_int32_to_float", 1
+  ; "caml_nativeint_of_float", 1
+  ; "caml_nativeint_to_float", 1
+  ; "caml_string_get16", 2
+  ; "caml_string_get32", 2
+  ; "caml_string_get64", 2
+  ; "caml_bytes_get16", 2
+  ; "caml_bytes_get32", 2
+  ; "caml_bytes_get64", 2
+  ; "caml_bytes_set16", 3
+  ; "caml_bytes_set32", 3
+  ; "caml_bytes_set64", 3
+  ; "caml_bswap16", 1
+  ; "caml_int32_bswap", 1
+  ; "caml_int64_bswap", 1
+  ; "caml_nativeint_bswap", 1
+  ; "caml_array_get", 2
+  ; "caml_array_unsafe_get", 2
+  ; "caml_array_set", 3
+  ; "caml_array_unsafe_set", 3
+  ; "caml_make_vect", 2
+  ; "caml_array_make", 2
+  ; "caml_floatarray_make", 2
+  ; "caml_array_create_float", 1
+  ; "caml_array_sub", 3
+  ; "caml_array_fill", 4
+  ; "caml_array_blit", 5
+  ; "caml_array_append", 2
+  ; "caml_array_concat", 1
+  ; "caml_array_of_uniform_array", 1
+  ; "caml_floatarray_get", 2
+  ; "caml_floatarray_set", 3
+  ; "caml_floatarray_unsafe_get", 2
+  ; "caml_floatarray_unsafe_set", 3
+  ; "caml_floatarray_blit", 5
+  ; "caml_floatarray_fill", 4
+  ; "caml_floatarray_sub", 3
+  ; "caml_floatarray_append", 2
+  ; "caml_floatarray_concat", 1
+  ; "caml_gc_stat", 1
+  ; "caml_gc_quick_stat", 1
+  ; "caml_gc_counters", 1
+  ; "caml_gc_full_major", 1
+  ; "caml_gc_major", 1
+  ; "caml_gc_minor", 1
+  ; "caml_gc_compaction", 1
+  ; "caml_gc_minor_words", 1
+  ; "caml_final_register", 2
+  ; "caml_final_register_called_without_value", 2
+  ; "caml_final_release", 1
+  ; (* firmware/fw_libm.ml *)
+    "caml_exp_float", 1
+  ; "caml_log_float", 1
+  ; "caml_log10_float", 1
+  ; "caml_log2_float", 1
+  ; "caml_log1p_float", 1
+  ; "caml_expm1_float", 1
+  ; "caml_exp2_float", 1
+  ; "caml_sin_float", 1
+  ; "caml_cos_float", 1
+  ; "caml_tan_float", 1
+  ; "caml_asin_float", 1
+  ; "caml_acos_float", 1
+  ; "caml_atan_float", 1
+  ; "caml_atan2_float", 2
+  ; "caml_sinh_float", 1
+  ; "caml_cosh_float", 1
+  ; "caml_tanh_float", 1
+  ; "caml_asinh_float", 1
+  ; "caml_acosh_float", 1
+  ; "caml_atanh_float", 1
+  ; "caml_hypot_float", 2
+  ; "caml_cbrt_float", 1
+  ; "caml_power_float", 2
+  ; (* firmware/fw_extra.ml *)
+    "caml_ba_get_1", 2
+  ; "caml_ba_unsafe_get_1", 2
+  ; "caml_ba_set_1", 3
+  ; "caml_ba_unsafe_set_1", 3
+  ; "caml_lxm_next", 1
+  ; "caml_sys_random_seed", 1
+  ; "caml_md5_string", 3
+  ; "caml_md5_bytes", 3
+  ; "caml_hexstring_of_float", 3
   ]
 ;;
 

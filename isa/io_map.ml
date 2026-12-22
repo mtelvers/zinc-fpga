@@ -19,6 +19,10 @@
            of a line ended with Enter, or 0
    0x0106  tty colour: the terminal's colour and background (as a cell's
            bits 15-8), light grey on black at reset
+   0x0107  tty line: while stdio is 1, how many characters of a line ended
+           with Enter are still to be read (its newline included), or 0
+           until one is (read only; for input_line, which looks before it
+           reads)
    0x0200  keyboard: read the next byte from the keyboard (PS/2 scan code
            set 2) as 0x100 + byte, or 0 if there's none
    0x0300  SD card control: write bit 0 to select the card, bit 1 for the
@@ -54,6 +58,7 @@ let stdio = 0x0103
 let tty = 0x0104
 let tty_in = 0x0105
 let tty_colour = 0x0106
+let tty_line = 0x0107
 let keyboard = 0x0200
 let sd_control = 0x0300
 let sd_data = 0x0301

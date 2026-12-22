@@ -386,6 +386,71 @@ let%expect_test "sd_files: files on the SD card's FAT32, standalone (firmware)" 
     |}]
 ;;
 
+let%expect_test "stdlib fallbacks: Random, maths, bytes, float arrays, Digest, %h, standalone" =
+  let t =
+    Lockstep.run
+      ~max_cycles:60_000_000
+      ~layout:Zinc_isa.Layout.ddr
+      ~environment:(environment "stdlib_fallbacks_test")
+      ~firmware:"../firmware/firmware.byte"
+      ~standalone:true
+      ~byte:"programs/stdlib_fallbacks_test.byte"
+      ~trace:"programs/stdlib_fallbacks_test.trace"
+      ()
+  in
+  Stdio.print_s [%sexp (t.outcome : Lockstep.outcome)];
+  (* as the console shows it: 80 columns *)
+  let rec wrap l = if String.length l <= 80 then [ l ] else String.prefix l 80 :: wrap (String.drop_prefix l 80) in
+  let reference =
+    String.split_lines (Stdio.In_channel.read_all "programs/stdlib_fallbacks_test.out") |> List.concat_map ~f:wrap
+  in
+  List.iter t.console ~f:(Stdio.printf "console|%s\n");
+  Stdio.printf "same as the reference: %b\n" ([%equal: string list] t.console reference);
+  [%expect {|
+    (Standalone_halted (steps 17885))
+    console|864 320 147 296 351 386
+    console|0.584 false
+    console|2 -2 3 -3 1.5
+    console|0.841470984807897 -0.416146836547142 2.71828182845905 2.30258509299405 0.4636476
+    console|09000806
+    console|1.4142135623731 0.00316227766016838 3
+    console|1000000000000000 -123 123456789012.0
+    console|513 100992003 807060504030201
+    console|ABCD
+    console|1.5,1.5,1.5,2.5,3.5
+    console|7 1.5
+    console|9.75 4
+    console|a2004f37730b9445670a738fa0fc9ee5
+    console|0x1p+0 0x1.999999999999ap-4 -0x1.ep+1
+    console|gc true
+    console|done
+    same as the reference: true
+    |}]
+;;
+
+let%expect_test "read_line on the console, standalone (firmware's scan_line)" =
+  let t =
+    Lockstep.run
+      ~max_cycles:20_000_000
+      ~layout:Zinc_isa.Layout.ddr
+      ~environment:(environment "read_line_test")
+      ~firmware:"../firmware/firmware.byte"
+      ~standalone:true
+      ~keyboard:"hello world\nsecond\n"
+      ~byte:"programs/read_line_test.byte"
+      ~trace:"programs/read_line_test.trace"
+      ()
+  in
+  Stdio.print_s [%sexp (t.outcome : Lockstep.outcome)];
+  List.iter t.console ~f:(Stdio.printf "console|%s\n");
+  [%expect {|
+    (Standalone_halted (steps 626))
+    console|hello world
+    console|second
+    console|got [hello world] [second]
+    |}]
+;;
+
 let%expect_test "firmware: caml_int64_format by the firmware" =
   let t =
     Lockstep.run

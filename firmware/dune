@@ -3,7 +3,7 @@
 
 (library
  (name zinc_firmware)
- (modules fw_int64 fw_lexing fw_float fw_ints fw_signals fw_fat fw_files))
+ (modules fw_int64 fw_lexing fw_float fw_ints fw_signals fw_fat fw_files fw_misc fw_libm fw_extra))
 
 (rule
  (targets prims.txt)
@@ -16,9 +16,9 @@
 
 (rule
  (targets firmware.byte)
- (deps fw_int64.ml fw_lexing.ml fw_float.ml fw_ints.ml fw_signals.ml fw_sd.ml fw_fat.ml fw_files.ml fw_entries.ml firmware.ml prims.txt)
+ (deps fw_int64.ml fw_lexing.ml fw_float.ml fw_ints.ml fw_signals.ml fw_sd.ml fw_fat.ml fw_files.ml fw_misc.ml fw_libm.ml fw_extra.ml fw_entries.ml firmware.ml prims.txt)
  (action
-  (run %{bin:ocamlc} -use-prims prims.txt fw_int64.ml fw_lexing.ml fw_float.ml fw_ints.ml fw_signals.ml fw_sd.ml fw_fat.ml fw_files.ml fw_entries.ml firmware.ml -o firmware.byte)))
+  (run %{bin:ocamlc} -use-prims prims.txt fw_int64.ml fw_lexing.ml fw_float.ml fw_ints.ml fw_signals.ml fw_sd.ml fw_fat.ml fw_files.ml fw_misc.ml fw_libm.ml fw_extra.ml fw_entries.ml firmware.ml -o firmware.byte)))
 
 ; The firmware with 31-bit ints, as the core has them: under tools/i686's
 ; ocamlrun, against its C primitives.
@@ -29,11 +29,13 @@
   fw_int64.ml
   fw_float.ml
   fw_ints.ml
+  fw_misc.ml
+  fw_libm.ml
   check31.ml
   %{project_root}/tools/i686/ocamlrun)
  (action
   (progn
-   (run %{bin:ocamlc} fw_int64.ml fw_float.ml fw_ints.ml check31.ml -o check31.byte)
+   (run %{bin:ocamlc} fw_int64.ml fw_float.ml fw_ints.ml fw_misc.ml fw_libm.ml check31.ml -o check31.byte)
    (with-stdout-to
     check31.out
     (run %{project_root}/tools/i686/ocamlrun ./check31.byte)))))
