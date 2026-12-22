@@ -15,7 +15,13 @@ report_utilization -file $outdir/utilization_synth.rpt
 
 opt_design
 place_design
+# Physical optimisation (replication, retiming of critical nets): the design
+# is near the clock's limit, and small changes move it either side.
+phys_opt_design
 route_design
+if {[get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]] < 0} {
+  phys_opt_design
+}
 
 report_utilization -file $outdir/utilization.rpt
 report_timing_summary -file $outdir/timing.rpt
