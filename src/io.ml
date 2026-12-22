@@ -22,6 +22,8 @@ module I = struct
     ; eth : 'a Ethernet.I.t [@rtlprefix "eth_"]
     ; stdio_set : 'a (* from the host: the stdio register <- [stdio_value] *)
     ; stdio_value : 'a
+    ; inject_valid : 'a (* from the host: a byte as if from the keyboard *)
+    ; inject_byte : 'a [@bits 8]
     }
   [@@deriving hardcaml]
 end
@@ -72,8 +74,8 @@ let create ?(ps2_idle_cycles = 100_000) ~clock ~clear (core : _ Core.O.t) (i : _
       ~capacity:64
       ~clock
       ~clear
-      ~wr:key.valid
-      ~d:key.data
+      ~wr:(key.valid |: i.inject_valid)
+      ~d:(mux2 key.valid key.data i.inject_byte)
       ~rd:take_key
       ()
   in

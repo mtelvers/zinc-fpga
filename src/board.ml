@@ -16,7 +16,9 @@
         exception [data] instead; with [address] 2, run the call again with
         [data] heap words reserved; with [address] 3, don't finish but set
         the core's global data pointer to [data] (caml_realloc_global);
-        with [address] 4, collect, then run the call again (Gc.full_major)
+        with [address] 4, collect, then run the call again (Gc.full_major); 5,
+        Ctrl-C (Sys.Break); 6, the byte [data] as if from the keyboard; 7,
+        the core standalone ([data] 1) or not, kept while the host talks
    'M'  read data word [address]                  -> 4 bytes
    'B'  read [data] data words from [address]     -> 4 bytes each (1..65535)
    'S'  status                                      -> 42 bytes:
@@ -295,6 +297,10 @@ let create_with
      ('T'), kept across the boot again that follows: bit 31 set, 30
      uncaught, 29 unimplemented, 28 out of memory, 23-0 the pc. *)
   let host_interrupt = Variable.wire ~default:gnd in
+  (* For testing without a keyboard ('K' 6, 'R' 8): a key's byte from the
+     host, and standalone kept while the host talks to the board. *)
+  let inject = Variable.wire ~default:gnd in
+  let standalone_hold = reg 1 in
   let last_stop = reg 32 in
   let stdio_force = Variable.wire ~default:gnd in
   let sw0 = Signal.reg spec (Signal.reg spec i.sw0) in
@@ -391,6 +397,8 @@ let create_with
       ; eth = { crs_dv = i.eth_crsdv; rxd = i.eth_rxd; rx_er = i.eth_rxerr }
       ; stdio_set = stdio_set.value
       ; stdio_value = lsb data |: stdio_force.value
+      ; inject_valid = inject.value
+      ; inject_byte = sel_bottom data 8
       }
   in
   io_rdata <== io.rdata;
@@ -465,7 +473,9 @@ let create_with
          disarms it, and any later one ends standalone running. *)
       if_
         uart_rx.valid
-        [ when_ (autoboot.value ==:. 0) [ autoboot <--. 2 ]; standalone <--. 0 ]
+        [ when_ (autoboot.value ==:. 0) [ autoboot <--. 2 ]
+        ; when_ ~:(standalone_hold.value) [ standalone <--. 0 ]
+        ]
         [ when_
             ((autoboot.value ==:. 0)
              &: ddr_ready
@@ -598,6 +608,9 @@ let create_with
                         ; of_int ~width:3 3, [ host_set_globals <-- vdd ]
                         ; of_int ~width:3 4, [ host_collect <-- vdd ]
                         ; of_int ~width:3 5, [ host_interrupt <-- vdd ]
+                        ; of_int ~width:3 6, [ inject <-- vdd ]
+                        ; ( of_int ~width:3 7
+                          , [ standalone_hold <-- lsb data; standalone <-- lsb data ] )
                         ]
                     ]
                     @ done_ )

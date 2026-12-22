@@ -96,6 +96,11 @@ let host_collect = packet 'K' ~address:4 ~data:0
 (* Ctrl-C: as the board's keyboard's (no reply). *)
 let interrupt = packet 'K' ~address:5 ~data:0
 
+(* For tests without a keyboard: a byte as if from it (a scan code); and
+   the core standalone (no host) while the host still talks to the board. *)
+let key code = packet 'K' ~address:6 ~data:code
+let hold_standalone on = packet 'K' ~address:7 ~data:(Bool.to_int on)
+
 (* Why the last standalone run stopped (before the board booted again):
    None if none has; else (uncaught, unimplemented, out of memory, pc). *)
 let last_stop link =

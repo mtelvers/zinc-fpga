@@ -202,6 +202,8 @@ let run
           ; eth = { crs_dv = Signal.gnd; rxd = Signal.zero 2; rx_er = Signal.gnd }
           ; stdio_set = Signal.gnd
           ; stdio_value = Signal.gnd
+          ; inject_valid = Signal.gnd
+          ; inject_byte = Signal.zero 8
           }
         in
         Signal.(io_rdata <== io.rdata);

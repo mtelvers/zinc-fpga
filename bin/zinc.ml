@@ -567,6 +567,30 @@ let status () =
       ((v lsr 30) land 1))
 ;;
 
+(* For testing a standalone board without its keyboard: [text] typed (as
+   scan codes, Zinc_isa.Keymap; '\003' is Ctrl-C), standalone kept. *)
+let type_keys text =
+  with_board (fun link _ ->
+    link.send (Protocol.hold_standalone true);
+    let send codes =
+      List.iter codes ~f:(fun c ->
+        link.send (Protocol.key c);
+        Unix.sleepf 0.005)
+    in
+    String.iter text ~f:(fun ch ->
+      if Char.equal ch '\003'
+      then send [ 0x14; 0x21; 0xF0; 0x21; 0xF0; 0x14 ]
+      else (
+        match
+          List.find Zinc_isa.Keymap.keys ~f:(fun (_, p, s) -> Char.equal p ch || Char.equal s ch)
+        with
+        | None -> failwith (Printf.sprintf "type: no key for %C" ch)
+        | Some (code, plain, _) ->
+          if Char.equal plain ch
+          then send [ code; 0xF0; code ]
+          else send [ 0x12; code; 0xF0; code; 0xF0; 0x12 ])))
+;;
+
 (* For debugging the host-less boot: 'L' as soon as the DDR2 is ready, as
    the board's own boot does, and how long the answer takes. *)
 let sd_load_early () =
@@ -603,6 +627,8 @@ let () =
   match List.tl_exn (Array.to_list (Sys.get_argv ())) with
   | [ "ping" ] -> ping ()
   | [ "status" ] -> status ()
+  | [ "type"; text ] -> type_keys (Stdlib.Scanf.unescaped text)
+  | [ "hold"; on ] -> with_board (fun link _ -> link.send (Protocol.hold_standalone (String.equal on "1")))
   | [ "sd-load-early" ] -> sd_load_early ()
   | [ "image"; byte; out ] ->
     Stdio.Out_channel.write_all out ~data:(Protocol.sd_image (build ~layout:Layout.ddr byte))
