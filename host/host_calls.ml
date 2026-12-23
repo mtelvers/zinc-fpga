@@ -1550,7 +1550,8 @@ let run_primitive ~(output : output) ~environment ~system ?image c name (args : 
     return unit
   | "caml_format_int" -> return (string c (format_int (string_value c (arg 0)) (iarg 1)))
   (* Arrays (generic: float arrays are flat) and blocks *)
-  | "caml_array_make" | "caml_make_vect" ->
+  (* caml_floatarray_make (Float.Array.make): its init is always a float *)
+  | "caml_array_make" | "caml_make_vect" | "caml_floatarray_make" ->
     let n = iarg 0
     and init = arg 1 in
     if n = 0
