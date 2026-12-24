@@ -3,6 +3,11 @@
 external read : int -> int = "zinc_io_read"
 external write : int -> int -> unit = "zinc_io_write"
 
+(* A register read [len] times into [b] from [ofs] (the low byte each
+   time); written [len] times from it. In the core, a byte a cycle or so. *)
+external read_bytes : int -> Bytes.t -> int -> int -> unit = "zinc_io_read_bytes"
+external write_bytes : int -> Bytes.t -> int -> int -> unit = "zinc_io_write_bytes"
+
 let id = 0x0000
 let scratch = 0x0001
 let id_value = 0x5A1C

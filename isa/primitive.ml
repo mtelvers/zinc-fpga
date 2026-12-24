@@ -402,11 +402,15 @@ module Device = struct
   type t =
     | Io_read (* address -> value *)
     | Io_write (* address, value -> unit *)
+    | Io_read_bytes (* address, bytes, offset, length -> unit: [length] reads *)
+    | Io_write_bytes (* address, bytes, offset, length -> unit: [length] writes *)
   [@@deriving compare, enumerate, equal, sexp_of]
 
   let name = function
     | Io_read -> "zinc_io_read"
     | Io_write -> "zinc_io_write"
+    | Io_read_bytes -> "zinc_io_read_bytes"
+    | Io_write_bytes -> "zinc_io_write_bytes"
   ;;
 
   let base = 512

@@ -267,6 +267,9 @@ module State = struct
     | Fadd_n
     | Fadd_old
     | Bas_v
+    | Iob_ofs
+    | Iob_len
+    | Blit_io_got
     | Bag_id
     | Bag_kind
     | Bag_len
@@ -825,6 +828,10 @@ let create
   let ch_fd = reg () in
   let fr_pos = reg () in
   let bl_input = flag () in
+  (* A device register as the blit's source (bl_io_in) or destination. *)
+  let bl_io_in = flag () in
+  let bl_io_out = flag () in
+  let bl_io_reg = reg () in
   let bl_n = reg () in
   (* How many stack words a byte copy pops at the end (beyond accu). *)
   let bl_pop = reg () in
@@ -2021,6 +2028,16 @@ let create
               ; p_b <-- stk
               ; data_raddr <-- sp.value +:. 1
               ; sm.set_next Ch_ofs
+              ]
+            @@ elif
+              ((arg ==:. Primitive.Device.id Io_read_bytes) |: (arg ==:. Primitive.Device.id Io_write_bytes))
+              (* (address, bytes, ofs, len) *)
+              [ bl_io_reg <-- long_val accu.value
+              ; bl_io_in <-- (arg ==:. Primitive.Device.id Io_read_bytes)
+              ; bl_io_out <-- (arg ==:. Primitive.Device.id Io_write_bytes)
+              ; p_b <-- stk
+              ; data_raddr <-- sp.value +:. 1
+              ; sm.set_next Iob_ofs
               ]
             @@ elif
               (arg ==:. Primitive.id Array_fill)
@@ -3658,14 +3675,56 @@ let create
                     bl_input.value
                     (* A file read (Fr_last): how many bytes, three arguments. *)
                     ([ accu <-- val_long bl_n.value; sp <-- sp.value +:. 3; bl_input <--. 0 ] @ next 2)
-                    ([ accu <-- val_unit; sp <-- sp.value +: bl_pop.value ] @ next 2)
+                    ([ accu <-- val_unit
+                     ; sp <-- sp.value +: bl_pop.value
+                     ; bl_io_in <--. 0
+                     ; bl_io_out <--. 0
+                     ]
+                     @ next 2)
                 ]
                 [ if_
                     bl_words.value
                     [ data_raddr <-- bl_src.value; sm.set_next Wblit_word ]
-                    (bs_take ~down:bl_down.value ~ret:Blit_loop (fun b ->
-                       [ byte_value <-- b; data_raddr <-- word_of bl_dst.value; sm.set_next Blit_dst_word ]))
+                    [ if_
+                        bl_io_in.value
+                        [ io_re <-- vdd
+                        ; io_addr <-- sel_bottom bl_io_reg.value 16
+                        ; sm.set_next Blit_io_got
+                        ]
+                        [ if_
+                            bl_io_out.value
+                            (bs_take ~ret:Blit_loop (fun b ->
+                               [ io_we <-- vdd
+                               ; io_addr <-- sel_bottom bl_io_reg.value 16
+                               ; io_wdata <-- uresize b w
+                               ; bl_len <-- bl_len.value -:. 1
+                               ]))
+                            (bs_take ~down:bl_down.value ~ret:Blit_loop (fun b ->
+                               [ byte_value <-- b
+                               ; data_raddr <-- word_of bl_dst.value
+                               ; sm.set_next Blit_dst_word
+                               ]))
+                        ]
+                    ]
                 ]
+            ] )
+        ; ( Blit_io_got
+          , [ byte_value <-- sel_bottom i.io_rdata 8
+            ; data_raddr <-- word_of bl_dst.value
+            ; sm.set_next Blit_dst_word
+            ] )
+        ; (* zinc_io_read/write_bytes: the offset and length, then the
+             blit's loop with the register for one end. *)
+          ( Iob_ofs
+          , [ p_b <-- p_b.value +: long_val data_q; data_raddr <-- sp.value +:. 2; sm.set_next Iob_len ] )
+        ; ( Iob_len
+          , [ bl_len <-- long_val data_q
+            ; bl_pop <--. 3
+            ; bl_down <--. 0
+            ; bl_words <--. 0
+            ; bl_dst <-- p_b.value
+            ; bl_src <-- p_b.value
+            ; sm.set_next Blit_loop
             ] )
         ; ( Wblit_word
           , let step r = mux2 bl_down.value (r -:. 1) (r +:. 1) in

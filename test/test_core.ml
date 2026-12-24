@@ -52,10 +52,11 @@ let%expect_test "io: zinc_io_read and zinc_io_write on the test registers" =
   let t = run "io_test" in
   Stdio.print_s [%sexp (Lockstep.main_module t () : Heap.value)];
   [%expect {|
-    ((Matched (steps 35)) (t.cycles 135))
+    ((Matched (steps 75)) (t.cycles 307))
     (Block (tag 0)
      (fields
-      ((Int 23068) (Int 0) (Int 42) (Int -7) (Int -1073741824) (Int 23068))))
+      ((Int 23068) (Int 0) (Int 42) (Int -7) (Int -1073741824) (Int 23068)
+       (String abAAAAqhi) (String abAAAAqhi) (Int 104))))
     |}]
 ;;
 

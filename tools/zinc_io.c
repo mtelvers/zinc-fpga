@@ -27,3 +27,19 @@ CAMLprim value zinc_io_write(value address, value v)
     zinc_io_scratch_value = Long_val(v);
   return Val_unit;
 }
+
+/* A register read [len] times into bytes from [ofs], and written from them:
+   the core does these in a loop (a frame to or from the MAC, say). */
+CAMLprim value zinc_io_read_bytes(value address, value b, value ofs, value len)
+{
+  for (intnat k = 0; k < Long_val(len); k++)
+    Bytes_val(b)[Long_val(ofs) + k] = (unsigned char)Long_val(zinc_io_read(address));
+  return Val_unit;
+}
+
+CAMLprim value zinc_io_write_bytes(value address, value b, value ofs, value len)
+{
+  for (intnat k = 0; k < Long_val(len); k++)
+    zinc_io_write(address, Val_long(Bytes_val(b)[Long_val(ofs) + k]));
+  return Val_unit;
+}

@@ -71,10 +71,8 @@ let receive () =
   match Io.read Io.eth_rx with
   | 0 -> None
   | v ->
-    let n = v land 0xFFFF in
-    for i = 0 to n - 1 do
-      Bytes.unsafe_set rx i (Char.unsafe_chr (Io.read Io.eth_rx_data))
-    done;
+    let n = min (v land 0xFFFF) (Bytes.length rx) in
+    Io.read_bytes Io.eth_rx_data rx 0 n;
     Io.write Io.eth_rx 0;
     Some n
 ;;
@@ -83,9 +81,7 @@ let send n =
   while Io.read Io.eth_tx <> 0 do
     ()
   done;
-  for i = 0 to n - 1 do
-    Io.write Io.eth_tx_data (get8 tx i)
-  done;
+  Io.write_bytes Io.eth_tx_data tx 0 n;
   Io.write Io.eth_tx n
 ;;
 
