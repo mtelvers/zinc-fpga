@@ -153,6 +153,9 @@ type t =
   | Zinc_store_int
   | Zinc_pointer
   | Zinc_address
+  | Ba_get_1
+  | Ba_unsafe_get_1
+  | Atomic_exchange_field
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
@@ -284,6 +287,9 @@ let name = function
   | Zinc_store_int -> "zinc_store_int"
   | Zinc_pointer -> "zinc_pointer"
   | Zinc_address -> "zinc_address"
+  | Ba_get_1 -> "caml_ba_get_1"
+  | Ba_unsafe_get_1 -> "caml_ba_unsafe_get_1"
+  | Atomic_exchange_field -> "caml_atomic_exchange_field"
 ;;
 
 let id t = Option.value_exn (List.findi all ~f:(fun _ p -> equal p t)) |> fst

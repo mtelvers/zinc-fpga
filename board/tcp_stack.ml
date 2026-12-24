@@ -2,31 +2,38 @@
    backend, eio/): listening for connections, and on each a byte stream
    each way with flow control, retransmission (go-back-N from the oldest
    unacknowledged byte, after [rto] seconds) and closing either way. Out of
-   order segments are dropped (the peer sends them again). Passive opens
-   only for now.
+   order segments are dropped (the peer sends them again). Connections
+   both ways: listened for, and opened (once ARP gives the next hop's MAC).
+   A connection is given up after [give_up] seconds without a word while
+   something of ours waits for an answer; an idle one is kept.
 
    [poll] takes the frames received (Net, which answers ARP and pings),
    sends what's due and runs the timers; anything that changes a
    connection or a listener wakes its waiters. Sequence numbers have 32
    bits, more than ZINC's ints: they're Int64s; the rest counts from each
-   side's initial number. *)
+   side's initial number.
+
+   The poll also hands UDP datagrams to the handlers for their ports (the
+   DNS client, Dns). *)
 
 let mss = 1400
 let buffer_size = 65535
 let rto = 1.0
 let give_up = 60.0
+let connect_timeout = 20.0
 
 type state =
+  | Syn_sent
   | Syn_received
   | Established
   | Closed
 
 type conn =
   { peer : string
-  ; peer_mac : string
+  ; mutable peer_mac : string (* "" until ARP answers *)
   ; peer_port : int
   ; port : int
-  ; irs : int64 (* the peer's initial sequence number *)
+  ; mutable irs : int64 (* the peer's initial sequence number *)
   ; iss : int64 (* ours *)
   ; mutable state : state
   ; (* Receiving: the bytes in order so far, those not read yet. *)
@@ -47,6 +54,7 @@ type conn =
   ; mutable heard_at : float
   ; mutable reset : bool
   ; mutable waiters : (unit -> unit) list
+  ; opened_at : float
   }
 
 type listener =
@@ -170,6 +178,33 @@ let forget c =
 
 let finished c = c.fin_acked && c.peer_fin
 
+let new_conn ~peer ~peer_mac ~peer_port ~port ~irs ~window state =
+  { peer
+  ; peer_mac
+  ; peer_port
+  ; port
+  ; irs
+  ; iss = Int64.of_int (Random.bits ())
+  ; state
+  ; rx = Buffer.create 1024
+  ; rx_read = 0
+  ; received = 0
+  ; peer_fin = false
+  ; tx = Buffer.create 1024
+  ; una = 0
+  ; next = 0
+  ; fin_wanted = false
+  ; fin_sent = false
+  ; fin_acked = false
+  ; peer_window = window
+  ; sent_at = now ()
+  ; heard_at = now ()
+  ; reset = false
+  ; waiters = []
+  ; opened_at = now ()
+  }
+;;
+
 (* {1 Receiving segments} *)
 
 let segment_received ~src ~src_mac ~offset ~length =
@@ -192,29 +227,8 @@ let segment_received ~src ~src_mac ~offset ~length =
       | None -> ()
       | Some _ ->
         let c =
-          { peer = src
-          ; peer_mac = src_mac
-          ; peer_port = src_port
-          ; port = dst_port
-          ; irs = seq
-          ; iss = Int64.of_int (Random.bits ())
-          ; state = Syn_received
-          ; rx = Buffer.create 1024
-          ; rx_read = 0
-          ; received = 0
-          ; peer_fin = false
-          ; tx = Buffer.create 1024
-          ; una = 0
-          ; next = 0
-          ; fin_wanted = false
-          ; fin_sent = false
-          ; fin_acked = false
-          ; peer_window = window
-          ; sent_at = now ()
-          ; heard_at = now ()
-          ; reset = false
-          ; waiters = []
-          }
+          new_conn ~peer:src ~peer_mac:src_mac ~peer_port:src_port ~port:dst_port ~irs:seq ~window
+            Syn_received
         in
         connections := c :: !connections;
         segment c ~seq:c.iss ~flags:(syn lor ack))
@@ -222,8 +236,21 @@ let segment_received ~src ~src_mac ~offset ~length =
     c.reset <- true;
     forget c
   | Some c when flags land syn <> 0 ->
-    (* Their SYN again (our SYN-ACK lost): again. *)
-    if c.state = Syn_received then segment c ~seq:c.iss ~flags:(syn lor ack)
+    if c.state = Syn_sent && flags land ack <> 0 && sdiff ack_number c.iss = 1
+    then (
+      (* Our SYN answered: open. *)
+      c.irs <- seq;
+      c.state <- Established;
+      c.peer_window <- window;
+      c.heard_at <- now ();
+      send_ack c;
+      wake c)
+    else if c.state = Syn_received
+    then (* Their SYN again (our SYN-ACK lost): again. *)
+      segment c ~seq:c.iss ~flags:(syn lor ack)
+    else if c.state = Established
+    then (* Our ACK of their SYN-ACK lost: again. *)
+      send_ack c
   | Some c ->
     c.heard_at <- now ();
     c.peer_window <- window;
@@ -277,6 +304,22 @@ let listen port =
   let l = { lport = port; backlog = Queue.create (); lwaiters = []; open_ = true } in
   listeners := l :: !listeners;
   l
+;;
+
+(* Open a connection to [peer] (4 bytes) [port]: Syn_sent, then
+   Established, or Closed (reset: refused; else no answer in
+   [connect_timeout] seconds). *)
+let next_port = ref 0
+
+let connect peer peer_port =
+  if !next_port = 0 then next_port := 49152 + Random.int 16000;
+  let port = !next_port in
+  next_port := if port >= 65000 then 49152 else port + 1;
+  let peer_mac = Option.value (Net.mac_of peer) ~default:"" in
+  let c = new_conn ~peer ~peer_mac ~peer_port ~port ~irs:0L ~window:mss Syn_sent in
+  connections := c :: !connections;
+  if peer_mac = "" then Net.arp_request peer else segment c ~seq:c.iss ~flags:syn;
+  c
 ;;
 
 let close_listener l =
@@ -340,6 +383,20 @@ let close c = shutdown_send c
 
 (* {1 The loop's work} *)
 
+(* UDP handlers, by local port: given the source, its port, and the
+   payload's place in Net.rx. *)
+let udp_handlers : (int * (src:string -> src_port:int -> offset:int -> length:int -> unit)) list ref =
+  ref []
+;;
+
+(* Whether something of ours waits for an answer. *)
+let outstanding c =
+  match c.state with
+  | Syn_sent | Syn_received -> true
+  | Established -> c.next > c.una || (c.fin_sent && not c.fin_acked)
+  | Closed -> false
+;;
+
 let poll () =
   let rec frames k =
     if k > 0
@@ -349,6 +406,10 @@ let poll () =
       | Some n ->
         (match Net.handle n with
          | Net.Tcp { src; src_mac; offset; length } -> segment_received ~src ~src_mac ~offset ~length
+         | Net.Udp { src; src_port; dst_port; offset; length } ->
+           (match List.assoc_opt dst_port !udp_handlers with
+            | Some f -> f ~src ~src_port ~offset ~length
+            | None -> ())
          | _ -> ());
         frames (k - 1))
   in
@@ -356,13 +417,30 @@ let poll () =
   let t = now () in
   List.iter
     (fun c ->
-      if t -. c.heard_at > give_up
+      if c.state = Syn_sent && c.peer_mac = ""
       then (
-        c.reset <- true;
+        (* ARP may have answered: the SYN now. *)
+        match Net.mac_of c.peer with
+        | Some m ->
+          c.peer_mac <- m;
+          segment c ~seq:c.iss ~flags:syn;
+          c.sent_at <- t
+        | None -> ());
+      if c.state = Syn_sent && t -. c.opened_at > connect_timeout
+      then forget c
+      else if t -. c.heard_at > give_up && (outstanding c || c.fin_acked)
+      then (
+        c.reset <- not c.fin_acked;
         forget c)
       else if t -. c.sent_at > rto
       then (
         match c.state with
+        | Syn_sent ->
+          (match Net.mac_of c.peer with
+           | Some m when c.peer_mac = "" -> c.peer_mac <- m
+           | _ -> ());
+          if c.peer_mac = "" then Net.arp_request c.peer else segment c ~seq:c.iss ~flags:syn;
+          c.sent_at <- t
         | Syn_received ->
           segment c ~seq:c.iss ~flags:(syn lor ack);
           c.sent_at <- t

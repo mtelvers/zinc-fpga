@@ -10,3 +10,9 @@
  (modules hello_cohttp)
  (modes byte)
  (libraries eio_zinc cohttp-eio))
+
+(executable
+ (name hello_client)
+ (modules hello_client)
+ (modes byte)
+ (libraries eio_zinc cohttp-eio))

@@ -417,7 +417,7 @@ let%expect_test "the firmware's table: as many entries as Primitive.Firmware's" 
     + List.length (String.substr_index_all text ~may_overlap:false ~pattern:"Obj.repr random_seed")
   in
   Stdio.printf "%d %d\n" n Zinc_isa.Primitive.Firmware.count;
-  [%expect {| 185 185 |}]
+  [%expect {| 188 188 |}]
 ;;
 
 (* Fw_libm against glibc: the worst error in ulps of each function. *)

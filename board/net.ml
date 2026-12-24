@@ -12,6 +12,7 @@ let broadcast_mac = "\xff\xff\xff\xff\xff\xff"
 let ip = ref "\000\000\000\000"
 let netmask = ref "\000\000\000\000"
 let router = ref "\000\000\000\000"
+let dns_server = ref "\000\000\000\000"
 
 let string_of_ip a =
   Printf.sprintf "%d.%d.%d.%d" (Char.code a.[0]) (Char.code a.[1]) (Char.code a.[2]) (Char.code a.[3])
@@ -129,6 +130,46 @@ let udp ~src ~dst ~src_port ~dst_port ~payload =
   send (42 + payload)
 ;;
 
+(* {1 ARP: addresses' MACs} *)
+
+let arp_cache : (string * string) list ref = ref []
+
+let learn address m =
+  arp_cache := (address, m) :: List.filter (fun (a, _) -> not (String.equal a address)) !arp_cache
+;;
+
+(* Where a packet for [address] goes first: itself on our subnet, else the
+   router. *)
+let next_hop address =
+  let on_link =
+    let rec go i =
+      i = 4
+      || (Char.code address.[i] land Char.code !netmask.[i] = Char.code !ip.[i] land Char.code !netmask.[i]
+          && go (i + 1))
+    in
+    go 0
+  in
+  if on_link then address else !router
+;;
+
+(* The MAC for [address] if known (through [next_hop]). *)
+let mac_of address = List.assoc_opt (next_hop address) !arp_cache
+
+(* Ask who has [address]'s next hop. *)
+let arp_request address =
+  ethernet ~dst:broadcast_mac ~ethertype:ethertype_arp;
+  set16 tx 14 1;
+  set16 tx 16 ethertype_ipv4;
+  set8 tx 18 6;
+  set8 tx 19 4;
+  set16 tx 20 1;
+  put tx 22 mac;
+  put tx 28 !ip;
+  put tx 32 "\000\000\000\000\000\000";
+  put tx 38 (next_hop address);
+  send 42
+;;
+
 (* Answer what needs answering in the frame in [rx]: ARP requests for our
    address, and pings. Return the frame's kind for the caller. *)
 type frame =
@@ -155,12 +196,18 @@ let handle n =
   then Other
   else (
     let ethertype = get16 rx 12 in
-    if ethertype = ethertype_arp
+    if ethertype = ethertype_arp && n >= 42 && get16 rx 20 = 2
+    then (
+      (* A reply: remembered. *)
+      learn (sub rx 28 4) (sub rx 22 6);
+      Arp)
+    else if ethertype = ethertype_arp
        && n >= 42
        && get16 rx 20 = 1
        && String.equal (sub rx 38 4) !ip
        && !ip <> "\000\000\000\000"
     then (
+      learn (sub rx 28 4) (sub rx 22 6);
       (* An ARP request for our address: reply. *)
       let sender_mac = sub rx 22 6
       and sender_ip = sub rx 28 4 in
@@ -302,7 +349,8 @@ let dhcp ?(tries = 4) () =
        | Some (address, options) ->
          ip := address;
          Option.iter (fun m -> netmask := m) (List.assoc_opt 1 options);
-         Option.iter (fun r -> router := String.sub r 0 4) (List.assoc_opt 3 options))
+         Option.iter (fun r -> router := String.sub r 0 4) (List.assoc_opt 3 options);
+         Option.iter (fun d -> dns_server := String.sub d 0 4) (List.assoc_opt 6 options))
   in
   Random.self_init ();
   filter ();

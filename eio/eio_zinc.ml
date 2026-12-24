@@ -207,17 +207,73 @@ module Network = struct
     | `Unix _ -> invalid_arg "Eio_zinc: no Unix sockets"
   ;;
 
-  let connect () ~bind_to:_ ~options:_ ~sw:_ _ = failwith "Eio_zinc: connect (not yet)"
+  let connect () ~bind_to:_ ~options:_ ~sw (addr : Eio.Net.Sockaddr.stream) =
+    match addr with
+    | `Unix _ -> invalid_arg "Eio_zinc: no Unix sockets"
+    | `Tcp (ip, port) ->
+      let ip = (ip :> string) in
+      if String.length ip <> 4 then invalid_arg "Eio_zinc: no IPv6";
+      let c = Tcp_stack.connect ip port in
+      let rec opened () =
+        match c.state with
+        | Tcp_stack.Established -> ()
+        | Closed ->
+          raise
+            (Eio.Net.err
+               (Connection_failure (if c.reset then Refused Reset else Timeout)))
+        | Syn_sent | Syn_received ->
+          await (Tcp_stack.on_change c);
+          opened ()
+      in
+      (try opened () with
+       | ex ->
+         if c.state <> Closed then Tcp_stack.close c;
+         raise ex);
+      Eio.Switch.on_release sw (fun () -> Tcp_stack.close c);
+      Eio.Resource.T (c, stream_handler)
+  ;;
   let datagram_socket () ~reuse_addr:_ ~reuse_port:_ ~sw:_ _ = failwith "Eio_zinc: UDP (not yet)"
 
-  (* Dotted quads only: no DNS yet. *)
+  (* A name's IPv4 addresses from DNS: asked up to 4 times, a second
+     apart. *)
+  let resolve name =
+    let rec ask k =
+      if k = 0
+      then []
+      else (
+        let q = Dns.query name in
+        await (fun wake ->
+          Dns.on_answer q wake;
+          sched.sleepers <- (now () +. 1.0, wake) :: sched.sleepers);
+        match q.answer with
+        | Dns.Addresses a -> a
+        | Pending ->
+          Dns.cancel q;
+          ask (k - 1))
+    in
+    ask 4
+  ;;
+
   let getaddrinfo () ~service host =
-    match String.split_on_char '.' host |> List.map int_of_string with
-    | [ a; b; c; d ] when List.for_all (fun x -> x >= 0 && x < 256) [ a; b; c; d ] ->
-      let ip = Eio.Net.Ipaddr.of_raw (String.init 4 (fun i -> Char.chr (List.nth [ a; b; c; d ] i))) in
-      let port = try int_of_string service with _ -> if service = "http" then 80 else 0 in
-      [ `Tcp (ip, port) ]
-    | _ | (exception _) -> []
+    let port =
+      match service with
+      | "http" -> 80
+      | "https" -> 443
+      | s -> (try int_of_string s with _ -> 0)
+    in
+    let quad =
+      match String.split_on_char '.' host |> List.map int_of_string with
+      | [ a; b; c; d ] as l when List.for_all (fun x -> x >= 0 && x < 256) l ->
+        Some (String.init 4 (fun i -> Char.chr (List.nth [ a; b; c; d ] i)))
+      | _ | (exception _) -> None
+    in
+    let addresses =
+      match quad with
+      | Some a -> [ a ]
+      | None when host = "localhost" -> [ !Net.ip ]
+      | None -> resolve host
+    in
+    List.map (fun a -> `Tcp (Eio.Net.Ipaddr.of_raw a, port)) addresses
   ;;
 
   let getnameinfo () _ = failwith "Eio_zinc: getnameinfo"

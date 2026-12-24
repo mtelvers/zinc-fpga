@@ -9,7 +9,7 @@
 
 (library
  (name zinc_board)
- (modules io console keyboard sd fat net tcp tcp_stack)
+ (modules io console keyboard sd fat net tcp tcp_stack dns)
  (foreign_stubs
   (language c)
   (names zinc_io))

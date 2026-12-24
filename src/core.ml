@@ -267,6 +267,11 @@ module State = struct
     | Fadd_n
     | Fadd_old
     | Bas_v
+    | Bag_id
+    | Bag_kind
+    | Bag_len
+    | Xchg_v
+    | Xchg_old
     | Bas_id
     | Bas_kind
     | Bas_len
@@ -1776,6 +1781,10 @@ let create
         , [ if_ (is_static arg) (static_answer ~arg ~n:2)
             @@ elif (is_float arg) (float_start ~arg ~stk)
             @@ elif
+                 (is_primitive arg Primitive.[ Ba_get_1; Ba_unsafe_get_1 ])
+                 (* (ba, i): bytes (uint8, char) here, the rest the host's. *)
+                 [ p_a <-- long_val stk; data_raddr <-- word_of accu.value; sm.set_next Bag_id ]
+            @@ elif
                  (arg ==:. Primitive.id Ba_blit)
                  (* (src, dst): each resolved to its data's byte address
                     (a view's parent's, plus its offset); src's bytes. *)
@@ -1967,6 +1976,13 @@ let create
                  [ p_a <-- word_of accu.value +: long_val stk
                  ; data_raddr <-- sp.value +:. 1
                  ; sm.set_next Fadd_n
+                 ]
+            @@ elif
+                 (arg ==:. Primitive.id Atomic_exchange_field)
+                 (* (obj, i, v): the old value. *)
+                 [ p_a <-- word_of accu.value +: long_val stk
+                 ; data_raddr <-- sp.value +:. 1
+                 ; sm.set_next Xchg_v
                  ]
             @@ elif
                  (is_primitive arg Primitive.[ Ba_set_1; Ba_unsafe_set_1 ])
@@ -4904,6 +4920,37 @@ let create
             ; data_raddr <-- word_of accu.value
             ; sm.set_next Bas_id
             ] )
+        ; ( Bag_id
+          , [ if_
+                (data_q ==:. Layout.custom_bigarray)
+                [ data_raddr <-- word_of accu.value +:. 1; sm.set_next Bag_kind ]
+                (host_call ~nargs:(of_int ~width:w 2) ~length:2)
+            ] )
+        ; ( Bag_kind
+          , let k = long_val data_q in
+            [ if_
+                ((k ==:. 3) |: (k ==:. 12))
+                [ data_raddr <-- word_of accu.value +:. 3; sm.set_next Bag_len ]
+                (host_call ~nargs:(of_int ~width:w 2) ~length:2)
+            ] )
+        ; ( Bag_len
+          , let address = accu.value +:. 16 +: p_a.value in
+            [ if_
+                (p_a.value <: long_val data_q)
+                (load_late (word_of address)
+                 @ [ byte_lane <-- sel_bottom address 2
+                   ; load_byte <--. 1
+                   ; sp <-- sp.value +:. 1
+                   ; pc <-- pc.value +:. 2
+                   ])
+                (host_call ~nargs:(of_int ~width:w 2) ~length:2)
+            ] )
+        ; ( Xchg_v
+          , [ p_b <-- data_q; data_raddr <-- p_a.value; sm.set_next Xchg_old ] )
+        ; ( Xchg_old
+          , write p_a.value p_b.value
+            @ [ accu <-- data_q; sp <-- sp.value +:. 2 ]
+            @ next 2 )
         ; ( Bas_id
           , [ if_
                 (data_q ==:. Layout.custom_bigarray)

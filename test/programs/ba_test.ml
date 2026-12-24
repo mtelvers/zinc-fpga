@@ -36,5 +36,22 @@ let () =
    | exception Invalid_argument m -> print_endline m);
   let f = Array1.create char fortran_layout 5 in
   Array1.fill f 'f';
-  print_endline (String.init 2 (fun k -> Array1.get (Array1.sub f 2 2) (k + 1)))
+  print_endline (String.init 2 (fun k -> Array1.get (Array1.sub f 2 2) (k + 1)));
+  (* Gets in the core: uint8 and char; int8 (signed) the host's. *)
+  let u = Array1.create int8_unsigned c_layout 3 in
+  let n = Array1.create int8_signed c_layout 3 in
+  for k = 0 to 2 do
+    Array1.set u k (250 + k);
+    Array1.set n k (-k - 1)
+  done;
+  Printf.printf "%d %d %d %d %d\n" (Array1.get u 0) (Array1.get u 2) (Array1.unsafe_get u 1) (Array1.get n 0) (Array1.get n 2);
+  (match Array1.get u 3 with
+   | _ -> print_endline "no"
+   | exception Invalid_argument m -> print_endline m);
+  (match Array1.get u (-1) with
+   | _ -> print_endline "no"
+   | exception Invalid_argument m -> print_endline m);
+  let r = Atomic.make "first" in
+  let old = Atomic.exchange r "second" in
+  Printf.printf "%s %s\n" old (Atomic.get r)
 ;;
