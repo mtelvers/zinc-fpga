@@ -7,6 +7,16 @@ open Zinc_board
 
 let fetch ~sw client url =
   let t = Sys.time () in
+  let p0 = !Eio_zinc.poll_time and n0 = !Eio_zinc.polls in
+  let d0 = Io.read Io.eth_dropped and r0 = Io.read Io.eth_received in
+  Fun.protect ~finally:(fun () ->
+    Printf.printf
+      "  polling: %.2f s in %d polls; frames %d, dropped %d\n%!"
+      (!Eio_zinc.poll_time -. p0)
+      (!Eio_zinc.polls - n0)
+      (Io.read Io.eth_received - r0)
+      (Io.read Io.eth_dropped - d0))
+  @@ fun () ->
   match Cohttp_eio.Client.get ~sw client (Uri.of_string url) with
   | resp, body ->
     let page = Eio.Buf_read.(parse_exn take_all) body ~max_size:max_int in

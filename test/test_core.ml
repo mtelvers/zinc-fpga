@@ -83,7 +83,7 @@ let%expect_test "tags: ocamllex with position memory, and an empty token (firmwa
   let t = run ~layout:Zinc_isa.Layout.ddr ~firmware:true "tags_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 6091)) (t.cycles 161014))
+    ((Matched (steps 6091)) (t.cycles 160940))
     output: "ab=12 x=3 cd=456 word ef=7 \nempty: lexing: empty token\n", host calls: 23
     |}]
 ;;
@@ -146,7 +146,7 @@ let%expect_test "conv: format_int, int_of_string (firmware), Bigarray creation" 
   let t = run ~layout:Zinc_isa.Layout.ddr ~firmware:true "conv_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 8298)) (t.cycles 230411))
+    ((Matched (steps 8298)) (t.cycles 230337))
     output: "0 7 -42 1000000000 1073741823 -1073741824 123456\n-17|   42|ff|-1234|BEEF|10|2147483647|7fffffff|17777777777|7|0\n123 -45 6 1000 1073741823 -1073741824 F 31 F F F\n5 z 3 77 2 0\n", host calls: 23
     |}]
 ;;
@@ -296,7 +296,7 @@ let%expect_test "fmt_small: float strings by the firmware" =
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   Stdio.print_s [%sexp (t.host_primitives : string list)];
   [%expect {|
-    ((Matched (steps 546)) (t.cycles 231134))
+    ((Matched (steps 546)) (t.cycles 231060))
     output: "1.5\n0.0025\n", host calls: 8
     (caml_ml_output caml_ml_output_char caml_ml_flush)
     |}]
@@ -341,7 +341,7 @@ let%expect_test "break: Ctrl-C (typed) raises Sys.Break (firmware's zinc_break)"
   Stdio.print_s [%sexp (t.outcome : Lockstep.outcome)];
   List.iter t.console ~f:(Stdio.printf "console|%s\n");
   [%expect {|
-    (Standalone_halted (steps 565466))
+    (Standalone_halted (steps 565490))
     console|Break out of a loop
     console|Break out of a recursion
     console|done
@@ -469,7 +469,7 @@ let%expect_test "break after reading a line: Ctrl-C, no Return after it" =
   Stdio.print_s [%sexp (t.outcome : Lockstep.outcome)];
   List.iter t.console ~f:(Stdio.printf "console|%s\n");
   [%expect {|
-    (Standalone_halted (steps 316314))
+    (Standalone_halted (steps 316342))
     console|go
     console|read
     console|Break
@@ -521,13 +521,13 @@ let%expect_test "break: Ctrl-C held down (repeats, back to back and 10 ms apart)
   run "\001\001\003\003\003\003\003\003";
   run "\001\001\003\001\003\001\003\001\003\001\003\001\003";
   [%expect {|
-    (Uncaught_exception (steps 313623))
+    (Uncaught_exception (steps 313651))
     console|Interrupted 1
     console|Interrupted 2
     console|Interrupted 3
     console|Interrupted 4
     console|Interrupted 5
-    (Standalone_halted (steps 313708))
+    (Standalone_halted (steps 313732))
     console|Interrupted 1
     console|Interrupted 2
     console|Interrupted 3
@@ -562,7 +562,7 @@ let%expect_test "edit: the toplevel's editor, a file saved on the SD card" =
   Stdio.print_s [%sexp (t.outcome : Lockstep.outcome)];
   List.iter t.console ~f:(Stdio.printf "console|%s\n");
   [%expect {|
-    (Standalone_halted (steps 830236))
+    (Standalone_halted (steps 830257))
     console|let x = 1
     console|let y = x + 2
     console|hello.ml
@@ -854,7 +854,7 @@ let%expect_test "effects_test with firmware: fibres made and continuations taken
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   Stdio.print_s [%sexp (t.host_primitives : string list)];
   [%expect {|
-    ((Matched (steps 47091)) (t.cycles 356731))
+    ((Matched (steps 47091)) (t.cycles 356657))
     output: "counter: 15\nreturned 9\nraised Effects_test.Boom(7)\nreturned 99\nnested: 12\ndiscontinue: 42\nunhandled Get\nreturned 5\nalready resumed\nshallow: 16\ngenerated: 51200\nfibers: 1275\n", host calls: 47
     (caml_ml_output caml_ml_output_char caml_ml_flush zinc_store_int
      caml_array_unsafe_set)
@@ -882,7 +882,7 @@ let%expect_test "calc_test: ocamlyacc (host) and ocamllex (firmware) automata, f
   in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 16204)) (t.cycles 416466))
+    ((Matched (steps 16204)) (t.cycles 418536))
     output: "7 9 -2 \n42 80 0 \nparse error\n5 \n", host calls: 140
     |}]
 ;;

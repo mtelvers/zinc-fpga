@@ -16,3 +16,9 @@
  (modules hello_client)
  (modes byte)
  (libraries eio_zinc cohttp-eio))
+
+(executable
+ (name bench_bytes)
+ (modules bench_bytes)
+ (modes byte)
+ (libraries eio cstruct))

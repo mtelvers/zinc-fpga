@@ -8,6 +8,11 @@ let served = ref 0
 let handler _conn req _body =
   incr served;
   let path = Http.Request.resource req in
+  if path = "/big"
+  then
+    (* 64 KB, for timing. *)
+    Cohttp_eio.Server.respond_string ~status:`OK ~body:(String.init 65536 (fun i -> Char.chr (97 + (i mod 26)))) ()
+  else (
   Console.output_string (Printf.sprintf "%s %s\n" (Http.Method.to_string (Http.Request.meth req)) path);
   let body =
     Printf.sprintf
@@ -24,7 +29,7 @@ let handler _conn req _body =
     ~headers:(Http.Header.of_list [ "content-type", "text/html; charset=utf-8" ])
     ~status:`OK
     ~body
-    ()
+    ())
 ;;
 
 let () =

@@ -14,20 +14,11 @@ let data (ba : Obj.t) =
 let get block at = Fw_misc.byte block at
 let raw (block : Obj.t) : Bytes.t = Obj.obj block
 
-(* memmove from [n] bytes of [get_src] to [set_dst], indices from 0. *)
-let move ~src ~dst n ~overlapping =
-  if overlapping
-  then
-    for k = n - 1 downto 0 do
-      dst k (src k)
-    done
-  else
-    for k = 0 to n - 1 do
-      dst k (src k)
-    done
-;;
-
-let same_block a b = a == b
+(* The core's byte copy (memmove) and fill, given any block and a byte
+   offset in it: a bigstring's data is inline, at [Fw_extra.data_byte]. The
+   callers have checked the bounds. *)
+external blit_raw : Obj.t -> int -> Obj.t -> int -> int -> unit = "caml_blit_bytes"
+external fill_raw : Obj.t -> int -> int -> char -> unit = "caml_fill_bytes"
 
 (* {1 bigstringaf} *)
 
@@ -35,19 +26,14 @@ let bigstringaf_blit_to_bytes (ba : Obj.t) (src_off : int) (dst : Bytes.t) (dst_
   : unit
   =
   let b, at = data ba in
-  for k = 0 to len - 1 do
-    Bytes.unsafe_set dst (dst_off + k) (Char.unsafe_chr (get b (at + src_off + k)))
-  done
+  blit_raw b (at + src_off) (Obj.repr dst) dst_off len
 ;;
 
 let bigstringaf_blit_from_bytes (src : Bytes.t) (src_off : int) (ba : Obj.t) (dst_off : int) (len : int)
   : unit
   =
   let b, at = data ba in
-  let r = raw b in
-  for k = 0 to len - 1 do
-    Bytes.unsafe_set r (at + dst_off + k) (Bytes.unsafe_get src (src_off + k))
-  done
+  blit_raw (Obj.repr src) src_off b (at + dst_off) len
 ;;
 
 let bigstringaf_blit_to_bigstring (src : Obj.t) (src_off : int) (dst : Obj.t) (dst_off : int) (len : int)
@@ -55,12 +41,7 @@ let bigstringaf_blit_to_bigstring (src : Obj.t) (src_off : int) (dst : Obj.t) (d
   =
   let sb, sat = data src
   and db, dat = data dst in
-  let r = raw db in
-  move
-    ~src:(fun k -> get sb (sat + src_off + k))
-    ~dst:(fun k v -> Fw_misc.put r (dat + dst_off + k) v)
-    len
-    ~overlapping:(same_block sb db && sat + src_off < dat + dst_off)
+  blit_raw sb (sat + src_off) db (dat + dst_off) len
 ;;
 
 let memcmp n f =
@@ -118,10 +99,7 @@ let caml_compare_bigstring (a : Obj.t) (a_off : int) (b : Obj.t) (b_off : int) (
 
 let caml_fill_bigstring (ba : Obj.t) (off : int) (len : int) (v : int) : unit =
   let b, at = data ba in
-  let r = raw b in
-  for k = 0 to len - 1 do
-    Fw_misc.put r (at + off + k) v
-  done
+  fill_raw b (at + off) len (Char.unsafe_chr (v land 0xFF))
 ;;
 
 (* The data's byte address: the block's word address (an int) times 4,

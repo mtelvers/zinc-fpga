@@ -37,8 +37,15 @@ let wake_sleepers t =
     List.iter (fun (_, wake) -> wake ()) due)
 ;;
 
+(* Time spent polling the network, for reports. *)
+let poll_time = ref 0.0
+let polls = ref 0
+
 let poll t =
+  let t0 = Sys.time () in
   Tcp_stack.poll ();
+  poll_time := !poll_time +. (Sys.time () -. t0);
+  incr polls;
   wake_sleepers t
 ;;
 
@@ -235,16 +242,22 @@ module Network = struct
   let datagram_socket () ~reuse_addr:_ ~reuse_port:_ ~sw:_ _ = failwith "Eio_zinc: UDP (not yet)"
 
   (* A name's IPv4 addresses from DNS: asked up to 4 times, a second
-     apart. *)
+     apart; a query waiting for ARP goes again after 50 ms (20 times at
+     most) without counting. *)
   let resolve name =
+    let arp_waits = ref 20 in
     let rec ask k =
       if k = 0
       then []
       else (
+        let arp = Net.mac_of !Net.dns_server = None && !arp_waits > 0 in
+        if arp then decr arp_waits;
         let q = Dns.query name in
+        let wait = if arp then 0.05 else 1.0 in
+        let k = if arp then k + 1 else k in
         await (fun wake ->
           Dns.on_answer q wake;
-          sched.sleepers <- (now () +. 1.0, wake) :: sched.sleepers);
+          sched.sleepers <- (now () +. wait, wake) :: sched.sleepers);
         match q.answer with
         | Dns.Addresses a -> a
         | Pending ->

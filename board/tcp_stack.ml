@@ -2,7 +2,7 @@
    backend, eio/): listening for connections, and on each a byte stream
    each way with flow control, retransmission (go-back-N from the oldest
    unacknowledged byte, after [rto] seconds) and closing either way. Out of
-   order segments are dropped (the peer sends them again). Connections
+   order segments are kept (up to 16) until the gap is filled. Connections
    both ways: listened for, and opened (once ARP gives the next hop's MAC).
    A connection is given up after [give_up] seconds without a word while
    something of ours waits for an answer; an idle one is kept.
@@ -18,6 +18,12 @@
 
 let mss = 1400
 let buffer_size = 65535
+
+(* The window we offer: no more than the MAC's receive slots (8) hold, as
+   frames come faster than the core takes them; and the segment size we
+   ask for (without it the peer assumes 536). *)
+let max_window = 7 * 1460
+let our_mss = 1460
 let rto = 1.0
 let give_up = 60.0
 let connect_timeout = 20.0
@@ -41,10 +47,12 @@ type conn =
   ; mutable rx_read : int (* of rx, read already *)
   ; mutable received : int
   ; mutable peer_fin : bool
+  ; mutable ahead : (int * string * bool) list (* out of order: offset, data, FIN *)
   ; (* Sending: from the oldest unacknowledged byte (offset [una]), what's
        still to be acknowledged or sent. Offsets count data bytes from 0. *)
     tx : Buffer.t
   ; mutable una : int
+  ; mutable tx_start : int (* the offset of tx's first byte (<= una) *)
   ; mutable next : int (* offset of the next byte to send *)
   ; mutable fin_wanted : bool
   ; mutable fin_sent : bool
@@ -113,7 +121,9 @@ let on_accept l f = l.lwaiters <- f :: l.lwaiters
 
 (* {1 Sending segments} *)
 
-let rx_window c = max 0 (buffer_size - (Buffer.length c.rx - c.rx_read))
+let tx_end c = c.tx_start + Buffer.length c.tx
+
+let rx_window c = max 0 (min max_window (buffer_size - (Buffer.length c.rx - c.rx_read)))
 
 (* Our sequence number for data offset [at]: after the SYN. *)
 let seq_of c at = plus c.iss (1 + at)
@@ -129,12 +139,19 @@ let segment ?(data_length = 0) c ~seq ~flags =
   Net.set16 Net.tx (t + 2) c.peer_port;
   set32 Net.tx (t + 4) seq;
   set32 Net.tx (t + 8) (if flags land ack <> 0 then ack_of c else 0L);
-  Net.set8 Net.tx (t + 12) (5 lsl 4);
+  (* A SYN carries our MSS (an option: 4 more header bytes; no data). *)
+  let header = if flags land syn <> 0 then 24 else 20 in
+  Net.set8 Net.tx (t + 12) ((header / 4) lsl 4);
+  if header = 24
+  then (
+    Net.set8 Net.tx (t + 20) 2;
+    Net.set8 Net.tx (t + 21) 4;
+    Net.set16 Net.tx (t + 22) our_mss);
   Net.set8 Net.tx (t + 13) flags;
   Net.set16 Net.tx (t + 14) (min 0xFFFF (rx_window c));
   Net.set16 Net.tx (t + 16) 0;
   Net.set16 Net.tx (t + 18) 0;
-  let length = 20 + data_length in
+  let length = header + data_length in
   Net.ipv4 ~src:!Net.ip ~dst:c.peer ~protocol:6 ~payload:length;
   let pseudo =
     Net.get16 Net.tx 26 + Net.get16 Net.tx 28 + Net.get16 Net.tx 30 + Net.get16 Net.tx 32 + 6 + length
@@ -150,12 +167,12 @@ let send_ack c = segment c ~seq:(seq_of c c.next) ~flags:ack
 let output c =
   if c.state = Established
   then (
-    let buffered = c.una + Buffer.length c.tx in
+    let buffered = tx_end c in
     let limit = c.una + max 1 c.peer_window in
     let sent = ref false in
     while c.next < buffered && c.next < limit do
       let n = min mss (min (buffered - c.next) (limit - c.next)) in
-      Bytes.blit_string (Buffer.sub c.tx (c.next - c.una) n) 0 Net.tx 54 n;
+      Buffer.blit c.tx (c.next - c.tx_start) Net.tx 54 n;
       segment c ~seq:(seq_of c c.next) ~flags:(ack lor psh) ~data_length:n;
       c.next <- c.next + n;
       sent := true
@@ -190,8 +207,10 @@ let new_conn ~peer ~peer_mac ~peer_port ~port ~irs ~window state =
   ; rx_read = 0
   ; received = 0
   ; peer_fin = false
+  ; ahead = []
   ; tx = Buffer.create 1024
   ; una = 0
+  ; tx_start = 0
   ; next = 0
   ; fin_wanted = false
   ; fin_sent = false
@@ -206,6 +225,37 @@ let new_conn ~peer ~peer_mac ~peer_port ~port ~irs ~window state =
 ;;
 
 (* {1 Receiving segments} *)
+
+(* Take data at offset [at] if it reaches the next byte expected (the part
+   not had already); and a FIN after it. *)
+let accept c at payload fin_flag =
+  let len = String.length payload in
+  if c.peer_fin || at > c.received || at + len < c.received
+  then false
+  else (
+    let skip = c.received - at in
+    if len > skip
+    then (
+      Buffer.add_substring c.rx payload skip (len - skip);
+      c.received <- at + len);
+    if fin_flag then c.peer_fin <- true;
+    true)
+;;
+
+(* Then whatever was waiting ahead and now fits. *)
+let rec drain c =
+  let progressed = ref false in
+  c.ahead
+  <- List.filter
+       (fun (at, payload, fin_flag) ->
+         if accept c at payload fin_flag
+         then (
+           progressed := true;
+           false)
+         else at + String.length payload > c.received)
+       c.ahead;
+  if !progressed then drain c
+;;
 
 let segment_received ~src ~src_mac ~offset ~length =
   let b = Net.rx in
@@ -266,33 +316,39 @@ let segment_received ~src ~src_mac ~offset ~length =
           Queue.push c l.backlog;
           wake_listener l
         | None -> forget c);
-      let data_acked = min (acked - 1) (c.una + Buffer.length c.tx) in
+      let data_acked = min (acked - 1) (tx_end c) in
       if data_acked > c.una
       then (
-        let drop = data_acked - c.una in
-        let rest = Buffer.sub c.tx drop (Buffer.length c.tx - drop) in
-        Buffer.clear c.tx;
-        Buffer.add_string c.tx rest;
         c.una <- data_acked;
         if c.next < c.una then c.next <- c.una;
+        (* The acknowledged bytes dropped now and then, not on each ACK. *)
+        let drop = c.una - c.tx_start in
+        if drop > 16384 || drop = Buffer.length c.tx
+        then (
+          let rest = Buffer.sub c.tx drop (Buffer.length c.tx - drop) in
+          Buffer.clear c.tx;
+          Buffer.add_string c.tx rest;
+          c.tx_start <- c.una);
         wake c);
-      if c.fin_sent && acked >= 1 + c.una + Buffer.length c.tx + 1 && Buffer.length c.tx = 0
+      if c.fin_sent && acked >= 1 + tx_end c + 1 && c.una = tx_end c
       then (
         c.fin_acked <- true;
         wake c));
     if c.state = Established
     then (
       let at = sdiff seq c.irs - 1 in
-      let in_order = at = c.received && not c.peer_fin in
-      if in_order && data_length > 0 && rx_window c >= data_length
+      let fin_flag = flags land fin <> 0 in
+      if (not c.peer_fin) && (data_length > 0 || fin_flag) && rx_window c >= data_length
       then (
-        Buffer.add_string c.rx (Bytes.sub_string b data data_length);
-        c.received <- c.received + data_length;
-        wake c);
-      if in_order && flags land fin <> 0 && (data_length = 0 || at + data_length = c.received)
-      then (
-        c.peer_fin <- true;
-        wake c);
+        let payload = if data_length > 0 then Bytes.sub_string b data data_length else "" in
+        if accept c at payload fin_flag
+        then (
+          drain c;
+          wake c)
+        else if at > c.received
+                && List.length c.ahead < 16
+                && not (List.exists (fun (a, _, _) -> a = at) c.ahead)
+        then c.ahead <- (at, payload, fin_flag) :: c.ahead);
       if data_length > 0 || flags land fin <> 0 then send_ack c;
       output c);
     if finished c then forget c
@@ -363,7 +419,7 @@ let send c s off len =
   if c.state = Closed || c.fin_wanted
   then raise (Sys_error "TCP: connection closed")
   else (
-    let n = min len (buffer_size - Buffer.length c.tx) in
+    let n = min len (buffer_size - (tx_end c - c.una)) in
     Buffer.add_substring c.tx s off n;
     output c;
     n)
