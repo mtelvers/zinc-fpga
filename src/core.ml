@@ -696,6 +696,8 @@ let create
   let byte_lane = vreg ~width:2 in
   let byte_value = vreg ~width:8 in
   let load_byte = flag () in
+  (* zinc_load_int: the word loaded as an int (tagged) *)
+  let load_int = flag () in
   (* Bounds-checked byte access: a store rather than a load. *)
   let prim_store = flag () in
   (* caml_blit_string/bytes: byte addresses, bytes left, direction. *)
@@ -1478,7 +1480,7 @@ let create
     ; fw_fallback <--. 0
     ; mem_addr
       <-- static_word Primitive.Static.firmware_stubs
-          +: uresize (sel_bottom (arg -:. Primitive.Firmware.base) 5) w
+          +: uresize (sel_bottom (arg -:. Primitive.Firmware.base) 8) w
     ; sm.set_next Fw_read
     ]
   in
@@ -1565,6 +1567,17 @@ let create
                        ; heap <-- heap.value +:. 3
                        ; pc <-- pc.value +:. 2
                        ]))
+            @@ elif
+                 (is_primitive arg Primitive.[ Zinc_load; Zinc_load_int ])
+                 (* The firmware's: the word at a word address *)
+                 (load_late (long_val accu.value)
+                  @ [ load_int <-- (arg ==:. Primitive.id Zinc_load_int); pc <-- pc.value +:. 2 ])
+            @@ elif
+                 (arg ==:. Primitive.id Zinc_pointer)
+                 ([ accu <-- pointer (long_val accu.value) ] @ next 2)
+            @@ elif
+                 (arg ==:. Primitive.id Zinc_address)
+                 ([ accu <-- val_long (word_of accu.value) ] @ next 2)
             @@ elif
                  (arg ==:. Primitive.id Domain_dls_get)
                  (load_late (of_int ~width:w Layout.dls_word) @ [ pc <-- pc.value +:. 2 ])
@@ -1825,6 +1838,14 @@ let create
                          [ p_a <-- stk; data_raddr <-- word_of stk -:. 1; sm.set_next Make_check ]
                          [ p_a <-- stk; sm.set_next Make_check; p_c <--. 1 ]
                   ])
+            @@ elif
+                 (is_primitive arg Primitive.[ Zinc_store; Zinc_store_int ])
+                 (* The firmware's: a word at a word address *)
+                 (write
+                    (long_val accu.value)
+                    (mux2 (arg ==:. Primitive.id Zinc_store_int) (long_val stk) stk)
+                  @ [ accu <-- val_unit; sp <-- sp.value +:. 1 ]
+                  @ next 2)
             @@ elif
                  (arg ==:. Primitive.id Obj_raw_field)
                  (load_late (word_of accu.value +: long_val stk)
@@ -2579,7 +2600,7 @@ let create
                     [ accu <-- val_long (uresize (mux byte_lane.value (split_lsb ~part_width:8 data_q)) w)
                     ; load_byte <--. 0
                     ]
-                    [ accu <-- data_q ]
+                    [ accu <-- mux2 load_int.value (val_long data_q) data_q; load_int <--. 0 ]
                 ; if_
                     raise_after_load.value
                     [ raise_after_load <--. 0; sm.set_next Raise ]

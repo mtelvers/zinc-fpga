@@ -28,6 +28,34 @@ let table () =
     ; Obj.repr Fw_ints.nativeint_of_string
     ; Obj.repr Fw_signals.install
     ; Obj.repr Fw_signals.break
+    ; Obj.repr Fw_fibers.alloc_stack
+    ; Obj.repr Fw_fibers.continuation_use
+    ; Obj.repr Fw_fibers.continuation_use_and_update_handler
+    ; Obj.repr Fw_fibers.get_continuation_callstack
+    ; Obj.repr Fw_bigstring.bigstringaf_blit_to_bytes
+    ; Obj.repr Fw_bigstring.bigstringaf_blit_from_bytes
+    ; Obj.repr Fw_bigstring.bigstringaf_blit_to_bigstring
+    ; Obj.repr Fw_bigstring.bigstringaf_memcmp_bigstring
+    ; Obj.repr Fw_bigstring.bigstringaf_memcmp_string
+    ; Obj.repr Fw_bigstring.bigstringaf_memchr
+    ; Obj.repr Fw_bigstring.caml_blit_bigstring_to_string
+    ; Obj.repr Fw_bigstring.caml_blit_string_to_bigstring
+    ; Obj.repr Fw_bigstring.caml_blit_bigstring_to_bigstring
+    ; Obj.repr Fw_bigstring.caml_compare_bigstring
+    ; Obj.repr Fw_bigstring.caml_fill_bigstring
+    ; Obj.repr Fw_bigstring.caml_check_alignment_bigstring
+    ; Obj.repr Fw_bigstring.caml_ba_uint8_get16
+    ; Obj.repr Fw_bigstring.caml_ba_uint8_get32
+    ; Obj.repr Fw_bigstring.caml_ba_uint8_get64
+    ; Obj.repr Fw_bigstring.caml_ba_uint8_set16
+    ; Obj.repr Fw_bigstring.caml_ba_uint8_set32
+    ; Obj.repr Fw_bigstring.caml_ba_uint8_set64
+    ; Obj.repr Fw_bigstring.now_ns
+    ; Obj.repr Fw_bigstring.elapsed_ns
+    ; Obj.repr Fw_bigstring.period_ns
+    ; Obj.repr Fw_bigstring.runtime_events_user_register
+    ; Obj.repr Fw_bigstring.runtime_events_user_write
+    ; Obj.repr Fw_bigstring.runtime_events_are_active
     ; (* fallbacks *)
       Obj.repr Fw_files.sys_open
     ; Obj.repr Fw_files.sys_close
@@ -162,6 +190,19 @@ let table () =
     ; Obj.repr Fw_compare.lessequal
     ; Obj.repr Fw_compare.greaterthan
     ; Obj.repr Fw_compare.greaterequal
+    ; Obj.repr Fw_bigstring.mutex_new
+    ; Obj.repr Fw_bigstring.mutex_lock
+    ; Obj.repr Fw_bigstring.mutex_unlock
+    ; Obj.repr Fw_bigstring.mutex_try_lock
+    ; Obj.repr Fw_bigstring.condition_new
+    ; Obj.repr Fw_bigstring.condition_wait
+    ; Obj.repr Fw_bigstring.condition_signal
+    ; Obj.repr Fw_bigstring.condition_signal
+    ; Obj.repr Fw_bigstring.atomic_exchange_field
+    ; Obj.repr Fw_bigstring.atomic_make_contended
+    ; Obj.repr Fw_bigstring.ba_dim
+    ; Obj.repr Fw_bigstring.ba_kind
+    ; Obj.repr Fw_bigstring.ba_num_dims
     ]
   in
   let table = Array.make (List.length entries) (Obj.repr 0) in

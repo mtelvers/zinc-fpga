@@ -1,0 +1,12 @@
+; Eio on the board: ZINC's backend (eio_zinc.ml), and programs using it.
+
+(library
+ (name eio_zinc)
+ (modules eio_zinc)
+ (libraries eio eio.utils mtime zinc_board))
+
+(executable
+ (name hello_cohttp)
+ (modules hello_cohttp)
+ (modes byte)
+ (libraries eio_zinc cohttp-eio))

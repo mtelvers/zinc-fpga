@@ -145,6 +145,14 @@ type t =
   | Sys_exit
   | Sys_get_stdlib_dirs
   | Sys_time
+  (* The firmware's intrinsics (firmware/): memory by word address, as a
+     value or as a raw int, and pointers to and from word addresses. *)
+  | Zinc_load
+  | Zinc_load_int
+  | Zinc_store
+  | Zinc_store_int
+  | Zinc_pointer
+  | Zinc_address
 [@@deriving compare, enumerate, equal, sexp_of]
 
 let name = function
@@ -270,6 +278,12 @@ let name = function
   | Sys_exit -> "caml_sys_exit"
   | Sys_get_stdlib_dirs -> "caml_sys_get_stdlib_dirs"
   | Sys_time -> "caml_sys_time"
+  | Zinc_load -> "zinc_load"
+  | Zinc_load_int -> "zinc_load_int"
+  | Zinc_store -> "zinc_store"
+  | Zinc_store_int -> "zinc_store_int"
+  | Zinc_pointer -> "zinc_pointer"
+  | Zinc_address -> "zinc_address"
 ;;
 
 let id t = Option.value_exn (List.findi all ~f:(fun _ p -> equal p t)) |> fst
@@ -648,6 +662,20 @@ let fallbacks =
   ; "caml_lessequal", 2
   ; "caml_greaterthan", 2
   ; "caml_greaterequal", 2
+  ; (* firmware/fw_bigstring.ml: one core's synchronisation, bigarrays' shape *)
+    "caml_ml_mutex_new", 1
+  ; "caml_ml_mutex_lock", 1
+  ; "caml_ml_mutex_unlock", 1
+  ; "caml_ml_mutex_try_lock", 1
+  ; "caml_ml_condition_new", 1
+  ; "caml_ml_condition_wait", 2
+  ; "caml_ml_condition_signal", 1
+  ; "caml_ml_condition_broadcast", 1
+  ; "caml_atomic_exchange_field", 3
+  ; "caml_atomic_make_contended", 1
+  ; "caml_ba_dim", 2
+  ; "caml_ba_kind", 1
+  ; "caml_ba_num_dims", 1
   ]
 ;;
 
@@ -670,6 +698,37 @@ module Firmware = struct
     ; "caml_install_signal_handler", 2
     ; (* not a primitive: the core calls it on Ctrl-C *)
       "zinc_break", 1
+    ; (* effects (firmware/fw_fibers.ml) *)
+      "caml_alloc_stack", 3
+    ; "caml_continuation_use_noexc", 1
+    ; "caml_continuation_use_and_update_handler_noexc", 4
+    ; "caml_get_continuation_callstack", 2
+    ; (* Eio's libraries: bigstrings, bigstringaf, cstruct, mtime
+         (firmware/fw_bigstring.ml) *)
+      "bigstringaf_blit_to_bytes", 5
+    ; "bigstringaf_blit_from_bytes", 5
+    ; "bigstringaf_blit_to_bigstring", 5
+    ; "bigstringaf_memcmp_bigstring", 5
+    ; "bigstringaf_memcmp_string", 5
+    ; "bigstringaf_memchr", 4
+    ; "caml_blit_bigstring_to_string", 5
+    ; "caml_blit_string_to_bigstring", 5
+    ; "caml_blit_bigstring_to_bigstring", 5
+    ; "caml_compare_bigstring", 5
+    ; "caml_fill_bigstring", 4
+    ; "caml_check_alignment_bigstring", 3
+    ; "caml_ba_uint8_get16", 2
+    ; "caml_ba_uint8_get32", 2
+    ; "caml_ba_uint8_get64", 2
+    ; "caml_ba_uint8_set16", 3
+    ; "caml_ba_uint8_set32", 3
+    ; "caml_ba_uint8_set64", 3
+    ; "ocaml_mtime_clock_now_ns", 1
+    ; "ocaml_mtime_clock_elapsed_ns", 1
+    ; "ocaml_mtime_clock_period_ns", 1
+    ; "caml_runtime_events_user_register", 3
+    ; "caml_runtime_events_user_write", 3
+    ; "caml_ml_runtime_events_are_active", 1
     ]
   ;;
 

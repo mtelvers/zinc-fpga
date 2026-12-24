@@ -1,0 +1,320 @@
+(* An Eio backend for ZINC: one domain, fibres on the core's effects, and
+   the board's devices: TCP (board/tcp_stack.ml) for Eio.Net, the core's
+   time for the clocks, the console for stdout.
+
+   The scheduler is Eio_mock's with I/O: when no fibre can run, but some
+   wait (on the network or a clock), it polls the TCP stack and the
+   sleepers until one can; with none waiting, it's done. A waiting fibre
+   registers a wake function (Tcp_stack.on_change, on_accept, or a
+   sleeper); a wake, or cancelling the fibre, puts it back on the run
+   queue, once. *)
+
+open Zinc_board
+module Fiber_context = Eio.Private.Fiber_context
+module Suspended = Eio_utils.Suspended
+module Lf_queue = Eio_utils.Lf_queue
+
+exception Deadlock_detected
+
+type exit = [ `Exit_scheduler ]
+
+type t =
+  { run_q : (unit -> exit) Lf_queue.t
+  ; mutable waiting : int
+  ; mutable sleepers : (float * (unit -> unit)) list
+  }
+
+let sched = { run_q = Lf_queue.create (); waiting = 0; sleepers = [] }
+let now () = Sys.time ()
+
+(* Wake the sleepers whose time has come. *)
+let wake_sleepers t =
+  if t.sleepers <> []
+  then (
+    let n = now () in
+    let due, rest = List.partition (fun (at, _) -> at <= n) t.sleepers in
+    t.sleepers <- rest;
+    List.iter (fun (_, wake) -> wake ()) due)
+;;
+
+let poll t =
+  Tcp_stack.poll ();
+  wake_sleepers t
+;;
+
+(* Run the next fibre that can run; poll now and then even when there are
+   some, so the network isn't starved. *)
+let pops = ref 0
+
+let rec schedule t : exit =
+  incr pops;
+  if !pops land 63 = 0 && t.waiting > 0 then poll t;
+  match Lf_queue.pop t.run_q with
+  | Some f -> f ()
+  | None ->
+    if t.waiting = 0
+    then `Exit_scheduler
+    else (
+      poll t;
+      schedule t)
+;;
+
+(* Suspend this fibre until [register]'s wake function is called. *)
+let await register =
+  Eio.Private.Suspend.enter "zinc" (fun ctx enqueue ->
+    let fired = ref false in
+    sched.waiting <- sched.waiting + 1;
+    let wake r =
+      if not !fired
+      then (
+        fired := true;
+        sched.waiting <- sched.waiting - 1;
+        enqueue r)
+    in
+    Fiber_context.set_cancel_fn ctx (fun ex -> wake (Error ex));
+    register (fun () -> wake (Ok ())))
+;;
+
+(* {1 Clocks: the core's time} *)
+
+let sleep_until_s at =
+  if at > now () then await (fun wake -> sched.sleepers <- (at, wake) :: sched.sleepers)
+;;
+
+module Mono_clock = struct
+  type t = unit
+  type time = Mtime.t
+
+  let now () = Mtime.of_uint64_ns (Int64.of_float (now () *. 1e9))
+  let sleep_until () at = sleep_until_s (Int64.to_float (Mtime.to_uint64_ns at) /. 1e9)
+end
+
+module Wall_clock = struct
+  type t = unit
+  type time = float
+
+  let now () = now ()
+  let sleep_until () at = sleep_until_s at
+end
+
+let mono_clock : Mtime.t Eio.Time.clock_ty Eio.Resource.t =
+  Eio.Resource.T ((), Eio.Time.Pi.clock (module Mono_clock))
+;;
+
+let clock : float Eio.Time.clock_ty Eio.Resource.t =
+  Eio.Resource.T ((), Eio.Time.Pi.clock (module Wall_clock))
+;;
+
+(* {1 The network} *)
+
+type Eio.Exn.Backend.t += Reset
+
+let () =
+  Eio.Exn.Backend.register_pp (fun f -> function
+    | Reset ->
+      Format.pp_print_string f "Reset";
+      true
+    | _ -> false)
+;;
+
+let reset () = raise (Eio.Net.err (Connection_reset Reset))
+let sockaddr (c : Tcp_stack.conn) = `Tcp (Eio.Net.Ipaddr.of_raw c.peer, c.peer_port)
+
+module Stream = struct
+  type t = Tcp_stack.conn
+  type tag = [ `Generic ]
+
+  let read_methods = []
+
+  let rec single_read c buf =
+    let len = min (Cstruct.length buf) 4096 in
+    let b = Bytes.create len in
+    match Tcp_stack.recv c b 0 len with
+    | Tcp_stack.Data n ->
+      Cstruct.blit_from_bytes b 0 buf 0 n;
+      n
+    | Eof -> if c.Tcp_stack.reset then reset () else raise End_of_file
+    | Would_block ->
+      await (Tcp_stack.on_change c);
+      single_read c buf
+  ;;
+
+  let rec single_write c bufs =
+    match List.filter (fun b -> Cstruct.length b > 0) bufs with
+    | [] -> 0
+    | first :: _ as bufs ->
+      if c.Tcp_stack.reset || c.state = Tcp_stack.Closed then reset ();
+      let s = Cstruct.to_string first in
+      (match Tcp_stack.send c s 0 (String.length s) with
+       | 0 ->
+         await (Tcp_stack.on_change c);
+         single_write c bufs
+       | n -> n)
+  ;;
+
+  let copy t ~src = Eio.Flow.Pi.simple_copy ~single_write t ~src
+
+  let shutdown c = function
+    | `Send | `All -> Tcp_stack.shutdown_send c
+    | `Receive -> ()
+  ;;
+
+  let setsockopt _ _ _ = ()
+  let getsockopt _ _ = invalid_arg "Eio_zinc: getsockopt"
+  let close c = Tcp_stack.close c
+end
+
+let stream_handler = Eio.Net.Pi.stream_socket (module Stream)
+
+module Listening = struct
+  type t =
+    { listener : Tcp_stack.listener
+    ; addr : Eio.Net.Sockaddr.stream
+    }
+
+  type tag = [ `Generic ]
+
+  let rec accept t ~sw =
+    match Tcp_stack.accept t.listener with
+    | Some c ->
+      Eio.Switch.on_release sw (fun () -> Tcp_stack.close c);
+      Eio.Resource.T (c, stream_handler), sockaddr c
+    | None ->
+      if not t.listener.open_ then invalid_arg "Eio_zinc: accept on a closed socket";
+      await (Tcp_stack.on_accept t.listener);
+      accept t ~sw
+  ;;
+
+  let close t = Tcp_stack.close_listener t.listener
+  let listening_addr t = t.addr
+  let setsockopt _ _ _ = ()
+  let getsockopt _ _ = invalid_arg "Eio_zinc: getsockopt"
+end
+
+let listening_handler = Eio.Net.Pi.listening_socket (module Listening)
+
+module Network = struct
+  type t = unit
+  type tag = [ `Generic ]
+
+  let listen () ~reuse_addr:_ ~reuse_port:_ ~backlog:_ ~sw (addr : Eio.Net.Sockaddr.stream) =
+    match addr with
+    | `Tcp (_, port) ->
+      let listener = Tcp_stack.listen port in
+      let t = { Listening.listener; addr } in
+      Eio.Switch.on_release sw (fun () -> Listening.close t);
+      Eio.Resource.T (t, listening_handler)
+    | `Unix _ -> invalid_arg "Eio_zinc: no Unix sockets"
+  ;;
+
+  let connect () ~bind_to:_ ~options:_ ~sw:_ _ = failwith "Eio_zinc: connect (not yet)"
+  let datagram_socket () ~reuse_addr:_ ~reuse_port:_ ~sw:_ _ = failwith "Eio_zinc: UDP (not yet)"
+
+  (* Dotted quads only: no DNS yet. *)
+  let getaddrinfo () ~service host =
+    match String.split_on_char '.' host |> List.map int_of_string with
+    | [ a; b; c; d ] when List.for_all (fun x -> x >= 0 && x < 256) [ a; b; c; d ] ->
+      let ip = Eio.Net.Ipaddr.of_raw (String.init 4 (fun i -> Char.chr (List.nth [ a; b; c; d ] i))) in
+      let port = try int_of_string service with _ -> if service = "http" then 80 else 0 in
+      [ `Tcp (ip, port) ]
+    | _ | (exception _) -> []
+  ;;
+
+  let getnameinfo () _ = failwith "Eio_zinc: getnameinfo"
+end
+
+let net : [ `Generic ] Eio.Net.ty Eio.Resource.t =
+  Eio.Resource.T ((), Eio.Net.Pi.network (module Network))
+;;
+
+(* {1 The console} *)
+
+module Console_sink = struct
+  type t = unit
+
+  let single_write () bufs =
+    List.fold_left
+      (fun n b ->
+        Console.output_string (Cstruct.to_string b);
+        n + Cstruct.length b)
+      0
+      bufs
+  ;;
+
+  let copy t ~src = Eio.Flow.Pi.simple_copy ~single_write t ~src
+end
+
+let stdout : Eio.Flow.sink_ty Eio.Resource.t =
+  Eio.Resource.T ((), Eio.Flow.Pi.sink (module Console_sink))
+;;
+
+(* {1 Running} *)
+
+type stdenv =
+  < net : [ `Generic ] Eio.Net.ty Eio.Resource.t
+  ; clock : float Eio.Time.clock_ty Eio.Resource.t
+  ; mono_clock : Mtime.t Eio.Time.clock_ty Eio.Resource.t
+  ; stdout : Eio.Flow.sink_ty Eio.Resource.t
+  ; stderr : Eio.Flow.sink_ty Eio.Resource.t
+  ; debug : Eio.Debug.t
+  ; backend_id : string >
+
+let stdenv : stdenv =
+  object
+    method net = net
+    method clock = clock
+    method mono_clock = mono_clock
+    method stdout = stdout
+    method stderr = stdout
+    method debug = Eio.Private.Debug.v
+    method backend_id = "zinc"
+  end
+;;
+
+let rec fork t ~new_fiber:fiber fn =
+  Effect.Deep.match_with
+    fn
+    ()
+    { retc =
+        (fun () ->
+          Fiber_context.destroy fiber;
+          schedule t)
+    ; exnc =
+        (fun ex ->
+          let bt = Printexc.get_raw_backtrace () in
+          Fiber_context.destroy fiber;
+          Printexc.raise_with_backtrace ex bt)
+    ; effc =
+        (fun (type a) (e : a Effect.t) : ((a, exit) Effect.Deep.continuation -> exit) option ->
+          match e with
+          | Eio.Private.Effects.Suspend f ->
+            Some
+              (fun k ->
+                let k = { Suspended.k; fiber } in
+                f fiber (fun result ->
+                  Lf_queue.push t.run_q (fun () ->
+                    Fiber_context.clear_cancel_fn fiber;
+                    match result with
+                    | Ok v -> Suspended.continue k v
+                    | Error ex -> Suspended.discontinue k ex));
+                schedule t)
+          | Eio.Private.Effects.Fork (new_fiber, f) ->
+            Some
+              (fun k ->
+                let k = { Suspended.k; fiber } in
+                Lf_queue.push_head t.run_q (Suspended.continue k);
+                fork t ~new_fiber f)
+          | Eio.Private.Effects.Get_context -> Some (fun k -> Effect.Deep.continue k fiber)
+          | _ -> None)
+    }
+;;
+
+let run main =
+  let result = ref None in
+  let (`Exit_scheduler : exit) =
+    fork sched ~new_fiber:(Fiber_context.make_root ()) (fun () -> result := Some (main stdenv))
+  in
+  match !result with
+  | None -> raise Deadlock_detected
+  | Some x -> x
+;;
