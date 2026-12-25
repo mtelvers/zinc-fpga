@@ -1,6 +1,8 @@
 (* An Eio backend for ZINC: one domain, fibres on the core's effects, and
    the board's devices: TCP (board/tcp_stack.ml) for Eio.Net, the core's
-   time for the clocks, the console for stdout.
+   time for the clocks, the console for stdout, and files (Eio.Fs) through
+   the standard library's channels and Sys: the host's files when hosted,
+   the SD card's (the firmware's FAT32) standalone.
 
    The scheduler is Eio_mock's with I/O: when no fibre can run, but some
    wait (on the network or a clock), it polls the TCP stack and the
@@ -296,6 +298,276 @@ let net : [ `Generic ] Eio.Net.ty Eio.Resource.t =
   Eio.Resource.T ((), Eio.Net.Pi.network (module Network))
 ;;
 
+(* {1 Files} *)
+
+type Eio.Exn.Backend.t += Sys_err of string
+
+let () =
+  Eio.Exn.Backend.register_pp (fun f -> function
+    | Sys_err m ->
+      Format.fprintf f "Sys_error %S" m;
+      true
+    | _ -> false)
+;;
+
+let contains m sub =
+  let n = String.length sub in
+  let rec go i = i + n <= String.length m && (String.sub m i n = sub || go (i + 1)) in
+  go 0
+;;
+
+(* Sys_error as Eio's errors, by its message. *)
+let fs_call f =
+  try f () with
+  | Sys_error m ->
+    let e = Sys_err m in
+    raise
+      (Eio.Fs.err
+         (if contains m "No such file" || contains m "not found"
+          then Not_found e
+          else if contains m "exists"
+          then Already_exists e
+          else if contains m "ermission" || contains m "not permitted"
+          then Permission_denied e
+          else Not_found e))
+;;
+
+let unsupported what = raise (Eio.Fs.err (Permission_denied (Sys_err (what ^ ": not supported"))))
+
+let stat_of kind size : Eio.File.Stat.t =
+  { dev = 0L
+  ; ino = 0L
+  ; kind
+  ; perm = (if kind = `Directory then 0o755 else 0o644)
+  ; nlink = 1L
+  ; uid = 0L
+  ; gid = 0L
+  ; rdev = 0L
+  ; size = Optint.Int63.of_int64 size
+  ; blksize = 512L
+  ; blocks = Int64.div (Int64.add size 511L) 512L
+  ; atime = 0.0
+  ; mtime = 0.0
+  ; ctime = 0.0
+  }
+;;
+
+let int63 = Optint.Int63.of_int64
+let int64 = Optint.Int63.to_int64
+
+module File_in = struct
+  type t =
+    { ic : In_channel.t
+    ; mutable closed : bool
+    }
+
+  let read_methods = []
+
+  let single_read t buf =
+    let len = min (Cstruct.length buf) 4096 in
+    let b = Bytes.create len in
+    match In_channel.input t.ic b 0 len with
+    | 0 when len > 0 -> raise End_of_file
+    | n ->
+      Cstruct.blit_from_bytes b 0 buf 0 n;
+      n
+  ;;
+
+  let pread t ~file_offset bufs =
+    match List.filter (fun b -> Cstruct.length b > 0) bufs with
+    | [] -> 0
+    | b :: _ ->
+      let pos = In_channel.pos t.ic in
+      In_channel.seek t.ic (int64 file_offset);
+      Fun.protect ~finally:(fun () -> In_channel.seek t.ic pos) (fun () -> single_read t b)
+  ;;
+
+  let stat t = stat_of `Regular_file (In_channel.length t.ic)
+
+  let seek t off whence =
+    let base =
+      match whence with
+      | `Set -> 0L
+      | `Cur -> In_channel.pos t.ic
+      | `End -> In_channel.length t.ic
+    in
+    let target = Int64.add base (int64 off) in
+    In_channel.seek t.ic target;
+    int63 target
+  ;;
+
+  let close t =
+    if not t.closed
+    then (
+      t.closed <- true;
+      In_channel.close t.ic)
+  ;;
+end
+
+module File_out = struct
+  type t =
+    { oc : Out_channel.t
+    ; mutable closed : bool
+    }
+
+  let single_write t bufs =
+    List.fold_left
+      (fun n b ->
+        Out_channel.output_string t.oc (Cstruct.to_string b);
+        n + Cstruct.length b)
+      0
+      bufs
+  ;;
+
+  let copy t ~src = Eio.Flow.Pi.simple_copy ~single_write t ~src
+  let read_methods = []
+  let single_read _ _ = invalid_arg "Eio_zinc: reading a file opened for writing"
+  let pread _ ~file_offset:_ _ = invalid_arg "Eio_zinc: reading a file opened for writing"
+
+  let pwrite t ~file_offset bufs =
+    let pos = Out_channel.pos t.oc in
+    Out_channel.seek t.oc (int64 file_offset);
+    Fun.protect ~finally:(fun () -> Out_channel.seek t.oc pos) (fun () -> single_write t bufs)
+  ;;
+
+  let stat t =
+    Out_channel.flush t.oc;
+    stat_of `Regular_file (Out_channel.length t.oc)
+  ;;
+
+  let seek t off whence =
+    Out_channel.flush t.oc;
+    let base =
+      match whence with
+      | `Set -> 0L
+      | `Cur -> Out_channel.pos t.oc
+      | `End -> Out_channel.length t.oc
+    in
+    let target = Int64.add base (int64 off) in
+    Out_channel.seek t.oc target;
+    int63 target
+  ;;
+
+  let sync t = Out_channel.flush t.oc
+
+  let truncate t size =
+    Out_channel.flush t.oc;
+    if int64 size <> Out_channel.length t.oc then unsupported "truncate"
+  ;;
+
+  let close t =
+    if not t.closed
+    then (
+      t.closed <- true;
+      Out_channel.close t.oc)
+  ;;
+end
+
+let file_in_handler = Eio.File.Pi.ro (module File_in)
+let file_out_handler = Eio.File.Pi.rw (module File_out)
+
+module rec Dir : sig
+  include Eio.Fs.Pi.DIR
+
+  val v : string -> t
+  val close : t -> unit
+end = struct
+  (* A directory: paths are taken from [root] ("" for as given). *)
+  type t = { root : string }
+
+  let v root = { root }
+  let close _ = ()
+
+  let resolve t p =
+    match t.root, p with
+    | "", "" -> "."
+    | "", p -> p
+    | r, "" -> r
+    | r, p -> if Filename.is_relative p then Filename.concat r p else p
+  ;;
+
+  let open_in t ~sw ~follow:_ p =
+    let f = fs_call (fun () -> { File_in.ic = In_channel.open_bin (resolve t p); closed = false }) in
+    Eio.Switch.on_release sw (fun () -> File_in.close f);
+    Eio.Resource.T (f, file_in_handler)
+  ;;
+
+  let open_out t ~sw ~follow:_ ~append ~create p =
+    let flags, perm =
+      match create with
+      | `Never -> [], 0o644
+      | `If_missing perm -> [ Open_creat ], perm
+      | `Or_truncate perm -> [ Open_creat; Open_trunc ], perm
+      | `Exclusive perm -> [ Open_creat; Open_excl ], perm
+    in
+    let flags = (Open_wronly :: Open_binary :: flags) @ if append then [ Open_append ] else [] in
+    let f =
+      fs_call (fun () -> { File_out.oc = Out_channel.open_gen flags perm (resolve t p); closed = false })
+    in
+    Eio.Switch.on_release sw (fun () -> File_out.close f);
+    Eio.Resource.T (f, file_out_handler)
+  ;;
+
+  let mkdir t ~perm p = fs_call (fun () -> Sys.mkdir (resolve t p) perm)
+
+  let open_subtree t ~sw:_ p =
+    let path = resolve t p in
+    if not (fs_call (fun () -> Sys.is_directory path))
+    then raise (Eio.Fs.err (Not_found (Sys_err (path ^ ": Not a directory"))));
+    Eio.Resource.T (v path, Lazy.force Dir_handler.v)
+  ;;
+
+  let read_dir t p = fs_call (fun () -> Array.to_list (Sys.readdir (resolve t p)))
+
+  let kind_of path : Eio.File.Stat.kind =
+    if Sys.is_directory path then `Directory else `Regular_file
+  ;;
+
+  let with_dir_entries t p f =
+    let path = resolve t p in
+    let names = read_dir t p in
+    f (List.to_seq (List.map (fun n -> kind_of (Filename.concat path n), n) names))
+  ;;
+
+  let stat t ~follow:_ p =
+    let path = resolve t p in
+    fs_call (fun () ->
+      if Sys.is_directory path
+      then stat_of `Directory 0L
+      else In_channel.with_open_bin path (fun ic -> stat_of `Regular_file (In_channel.length ic)))
+  ;;
+
+  let unlink t p = fs_call (fun () -> Sys.remove (resolve t p))
+  let rmdir t p = fs_call (fun () -> Sys.rmdir (resolve t p))
+
+  let rename t p dir2 p2 =
+    match Eio.Path.native (dir2, p2) with
+    | Some target -> fs_call (fun () -> Sys.rename (resolve t p) target)
+    | None -> unsupported "rename to another backend's directory"
+  ;;
+
+  let read_link _ _ = unsupported "read_link"
+  let symlink ~link_to:_ _ _ = unsupported "symlink"
+  let chmod _ ~follow:_ ~perm:_ _ = unsupported "chmod"
+  let chown ~follow:_ ?uid:_ ?gid:_ _ _ = unsupported "chown"
+  let sync_dir _ _ = ()
+  let pp f t = Format.pp_print_string f (if t.root = "" then "<zinc fs>" else t.root)
+  let native t p = Some (resolve t p)
+  let split = Eio_utils.Posix_path.split
+  let join = Eio_utils.Posix_path.join
+end
+
+and Dir_handler : sig
+  val v : (Dir.t, [ `Dir | `Close ]) Eio.Resource.handler Lazy.t
+end = struct
+  let v =
+    lazy
+      (Eio.Resource.handler [ H (Eio.Fs.Pi.Dir, (module Dir)); H (Eio.Resource.Close, Dir.close) ])
+  ;;
+end
+
+let fs : [ `Dir | `Close ] Eio.Path.t = Eio.Resource.T (Dir.v "", Lazy.force Dir_handler.v), ""
+
 (* {1 The console} *)
 
 module Console_sink = struct
@@ -324,6 +596,8 @@ type stdenv =
   ; clock : float Eio.Time.clock_ty Eio.Resource.t
   ; mono_clock : Mtime.t Eio.Time.clock_ty Eio.Resource.t
   ; stdout : Eio.Flow.sink_ty Eio.Resource.t
+  ; fs : [ `Dir | `Close ] Eio.Path.t
+  ; cwd : [ `Dir | `Close ] Eio.Path.t
   ; stderr : Eio.Flow.sink_ty Eio.Resource.t
   ; debug : Eio.Debug.t
   ; backend_id : string >
@@ -334,6 +608,8 @@ let stdenv : stdenv =
     method clock = clock
     method mono_clock = mono_clock
     method stdout = stdout
+    method fs = fs
+    method cwd = fs
     method stderr = stdout
     method debug = Eio.Private.Debug.v
     method backend_id = "zinc"

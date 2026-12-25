@@ -82,6 +82,10 @@ effects, `Eio.Net` over the board's TCP stack, clocks from the core's time.
 from the SD card (`tools/zinc-pi.sh sd-write ...`).
 `eio/hello_client.ml` is cohttp-eio's client: names looked up by DNS
 (`board/dns.ml`), connections opened by the TCP stack.
+Files are `Eio.Fs` through the standard library's channels: the host's
+when hosted, the SD card's FAT32 standalone (`eio/fs_test.ml`). The server
+lists and serves `www/`, and takes PUT and DELETE there (no authentication:
+for a network you trust).
 
 The library's C stubs (`tools/zinc_io.c`, with only the id and scratch
 registers) let these programs link anywhere; the reference runtime has the

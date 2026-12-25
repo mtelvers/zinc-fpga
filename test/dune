@@ -13,6 +13,7 @@
    programs/stdlib_fallbacks_test.out
    fat32.img
    programs/gcstress.byte
+   ../eio/fs_test.bc
    ../tools/i686/ocamlrund))
  (preprocess
   (pps ppx_hardcaml ppx_jane ppx_expect)))

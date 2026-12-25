@@ -203,6 +203,9 @@ let table () =
     ; Obj.repr Fw_bigstring.ba_dim
     ; Obj.repr Fw_bigstring.ba_kind
     ; Obj.repr Fw_bigstring.ba_num_dims
+    ; Obj.repr Fw_bigstring.alloc_dummy_lazy
+    ; Obj.repr Fw_bigstring.update_dummy_lazy
+    ; Obj.repr Fw_bigstring.lazy_make_forward
     ]
   in
   let table = Array.make (List.length entries) (Obj.repr 0) in

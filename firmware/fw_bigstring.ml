@@ -211,3 +211,29 @@ let runtime_events_user_register (name : Obj.t) (tag : Obj.t) (typ : Obj.t) : Ob
 
 let runtime_events_user_write (_ : Obj.t) (_ : Obj.t) (_ : Obj.t) : unit = ()
 let runtime_events_are_active () : bool = false
+
+(* {1 Lazy values for recursive definitions (runtime/alloc.c, obj.c)} *)
+
+external load_int : int -> int = "zinc_load_int"
+external store_int : int -> int -> unit = "zinc_store_int"
+
+(* A placeholder for a recursive lazy value: a Lazy block of (). *)
+let alloc_dummy_lazy () : Obj.t =
+  let v = Obj.new_block Obj.lazy_tag 1 in
+  Obj.set_field v 0 (Obj.repr ());
+  v
+;;
+
+(* The placeholder made the value: its tag (Lazy or Forward) and field. The
+   tag is in the header, the word before the block. *)
+let update_dummy_lazy (dummy : Obj.t) (v : Obj.t) : unit =
+  let header = address dummy - 1 in
+  store_int header (load_int header land lnot 0xFF lor Obj.tag v);
+  Obj.set_field dummy 0 (Obj.field v 0)
+;;
+
+let lazy_make_forward (v : Obj.t) : Obj.t =
+  let f = Obj.new_block Obj.forward_tag 1 in
+  Obj.set_field f 0 v;
+  f
+;;

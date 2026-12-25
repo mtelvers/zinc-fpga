@@ -1076,6 +1076,10 @@ let run_more ~(output : output) ~environment ~system ~(image : Image.t) c name a
     let st = input_state (chan_fd 0) in
     return (val_int (st.offset - available st))
   | "caml_ml_channel_size" -> return (val_int (system.size ~fd:(chan_fd 0)))
+  | "caml_ml_channel_size_64" -> return (int64 c (Int64.of_int (system.size ~fd:(chan_fd 0))))
+  | "caml_ml_pos_in_64" ->
+    let st = input_state (chan_fd 0) in
+    return (int64 c (Int64.of_int (st.offset - available st)))
   | "caml_input_value" ->
     let fd = chan_fd 0 in
     let st = input_state fd in

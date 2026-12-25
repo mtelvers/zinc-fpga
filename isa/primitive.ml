@@ -686,6 +686,9 @@ let fallbacks =
   ; "caml_ba_dim", 2
   ; "caml_ba_kind", 1
   ; "caml_ba_num_dims", 1
+  ; "caml_alloc_dummy_lazy", 1
+  ; "caml_update_dummy_lazy", 2
+  ; "caml_lazy_make_forward", 1
   ]
 ;;
 
