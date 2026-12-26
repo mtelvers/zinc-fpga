@@ -820,7 +820,15 @@ type system =
   ; getcwd : unit -> string
   ; time : unit -> float
   ; isatty : fd:int -> bool
+  ; change : change -> (unit, string) Result.t
+    (* directories made and removed, files removed and renamed *)
   }
+
+and change =
+  | Mkdir of string * int
+  | Rmdir of string
+  | Remove of string
+  | Rename of string * string
 
 let no_system =
   { open_file = (fun path ~flags:_ -> Error (path ^ ": No such file or directory"))
@@ -834,6 +842,7 @@ let no_system =
   ; getcwd = (fun () -> "/")
   ; time = (fun () -> 0.)
   ; isatty = (fun ~fd:_ -> false)
+  ; change = (fun _ -> Error "Operation not permitted")
   }
 ;;
 
@@ -996,6 +1005,18 @@ let run_more ~(output : output) ~environment ~system ~(image : Image.t) c name a
     let entries = system.read_directory (string_value c (arg 0)) in
     let strings = List.map entries ~f:(string c) in
     return (if List.is_empty strings then Layout.atom 0 else alloc c ~tag:0 strings)
+  | "caml_sys_mkdir" | "caml_sys_rmdir" | "caml_sys_remove" | "caml_sys_rename" ->
+    let path n = string_value c (arg n) in
+    let change =
+      match name with
+      | "caml_sys_mkdir" -> Mkdir (path 0, iarg 1)
+      | "caml_sys_rmdir" -> Rmdir (path 0)
+      | "caml_sys_remove" -> Remove (path 0)
+      | _ -> Rename (path 0, path 1)
+    in
+    (match system.change change with
+     | Ok () -> return unit
+     | Error msg -> Some (Raise (sys_error c msg)))
   | "caml_sys_getcwd" -> return (string c (system.getcwd ()))
   | "caml_sys_time" | "caml_sys_time_include_children" -> return (float c (system.time ()))
   | "caml_sys_isatty" -> return (bool (system.isatty ~fd:(chan_fd 0)))

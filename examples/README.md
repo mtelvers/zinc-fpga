@@ -27,7 +27,10 @@ tools/zinc-pi.sh sd-write _build/default/eio/hello_cohttp.bc   # alone: SW0 up, 
 
 A program's main is `Eio_zinc.run (fun env -> ...)`, with `env#net`,
 `env#clock`, `env#mono_clock`, `env#cwd`/`env#fs` and `env#stdout`, after
-`Zinc_board.Net.dhcp ()` for an address.
+`Zinc_board.Net.dhcp ()` for an address. `env#clock` counts from the
+core's start until `Eio_zinc.sync_clock ()` sets it by NTP (DHCP's server,
+else pool.ntp.org): then it's UTC, and `Zinc_board.Ntp.to_string` shows it.
+Without Eio, `Zinc_board.Ntp.sync ()` and `Ntp.now ()`.
 
 ## From the toplevel, with #load
 

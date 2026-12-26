@@ -73,6 +73,7 @@ port of the core. The hardware is in `src/`:
 | `netping` | gets an address by DHCP and answers ping for a minute |
 | `ethdiag` | counts the frames received, with and without the filter |
 | `httpd` | serves a web page with live counts until a key is pressed |
+| `ntptest` | sets the clock by NTP (DHCP's server, else pool.ntp.org) and shows UTC |
 | `tcptest` | serves bodies of any size over the streaming TCP stack (`tcp_stack.ml`) for two minutes |
 
 `eio/` has ZINC's Eio backend (`eio_zinc.ml`): Eio's fibres on the core's

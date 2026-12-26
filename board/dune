@@ -9,14 +9,14 @@
 
 (library
  (name zinc_board)
- (modules io console keyboard sd fat net tcp tcp_stack dns)
+ (modules io console keyboard sd fat net tcp tcp_stack dns ntp)
  (foreign_stubs
   (language c)
   (names zinc_io))
  (modes byte))
 
 (executables
- (names typewriter selftest keydump sdinfo sdls netping httpd ethdiag sdwrite tcptest)
- (modules typewriter selftest keydump sdinfo sdls netping httpd ethdiag sdwrite tcptest)
+ (names typewriter selftest keydump sdinfo sdls netping httpd ethdiag sdwrite tcptest ntptest)
+ (modules typewriter selftest keydump sdinfo sdls netping httpd ethdiag sdwrite tcptest ntptest)
  (modes byte)
  (libraries zinc_board))

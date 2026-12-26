@@ -101,11 +101,14 @@ let handler ~dir _conn req body =
               "<h1>Hello from ZINC</h1>\n\
                <p>cohttp-eio on Eio's ZINC backend: OCaml 5 effects on a processor whose \
                instruction set is OCaml's bytecode.</p>\n\
-               <p>You asked for %s. Requests served: %d. Up %.0f s. <a \
+               <p>You asked for %s. Requests served: %d. Up %.0f s. %s <a \
                href=\"/files/\">Files</a>.</p>\n"
               (escape path)
               !served
-              (Sys.time ())))
+              (Sys.time ())
+              (match Zinc_board.Ntp.now () with
+               | Some t -> "It's " ^ Zinc_board.Ntp.to_string t ^ " (NTP)."
+               | None -> "")))
       ()
 ;;
 
@@ -114,6 +117,8 @@ let () =
   Printf.printf "http://%s/\n%!" (Net.string_of_ip !Net.ip);
   Eio_zinc.run
   @@ fun env ->
+  if Eio_zinc.sync_clock ()
+  then Printf.printf "%s\n%!" (Zinc_board.Ntp.to_string (Eio.Time.now env#clock));
   Eio.Switch.run
   @@ fun sw ->
   let socket =

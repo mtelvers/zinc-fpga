@@ -182,12 +182,16 @@ module Mono_clock = struct
   let sleep_until () at = sleep_until_s (Int64.to_float (Mtime.to_uint64_ns at) /. 1e9)
 end
 
+(* The wall clock: UTC once synced by NTP (Ntp, sync_clock), seconds since
+   the core started until then. *)
+let wall_offset () = Option.value !Ntp.offset ~default:0.0
+
 module Wall_clock = struct
   type t = unit
   type time = float
 
-  let now () = now ()
-  let sleep_until () at = sleep_until_s at
+  let now () = now () +. wall_offset ()
+  let sleep_until () at = sleep_until_s (at -. wall_offset ())
 end
 
 let mono_clock : Mtime.t Eio.Time.clock_ty Eio.Resource.t =
@@ -377,6 +381,41 @@ module Network = struct
 
   let getnameinfo () _ = failwith "Eio_zinc: getnameinfo"
 end
+
+(* Set the wall clock by NTP: DHCP's server, else pool.ntp.org; asked up
+   to 4 times, a second apart. Whether it worked. *)
+let sync_clock ?server () =
+  let server =
+    match server with
+    | Some s -> Some s
+    | None ->
+      if not (String.equal !Net.ntp_server "\000\000\000\000")
+      then Some !Net.ntp_server
+      else (
+        match Network.resolve Ntp.default_pool with
+        | a :: _ -> Some a
+        | [] -> None)
+  in
+  match server with
+  | None -> false
+  | Some server ->
+    let rec attempt k =
+      if k = 0
+      then false
+      else (
+        let r = Ntp.request server in
+        await (fun wake ->
+          Ntp.on_answer r wake;
+          sched.sleepers <- (now () +. 1.0, wake) :: sched.sleepers);
+        match r.answer with
+        | Ntp.Offset _ -> true
+        | Refused -> false
+        | Pending ->
+          Ntp.cancel r;
+          attempt (k - 1))
+    in
+    attempt 4
+;;
 
 let net : [ `Generic ] Eio.Net.ty Eio.Resource.t =
   Eio.Resource.T ((), Eio.Net.Pi.network (module Network))
@@ -752,7 +791,8 @@ let reset () =
   sched.sleepers <- [];
   List.iter (fun (c : Tcp_stack.conn) -> c.waiters <- []) !Tcp_stack.connections;
   List.iter (fun (l : Tcp_stack.listener) -> l.lwaiters <- []) !Tcp_stack.listeners;
-  List.iter (fun (q : Dns.query) -> q.waiters <- []) !Dns.queries
+  List.iter (fun (q : Dns.query) -> q.waiters <- []) !Dns.queries;
+  Tcp_stack.udp_handlers := []
 ;;
 
 let run main =

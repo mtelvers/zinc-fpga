@@ -13,6 +13,7 @@ let ip = ref "\000\000\000\000"
 let netmask = ref "\000\000\000\000"
 let router = ref "\000\000\000\000"
 let dns_server = ref "\000\000\000\000"
+let ntp_server = ref "\000\000\000\000" (* DHCP's, if it gave one *)
 
 let string_of_ip a =
   Printf.sprintf "%d.%d.%d.%d" (Char.code a.[0]) (Char.code a.[1]) (Char.code a.[2]) (Char.code a.[3])
@@ -276,7 +277,7 @@ let dhcp_message ~xid ~kind ~options =
     o := !o + 2 + String.length value
   in
   option 53 (String.make 1 (Char.chr kind));
-  option 55 "\001\003\006" (* netmask, router, DNS *);
+  option 55 "\001\003\006\042" (* netmask, router, DNS, NTP *);
   List.iter (fun (c, v) -> option c v) options;
   set8 tx !o 255;
   let payload = !o + 1 - p in
@@ -346,7 +347,8 @@ let dhcp ?(tries = 4) () =
          ip := address;
          Option.iter (fun m -> netmask := m) (List.assoc_opt 1 options);
          Option.iter (fun r -> router := String.sub r 0 4) (List.assoc_opt 3 options);
-         Option.iter (fun d -> dns_server := String.sub d 0 4) (List.assoc_opt 6 options))
+         Option.iter (fun d -> dns_server := String.sub d 0 4) (List.assoc_opt 6 options);
+         Option.iter (fun t -> ntp_server := String.sub t 0 4) (List.assoc_opt 42 options))
   in
   Random.self_init ();
   filter ();

@@ -99,6 +99,17 @@ let unix_system () =
   ; getcwd = Unix.getcwd
   ; time = Unix.gettimeofday
   ; isatty = (fun ~fd:n -> Unix.isatty (fd n))
+  ; change =
+      (fun change ->
+        try
+          Ok
+            (match change with
+             | Mkdir (p, perm) -> Stdlib.Sys.mkdir (map_path p) perm
+             | Rmdir p -> Stdlib.Sys.rmdir (map_path p)
+             | Remove p -> Stdlib.Sys.remove (map_path p)
+             | Rename (a, b) -> Stdlib.Sys.rename (map_path a) (map_path b))
+        with
+        | Sys_error msg -> Error msg)
   }
 ;;
 
