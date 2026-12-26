@@ -136,8 +136,11 @@ let value heap (s : string) ~pos ~num_objects =
     in
     match name with
     | "_j" ->
-      let x = u 8 in
-      block Layout.custom_int64 [ x land 0xFFFF_FFFF; (x lsr 32) land 0xFFFF_FFFF ]
+      (* Big-endian, in halves: 8 bytes in one int would lose the top bit
+         (63-bit ints), turning 0xFFFF...L into 0x7FFF...L. *)
+      let hi = u 4 in
+      let lo = u 4 in
+      block Layout.custom_int64 [ lo; hi ]
     | "_i" -> block Layout.custom_int32 [ u 4 ]
     | "_n" ->
       (match byte () with

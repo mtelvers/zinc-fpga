@@ -13,8 +13,92 @@
 
 open Zinc_board
 module Fiber_context = Eio.Private.Fiber_context
-module Suspended = Eio_utils.Suspended
-module Lf_queue = Eio_utils.Lf_queue
+(* Eio_utils' Suspended, Lf_queue and Posix_path, without Eio_utils: it
+   links domain-local-await and thread-table, whose 64-bit mixing constant
+   ZINC can't hold, so that the toplevel couldn't #load it. One domain:
+   the run queue is a plain double-ended list. *)
+module Suspended = struct
+  type 'a t =
+    { fiber : Fiber_context.t
+    ; k : ('a, [ `Exit_scheduler ]) Effect.Deep.continuation
+    }
+
+  let continue t v =
+    Eio.Private.Trace.fiber (Fiber_context.tid t.fiber);
+    Effect.Deep.continue t.k v
+  ;;
+
+  let discontinue t ex =
+    Eio.Private.Trace.fiber (Fiber_context.tid t.fiber);
+    Effect.Deep.discontinue t.k ex
+  ;;
+end
+
+module Lf_queue = struct
+  type 'a t =
+    { mutable front : 'a list
+    ; mutable back : 'a list (* reversed *)
+    }
+
+  let create () = { front = []; back = [] }
+  let push t x = t.back <- x :: t.back
+  let push_head t x = t.front <- x :: t.front
+
+  let pop t =
+    match t.front with
+    | x :: rest ->
+      t.front <- rest;
+      Some x
+    | [] ->
+      (match List.rev t.back with
+       | [] -> None
+       | x :: rest ->
+         t.back <- [];
+         t.front <- rest;
+         Some x)
+  ;;
+end
+
+module Posix_path = struct
+  let is_relative = function
+    | "" -> true
+    | x -> x.[0] <> '/'
+  ;;
+
+  let concat a b =
+    let l = String.length a in
+    if l = 0 || a.[l - 1] = '/' then a ^ b else a ^ "/" ^ b
+  ;;
+
+  let join p1 p2 =
+    match p1, p2 with
+    | p1, "" -> concat p1 p2
+    | _, p2 when not (is_relative p2) -> p2
+    | ".", p2 -> p2
+    | p1, p2 -> concat p1 p2
+  ;;
+
+  let split p =
+    let rec skip_slashes i = if i > 0 && p.[i - 1] = '/' then skip_slashes (i - 1) else i in
+    let rec skip_step i = if i > 0 && p.[i - 1] <> '/' then skip_step (i - 1) else i in
+    let base_end = skip_slashes (String.length p) in
+    if base_end = 0
+    then None
+    else (
+      let base_start = skip_step base_end in
+      let base =
+        if base_start = 0 && base_end = String.length p
+        then p
+        else String.sub p base_start (base_end - base_start)
+      in
+      if base_start = 0
+      then Some ("", base)
+      else (
+        match skip_slashes base_start with
+        | 0 -> Some ("/", base)
+        | dir_end -> Some (String.sub p 0 dir_end, base)))
+  ;;
+end
 
 exception Deadlock_detected
 
@@ -553,8 +637,8 @@ end = struct
   let sync_dir _ _ = ()
   let pp f t = Format.pp_print_string f (if t.root = "" then "<zinc fs>" else t.root)
   let native t p = Some (resolve t p)
-  let split = Eio_utils.Posix_path.split
-  let join = Eio_utils.Posix_path.join
+  let split = Posix_path.split
+  let join = Posix_path.join
 end
 
 and Dir_handler : sig

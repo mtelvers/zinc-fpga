@@ -417,7 +417,7 @@ let%expect_test "the firmware's table: as many entries as Primitive.Firmware's" 
     + List.length (String.substr_index_all text ~may_overlap:false ~pattern:"Obj.repr random_seed")
   in
   Stdio.printf "%d %d\n" n Zinc_isa.Primitive.Firmware.count;
-  [%expect {| 191 191 |}]
+  [%expect {| 198 198 |}]
 ;;
 
 (* Fw_libm against glibc: the worst error in ulps of each function. *)
@@ -604,4 +604,35 @@ let%expect_test "Fw_compare against C" =
     (raises (fun () -> C.compare (Stdlib.Obj.repr (fun x -> x + 1)) (Stdlib.Obj.repr (fun x -> x + 2))))
     (raises (fun () -> C.equal (Stdlib.Obj.repr (lazy 1)) (Stdlib.Obj.repr (lazy 1))));
   [%expect {| 20000 checked, 0 wrong; compare: functional value; no |}]
+;;
+
+let%expect_test "Fw_intern: input_value against Marshal" =
+  let st = Random.State.make [| 7 |] in
+  let shared = "shared" in
+  let rec value depth : Stdlib.Obj.t =
+    match Random.State.int st (if depth > 3 then 6 else 11) with
+    | 0 -> Stdlib.Obj.repr (List.nth_exn [ 0; 63; 64; -1; 1000; -70000; 1_000_000_000 ] (Random.State.int st 7))
+    | 1 -> Stdlib.Obj.repr (List.nth_exn [ 0.; -0.; 1.5; 1e100; Float.infinity ] (Random.State.int st 5))
+    | 2 -> Stdlib.Obj.repr (List.nth_exn [ ""; "a"; String.make 40 'x'; String.make 300 'y' ] (Random.State.int st 4))
+    | 3 -> Stdlib.Obj.repr (List.nth_exn [ -1L; 0xFFFF_FFFF_FFFF_FFFEL; Stdlib.Int64.max_int ] (Random.State.int st 3))
+    | 4 -> Stdlib.Obj.repr (List.nth_exn [ -2l; Stdlib.Int32.min_int; 123l ] (Random.State.int st 3))
+    | 5 -> Stdlib.Obj.repr [| 1.5; -2.0 |]
+    | 6 -> Stdlib.Obj.repr (value (depth + 1), value (depth + 1))
+    | 7 -> Stdlib.Obj.repr (shared, [ shared ])
+    | 8 -> Stdlib.Obj.repr (List.init (Random.State.int st 300) ~f:(fun i -> i))
+    | 9 -> Stdlib.Obj.repr (Array.init (Random.State.int st 20) ~f:(fun _ -> Some (value (depth + 1))))
+    | _ -> Stdlib.Obj.repr (Some (value (depth + 1)))
+  in
+  let same = ref 0 in
+  for _ = 1 to 2000 do
+    let v = value 0 in
+    let w =
+      Zinc_firmware.Fw_intern.input_value_from_bytes
+        (Bytes.of_string (Stdlib.Marshal.to_string v []))
+        0
+    in
+    if Stdlib.compare v w = 0 then Int.incr same
+  done;
+  Stdio.printf "%d of 2000 the same\n" !same;
+  [%expect {| 2000 of 2000 the same |}]
 ;;

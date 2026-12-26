@@ -1032,6 +1032,17 @@ let run_more ~(output : output) ~environment ~system ~(image : Image.t) c name a
     done;
     st.pos <- st.pos + n;
     return (val_int n)
+  | "caml_ml_input_bigarray" ->
+    (* (channel, a char bigarray, ofs, len): as caml_ml_input *)
+    let fd = chan_fd 0 in
+    let st = input_state fd in
+    if available st = 0 then ignore (fill system fd st : int);
+    let n = Int.min (iarg 3) (available st) in
+    for k = 0 to n - 1 do
+      Bigarray.write c (arg 1) ~ofs:(iarg 2 + k) ~n:1 (Int64.of_int (Char.to_int st.buf.[st.pos + k]))
+    done;
+    st.pos <- st.pos + n;
+    return (val_int n)
   | "caml_ml_input_char" ->
     let fd = chan_fd 0 in
     let st = input_state fd in
@@ -1086,12 +1097,20 @@ let run_more ~(output : output) ~environment ~system ~(image : Image.t) c name a
     ensure system fd st 32;
     let h = Intern.read_header st.buf ~pos:st.pos in
     ensure system fd st (h.header_len + h.data_len);
-    let v = intern c st.buf ~pos:st.pos in
-    st.pos <- st.pos + h.header_len + h.data_len;
-    return v
+    (* What ZINC can't hold (an integer beyond 31 bits, say): the
+       program's Failure, past the value, as a 32-bit runtime's. *)
+    (match intern c st.buf ~pos:st.pos with
+     | v ->
+       st.pos <- st.pos + h.header_len + h.data_len;
+       return v
+     | exception Intern.Error m ->
+       st.pos <- st.pos + h.header_len + h.data_len;
+       Some (Raise (failure c m)))
   | "caml_input_value_from_bytes" ->
     let s = string_value c (arg 0) in
-    return (intern c s ~pos:(iarg 1))
+    (match intern c s ~pos:(iarg 1) with
+     | v -> return v
+     | exception Intern.Error m -> Some (Raise (failure c m)))
   | "caml_marshal_data_size" ->
     let s = string_value c (arg 0) in
     return (val_int (Intern.read_header s ~pos:(iarg 1)).data_len)
@@ -1188,7 +1207,13 @@ let run_more ~(output : output) ~environment ~system ~(image : Image.t) c name a
     let bytecode = alloc c ~tag:251 [ val_int base; val_int (Array.length code) ] in
     return (alloc c ~tag:0 [ bytecode; closure ])
   | "caml_static_release_bytecode" -> return unit
-  | "caml_dynlink_open_lib" | "caml_dynlink_lookup_symbol" | "caml_dynlink_add_primitive" ->
+  (* A library's C stubs: there are none to load, but the toplevel's #load
+     opens them first. Their primitives are the ones in the program's PRIM
+     table (the board toplevel lists all of ZINC's), found there before
+     any library's symbols are looked up: opened as nothing, and nothing is
+     found in them (unit, as dll_sym's "not found"). *)
+  | "caml_dynlink_open_lib" | "caml_dynlink_lookup_symbol" -> return unit
+  | "caml_dynlink_add_primitive" ->
     Some (Raise (failure c "dynamic loading of C libraries isn't supported"))
   | "caml_dynlink_get_current_libs" -> return (Layout.atom 0)
   | "caml_dynlink_close_lib" -> return unit

@@ -10,3 +10,4 @@ tools/i686/
 conformance/work/
 conformance/*.out
 journal.md
+.eio-lib-stage/

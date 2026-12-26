@@ -3,14 +3,24 @@
 ; runtime's and ZINC's devices' (zinc_io_read, zinc_io_write), which the
 ; image builder maps to the core's.
 
+(executable
+ (name prims_gen)
+ (modules prims_gen)
+ (libraries zinc_isa))
+
+; The runtime's primitives and ZINC's (prims_gen.ml), each once: the
+; toplevel's PRIM table, so that libraries it #loads find theirs.
+
 (rule
  (targets prims.txt)
  (action
   (with-stdout-to
    prims.txt
-   (progn
-    (run %{bin:ocamlrun} -p)
-    (echo "zinc_io_read\nzinc_io_write\n")))))
+   (pipe-stdout
+    (progn
+     (run %{bin:ocamlrun} -p)
+     (run ./prims_gen.exe))
+    (run sort -u)))))
 
 (rule
  (targets ocaml-toplevel.byte zinc.cmi)

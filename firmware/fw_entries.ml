@@ -206,6 +206,13 @@ let table () =
     ; Obj.repr Fw_bigstring.alloc_dummy_lazy
     ; Obj.repr Fw_bigstring.update_dummy_lazy
     ; Obj.repr Fw_bigstring.lazy_make_forward
+    ; Obj.repr Fw_bigstring.ml_input_bigarray
+    ; Obj.repr Fw_bigstring.dynlink_open_lib
+    ; Obj.repr Fw_bigstring.dynlink_lookup_symbol
+    ; Obj.repr Fw_intern.input_value
+    ; Obj.repr Fw_intern.input_value_from_bytes
+    ; Obj.repr Fw_intern.input_int
+    ; Obj.repr Fw_intern.output_int
     ]
   in
   let table = Array.make (List.length entries) (Obj.repr 0) in

@@ -1,0 +1,7 @@
+; strip_cma: a .cma without debugging events, for the board toplevel's #load
+; (tools/eio-lib.sh).
+
+(executable
+ (name strip_cma)
+ (modules strip_cma)
+ (libraries compiler-libs.common))

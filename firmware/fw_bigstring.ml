@@ -237,3 +237,26 @@ let lazy_make_forward (v : Obj.t) : Obj.t =
   Obj.set_field f 0 v;
   f
 ;;
+
+(* {1 Channels into bigarrays (In_channel.really_input_bigarray: the
+   toplevel's #load reads code so)} *)
+
+(* Through caml_ml_input (the core's for the image's files, else the
+   firmware's), then the core's copy. *)
+external ml_input : Obj.t -> Bytes.t -> int -> int -> int = "caml_ml_input"
+
+let ml_input_bigarray (chan : Obj.t) (ba : Obj.t) (ofs : int) (len : int) : int =
+  let b = Bytes.create len in
+  let n = ml_input chan b 0 len in
+  let block, at = data ba in
+  blit_raw (Obj.repr b) 0 block (at + ofs) n;
+  n
+;;
+
+(* {1 Libraries' C stubs, for the toplevel's #load (as the host)} *)
+
+(* There are none to load: their primitives are in the toplevel's PRIM
+   table, found there first. Opened as nothing; nothing found in them
+   (unit: dll_sym's "not found"). *)
+let dynlink_open_lib (_ : Obj.t) : Obj.t = Obj.repr ()
+let dynlink_lookup_symbol (_ : Obj.t) (_ : Obj.t) : Obj.t = Obj.repr ()

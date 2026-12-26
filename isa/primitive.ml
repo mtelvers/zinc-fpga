@@ -689,6 +689,14 @@ let fallbacks =
   ; "caml_alloc_dummy_lazy", 1
   ; "caml_update_dummy_lazy", 2
   ; "caml_lazy_make_forward", 1
+  ; "caml_ml_input_bigarray", 4
+  ; "caml_dynlink_open_lib", 1
+  ; "caml_dynlink_lookup_symbol", 2
+  ; (* firmware/fw_intern.ml: input_value from the card's files *)
+    "caml_input_value", 1
+  ; "caml_input_value_from_bytes", 2
+  ; "caml_ml_input_int", 1
+  ; "caml_ml_output_int", 2
   ]
 ;;
 

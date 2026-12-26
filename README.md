@@ -80,6 +80,8 @@ effects, `Eio.Net` over the board's TCP stack, clocks from the core's time.
 `eio/hello_cohttp.ml` is a cohttp-eio web server on it, hosted
 (`tools/zinc-pi.sh run _build/default/eio/hello_cohttp.bc`) or standalone
 from the SD card (`tools/zinc-pi.sh sd-write ...`).
+`examples/README.md` has the two ways to use them: a program built on a
+PC, or `#load` from the board's own toplevel (`tools/eio-lib.sh`).
 `eio/hello_client.ml` is cohttp-eio's client: names looked up by DNS
 (`board/dns.ml`), connections opened by the TCP stack.
 Files are `Eio.Fs` through the standard library's channels: the host's
