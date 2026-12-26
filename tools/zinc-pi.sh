@@ -21,6 +21,16 @@ root=$(dirname "$here")
 pi="ssh -p 50022 mtelvers@localhost"
 pi_scp="scp -q -P 50022"
 remote=zinc-host
+# The standard library's .cmi files on the Pi (the compiler's version's):
+# images carry OCAMLLIB's. The toplevel can't type anything without them
+# ("Unbound module Stdlib"), so for it there's a default; other programs
+# don't need them (OCAMLLIB still adds them if set).
+stdlib_for() {
+  case $(basename "$1") in
+    ocaml-toplevel*) echo "${OCAMLLIB:-/home/mtelvers/zinc-stdlib}" ;;
+    *) echo "${OCAMLLIB:-}" ;;
+  esac
+}
 # The board's UART: the Digilent USB device's second interface (override
 # with ZINC_SERIAL_DEVICE).
 serial=${ZINC_SERIAL_DEVICE:-$($pi 'ls /dev/serial/by-id/usb-Digilent_Digilent_USB_Device_*-if01-port0 | head -1' < /dev/null)}
@@ -63,7 +73,7 @@ opam exec --switch=zinc -- dune build --root . bin/zinc.exe bin/ddrtest.exe 2>&1
     # The FTDI driver's default 16 ms latency timer delays every small read.
     $pi "tty=\$(basename \$(readlink -f $serial));
          echo 1 | sudo -n tee /sys/bus/usb-serial/devices/\$tty/latency_timer >/dev/null;
-         ZINC_DEBUG=${ZINC_DEBUG:-} ZINC_PATH_MAP=${ZINC_PATH_MAP:-} OCAMLLIB=${OCAMLLIB:-} ZINC_DEBUG_REIFY=${ZINC_DEBUG_REIFY:-} ZINC_PROFILE=${ZINC_PROFILE:-} ZINC_IMAGE=${ZINC_IMAGE:-} ZINC_INTERRUPT_AFTER=${ZINC_INTERRUPT_AFTER:-} ZINC_INTERRUPT_REPEAT=${ZINC_INTERRUPT_REPEAT:-} ZINC_FIRMWARE=\${ZINC_FIRMWARE-\$HOME/$remote/firmware.byte} ZINC_EXTRA_CMI=\$HOME/$remote/zinc.cmi ZINC_SERIAL='socat - $serial,b2000000,raw,echo=0' $remote/_build/default/bin/zinc.exe run $name $*;
+         ZINC_DEBUG=${ZINC_DEBUG:-} ZINC_PATH_MAP=${ZINC_PATH_MAP:-} OCAMLLIB=$(stdlib_for "$byte") ZINC_DEBUG_REIFY=${ZINC_DEBUG_REIFY:-} ZINC_PROFILE=${ZINC_PROFILE:-} ZINC_IMAGE=${ZINC_IMAGE:-} ZINC_INTERRUPT_AFTER=${ZINC_INTERRUPT_AFTER:-} ZINC_INTERRUPT_REPEAT=${ZINC_INTERRUPT_REPEAT:-} ZINC_FIRMWARE=\${ZINC_FIRMWARE-\$HOME/$remote/firmware.byte} ZINC_EXTRA_CMI=\$HOME/$remote/zinc.cmi ZINC_SERIAL='socat - $serial,b2000000,raw,echo=0' $remote/_build/default/bin/zinc.exe run $name $*;
          status=\$?; touch -c $name $name.image-*; exit \$status"
     ;;
   ddrtest)
@@ -78,7 +88,8 @@ opam exec --switch=zinc -- dune build --root . bin/zinc.exe bin/ddrtest.exe 2>&1
     $pi_scp "$byte" "mtelvers@localhost:$name"
     # The image holds the program's environment (getenv answers from it):
     # pass on the variables a run would.
-    $pi "${OCAMLLIB:+OCAMLLIB=$OCAMLLIB} ZINC_FIRMWARE=\$HOME/$remote/firmware.byte ZINC_EXTRA_CMI=\$HOME/$remote/zinc.cmi $remote/_build/default/bin/zinc.exe image $name $name.img && rm -f $name" < /dev/null
+    lib=$(stdlib_for "$byte")
+    $pi "${lib:+OCAMLLIB=$lib} ZINC_FIRMWARE=\$HOME/$remote/firmware.byte ZINC_EXTRA_CMI=\$HOME/$remote/zinc.cmi $remote/_build/default/bin/zinc.exe image $name $name.img && rm -f $name" < /dev/null
     ZINC_IMAGE=$name.img "$0" run "$root/_build/default/board/sdwrite.bc"
     $pi "rm -f $name.img" < /dev/null
     ;;

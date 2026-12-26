@@ -129,7 +129,7 @@ Pi:
 
 ```
 day10 exec . -- dune build toplevel
-OCAMLLIB=/path/to/stdlib tools/zinc-pi.sh run _build/default/toplevel/ocaml-toplevel.byte
+tools/zinc-pi.sh run _build/default/toplevel/ocaml-toplevel.byte
 ```
 
 ### Without a host
@@ -138,7 +138,7 @@ Written to the SD card, the toplevel runs on the board alone: SW0 up, then
 CPU RESET, and it boots from the card onto the VGA screen and keyboard.
 
 ```
-OCAMLLIB=/path/to/stdlib tools/zinc-pi.sh sd-write _build/default/toplevel/ocaml-toplevel.byte
+tools/zinc-pi.sh sd-write _build/default/toplevel/ocaml-toplevel.byte
 ```
 
 Files are the card's FAT32 partition's (readable on a PC too), and
