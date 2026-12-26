@@ -29,9 +29,11 @@ open! Base
 let word_bits = 32
 let pointer_of_word w = w * 4
 (* Address widths, the same whatever the memory: code word addresses
-   (1M words, 4 MiB) and data word addresses (16M words, 64 MiB). How much
-   of each exists depends on the board ([t] below). *)
-let code_bits = 20
+   (2M words, 8 MiB: room for large programs; the toplevel with Eio and
+   cohttp-eio linked in was over 4) and data word addresses (16M words, 64 MiB). How much of each
+   exists depends on the board ([t] below). On DDR2, code follows the data
+   space (Memory.code_base_word): 64 MiB + 8 MiB of the 128 MiB. *)
+let code_bits = 21
 let data_bits = 24
 (* Word 0 holds the domain-local storage root (Domain.DLS), a GC root that
    the host reads and writes for caml_domain_dls_get/set. *)

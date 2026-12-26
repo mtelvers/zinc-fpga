@@ -413,7 +413,7 @@ let%expect_test "eio fs: Eio.Path on the SD card's FAT32, standalone (Eio_zinc)"
   List.iter t.console ~f:(Stdio.printf "console|%s\n");
   Stdio.printf "blocks read %d, written %d\n" card.reads card.writes;
   [%expect {|
-    (Standalone_halted (steps 73000))
+    (Standalone_halted (steps 73083))
     console|hello
     console|from eio
     console|line: hello

@@ -654,7 +654,25 @@ let rec fork t ~new_fiber:fiber fn =
     }
 ;;
 
+(* What a run interrupted (Ctrl-C in the toplevel, say) left behind: fibres
+   queued or waiting, and wake functions for them in the network's tables.
+   Each run starts from none. *)
+let reset () =
+  let rec drain () =
+    match Lf_queue.pop sched.run_q with
+    | Some _ -> drain ()
+    | None -> ()
+  in
+  drain ();
+  sched.waiting <- 0;
+  sched.sleepers <- [];
+  List.iter (fun (c : Tcp_stack.conn) -> c.waiters <- []) !Tcp_stack.connections;
+  List.iter (fun (l : Tcp_stack.listener) -> l.lwaiters <- []) !Tcp_stack.listeners;
+  List.iter (fun (q : Dns.query) -> q.waiters <- []) !Dns.queries
+;;
+
 let run main =
+  reset ();
   let result = ref None in
   let (`Exit_scheduler : exit) =
     fork sched ~new_fiber:(Fiber_context.make_root ()) (fun () -> result := Some (main stdenv))
