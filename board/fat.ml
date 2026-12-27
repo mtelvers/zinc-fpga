@@ -18,7 +18,20 @@ type entry =
   ; directory : bool
   ; cluster : int
   ; size : int
+  ; written : int * int (* FAT's date and time *)
   }
+
+(* FAT's date and time as "YYYY-MM-DD HH:MM:SS". *)
+let string_of_written (date, time) =
+  Printf.sprintf
+    "%04d-%02d-%02d %02d:%02d:%02d"
+    ((date lsr 9) + 1980)
+    ((date lsr 5) land 15)
+    (date land 31)
+    (time lsr 11)
+    ((time lsr 5) land 63)
+    ((time land 31) * 2)
+;;
 
 let block = Bytes.create Sd.block_size
 let byte b o = Char.code (Bytes.get b o)
@@ -137,6 +150,7 @@ let list ?cluster t =
                ; directory = attributes land 0x10 <> 0
                ; cluster = (le16 b (o + 20) lsl 16) lor le16 b (o + 26)
                ; size = le32 b (o + 28)
+               ; written = le16 b (o + 24), le16 b (o + 22)
                }
                :: !entries;
           go (i + 1)))

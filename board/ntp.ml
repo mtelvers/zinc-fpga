@@ -50,10 +50,15 @@ type request =
 
 let on_answer r f = r.waiters <- f :: r.waiters
 
+(* The firmware's clock too, for files' times. *)
+external set_firmware_clock : float -> unit = "zinc_set_clock"
+
 let finish r a =
   r.answer <- a;
   (match a with
-   | Offset o -> offset := Some o
+   | Offset o ->
+     offset := Some o;
+     set_firmware_clock o
    | Pending | Refused -> ());
   Tcp_stack.udp_handlers := List.filter (fun (p, _) -> p <> r.local_port) !Tcp_stack.udp_handlers;
   let ws = r.waiters in

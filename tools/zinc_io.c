@@ -28,6 +28,13 @@ CAMLprim value zinc_io_write(value address, value v)
   return Val_unit;
 }
 
+/* The board's clock for the firmware's file times: nothing to do here. */
+CAMLprim value zinc_set_clock(value offset)
+{
+  (void)offset;
+  return Val_unit;
+}
+
 /* A register read [len] times into bytes from [ofs], and written from them:
    the core does these in a loop (a frame to or from the MAC, say). */
 CAMLprim value zinc_io_read_bytes(value address, value b, value ofs, value len)

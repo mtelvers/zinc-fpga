@@ -53,6 +53,7 @@ let table () =
     ; Obj.repr Fw_bigstring.now_ns
     ; Obj.repr Fw_bigstring.elapsed_ns
     ; Obj.repr Fw_bigstring.period_ns
+    ; Obj.repr Fw_fat.set_clock
     ; Obj.repr Fw_bigstring.runtime_events_user_register
     ; Obj.repr Fw_bigstring.runtime_events_user_write
     ; Obj.repr Fw_bigstring.runtime_events_are_active

@@ -1,5 +1,6 @@
-(* The SD card's FAT32 partition: list the root directory and show the
-   start of a file (config.txt unless another is named). *)
+(* The SD card's FAT32 partition: list the root directory, and the
+   directories in it, with the files' times; and show the start of a file
+   (config.txt unless another is named). *)
 
 open Zinc_board
 
@@ -8,11 +9,18 @@ let () =
   let fs = Fat.mount () in
   let entries = Fat.list fs in
   Printf.printf "%d entries in /\n" (List.length entries);
+  let show indent (e : Fat.entry) =
+    Printf.printf
+      "%s%-40s %8s  %s\n"
+      indent
+      (if e.directory then e.name ^ "/" else e.name)
+      (if e.directory then "<dir>" else string_of_int e.size)
+      (Fat.string_of_written e.written)
+  in
   List.iter
     (fun (e : Fat.entry) ->
-      if e.directory
-      then Printf.printf "  %-40s <dir>\n" (e.name ^ "/")
-      else Printf.printf "  %-40s %d\n" e.name e.size)
+      show "  " e;
+      if e.directory then List.iter (show "    ") (Fat.list ~cluster:e.cluster fs))
     entries;
   let name = if Array.length Sys.argv > 1 then Sys.argv.(1) else "config.txt" in
   let t0 = Sys.time () in

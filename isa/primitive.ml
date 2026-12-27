@@ -747,6 +747,8 @@ module Firmware = struct
     ; "ocaml_mtime_clock_now_ns", 1
     ; "ocaml_mtime_clock_elapsed_ns", 1
     ; "ocaml_mtime_clock_period_ns", 1
+    ; (* not a primitive: the board's clock for files' times (Ntp) *)
+      "zinc_set_clock", 1
     ; "caml_runtime_events_user_register", 3
     ; "caml_runtime_events_user_write", 3
     ; "caml_ml_runtime_events_are_active", 1

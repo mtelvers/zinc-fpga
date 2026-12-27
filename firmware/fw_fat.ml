@@ -396,8 +396,43 @@ let write_slot t (blk, o) f =
   t.dev.write blk b
 ;;
 
-(* A date (2025-01-01) and time (00:00) for new entries. *)
+(* A date (2025-01-01) and time (00:00) for new entries, until the
+   board's clock is set: zinc_set_clock (the board library's Ntp) gives the
+   offset from Sys.time to seconds since 1970, UTC. *)
 let fixed_date = ((2025 - 1980) lsl 9) lor (1 lsl 5) lor 1
+let clock_offset : float option ref = ref None
+let set_clock (offset : float) : unit = clock_offset := Some offset
+
+(* FAT's date and time for now: days to a date as civil_from_days. *)
+let stamp () =
+  match !clock_offset with
+  | None -> fixed_date, 0
+  | Some offset ->
+    let t = Sys.time () +. offset in
+    let days = int_of_float (t /. 86400.0) in
+    let secs = int_of_float (t -. (float_of_int days *. 86400.0)) in
+    let z = days + 719468 in
+    let era = z / 146097 in
+    let doe = z - (era * 146097) in
+    let yoe = (doe - (doe / 1460) + (doe / 36524) - (doe / 146096)) / 365 in
+    let doy = doe - ((365 * yoe) + (yoe / 4) - (yoe / 100)) in
+    let mp = ((5 * doy) + 2) / 153 in
+    let d = doy - (((153 * mp) + 2) / 5) + 1 in
+    let m = if mp < 10 then mp + 3 else mp - 9 in
+    let y = yoe + (era * 400) + if m <= 2 then 1 else 0 in
+    ( ((y - 1980) lsl 9) lor (m lsl 5) lor d
+    , ((secs / 3600) lsl 11) lor ((secs / 60 mod 60) lsl 5) lor (secs mod 60 / 2) )
+;;
+
+(* An entry's times (at [o] in [b]): created, accessed and written now. *)
+let set_times b o =
+  let date, time = stamp () in
+  set16 b (o + 14) time;
+  set16 b (o + 16) date;
+  set16 b (o + 18) date;
+  set16 b (o + 22) time;
+  set16 b (o + 24) date
+;;
 
 (* A new entry called [name] in the directory at [cluster]. *)
 let create t cluster name ~directory ~first_cluster ~size =
@@ -442,9 +477,7 @@ let create t cluster name ~directory ~first_cluster ~size =
     Bytes.fill b o 32 '\000';
     Bytes.blit short 0 b o 11;
     set8 b (o + 11) (if directory then 0x10 else 0x20);
-    set16 b (o + 16) fixed_date;
-    set16 b (o + 18) fixed_date;
-    set16 b (o + 24) fixed_date;
+    set_times b o;
     set16 b (o + 20) (first_cluster lsr 16);
     set16 b (o + 26) first_cluster;
     set32 b (o + 28) size);
@@ -463,7 +496,11 @@ let update t e =
   write_slot t (e.block, e.offset) (fun b o ->
     set16 b (o + 20) (e.cluster lsr 16);
     set16 b (o + 26) e.cluster;
-    set32 b (o + 28) (if e.directory then 0 else e.size))
+    set32 b (o + 28) (if e.directory then 0 else e.size);
+    (* written now *)
+    let date, time = stamp () in
+    set16 b (o + 22) time;
+    set16 b (o + 24) date)
 ;;
 
 (* Remove [e]'s entries (not its clusters). *)
@@ -533,8 +570,7 @@ let make_directory t names ~path =
     Bytes.fill b o 32 '\000';
     Bytes.blit_string (name ^ String.make (11 - String.length name) ' ') 0 b o 11;
     set8 b (o + 11) 0x10;
-    set16 b (o + 16) fixed_date;
-    set16 b (o + 24) fixed_date;
+    set_times b o;
     set16 b (o + 20) (cluster lsr 16);
     set16 b (o + 26) cluster
   in
