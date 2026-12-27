@@ -1043,3 +1043,27 @@
  (targets edit_test.trace)
  (action
   (write-file edit_test.trace "")))
+
+(rule
+ (targets marshal_test.byte)
+ (deps marshal_test.ml)
+ (action
+  (run %{bin:ocamlc} -use-runtime %{dep:../../tools/i686/ocamlrund} %{deps} -o %{targets})))
+
+;; No trace (it runs standalone); the reference's output to compare with.
+
+(rule
+ (targets marshal_test.trace)
+ (action
+  (write-file marshal_test.trace "")))
+
+(rule
+ (targets marshal_test.out)
+ (deps marshal_test.byte)
+ (action
+  (setenv
+   OCAMLRUNPARAM
+   v=0
+   (with-stdout-to
+    %{targets}
+    (run %{dep:../../tools/i686/ocamlrund} ./marshal_test.byte)))))

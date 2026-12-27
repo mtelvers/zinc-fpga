@@ -11,6 +11,7 @@
    ../firmware/firmware.byte
    ../firmware/fw_entries.ml
    programs/stdlib_fallbacks_test.out
+   programs/marshal_test.out
    fat32.img
    programs/gcstress.byte
    ../eio/fs_test.bc

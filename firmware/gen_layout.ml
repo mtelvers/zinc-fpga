@@ -13,7 +13,10 @@ let () =
      let record_handle_effect = %d\n\
      let record_parent = %d\n\
      let record_sp = %d\n\
-     let record_live = %d\n"
+     let record_live = %d\n\
+     let custom_int64 = %d\n\
+     let custom_int32 = %d\n\
+     let custom_nativeint = %d\n"
     l.fiber_slots
     l.fiber_words
     (fiber_record l 0)
@@ -23,4 +26,7 @@ let () =
     record_parent
     record_sp
     record_live
+    custom_int64
+    custom_int32
+    custom_nativeint
 ;;

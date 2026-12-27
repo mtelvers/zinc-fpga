@@ -417,7 +417,7 @@ let%expect_test "the firmware's table: as many entries as Primitive.Firmware's" 
     + List.length (String.substr_index_all text ~may_overlap:false ~pattern:"Obj.repr random_seed")
   in
   Stdio.printf "%d %d\n" n Zinc_isa.Primitive.Firmware.count;
-  [%expect {| 199 199 |}]
+  [%expect {| 204 204 |}]
 ;;
 
 (* Fw_libm against glibc: the worst error in ulps of each function. *)
@@ -635,4 +635,58 @@ let%expect_test "Fw_intern: input_value against Marshal" =
   done;
   Stdio.printf "%d of 2000 the same\n" !same;
   [%expect {| 2000 of 2000 the same |}]
+;;
+
+let%expect_test "Fw_extern: output_value against Marshal, byte for byte" =
+  let module Native_raw = struct
+    (* A real int (not the pointer itself, which the collector would
+       follow from the table). *)
+    let address (v : Stdlib.Obj.t) : int = (Stdlib.Obj.magic v : int) lsr 1
+    let blit v ofs dst at n = Stdlib.Bytes.unsafe_blit (Stdlib.Obj.obj v : Bytes.t) ofs dst at n
+    let ops x = Stdlib.Obj.field (Stdlib.Obj.repr x) 0
+
+    let custom_kind v =
+      let o = Stdlib.Obj.field v 0 in
+      if phys_equal o (ops 0L)
+      then `Int64
+      else if phys_equal o (ops 0l)
+      then `Int32
+      else if phys_equal o (ops 0n)
+      then `Nativeint
+      else `Other
+    ;;
+
+    let custom_data = 8
+  end
+  in
+  let module E = Zinc_firmware.Fw_extern.Make (Native_raw) in
+  let st = Random.State.make [| 11 |] in
+  let shared = "shared" in
+  let rec value depth : Stdlib.Obj.t =
+    match Random.State.int st (if depth > 3 then 7 else 12) with
+    | 0 -> Stdlib.Obj.repr (List.nth_exn [ 0; 63; 64; -1; -129; 1000; -70000; 1_000_000_000; 1 lsl 40 ] (Random.State.int st 9))
+    | 1 -> Stdlib.Obj.repr (List.nth_exn [ 0.; -0.; 1.5; 1e100; Float.infinity ] (Random.State.int st 5))
+    | 2 -> Stdlib.Obj.repr (List.nth_exn [ ""; "a"; String.make 40 'x'; String.make 300 'y' ] (Random.State.int st 4))
+    | 3 -> Stdlib.Obj.repr (List.nth_exn [ -1L; 0xFFFF_FFFF_FFFF_FFFEL; Stdlib.Int64.max_int ] (Random.State.int st 3))
+    | 4 -> Stdlib.Obj.repr (List.nth_exn [ -2l; Stdlib.Int32.min_int; 123l ] (Random.State.int st 3))
+    | 5 -> Stdlib.Obj.repr [| 1.5; -2.0 |]
+    | 6 -> Stdlib.Obj.repr (List.nth_exn [ 7n; -1n ] (Random.State.int st 2))
+    | 7 -> Stdlib.Obj.repr (value (depth + 1), value (depth + 1))
+    | 8 -> Stdlib.Obj.repr (shared, [ shared ], shared)
+    | 9 -> Stdlib.Obj.repr (List.init (Random.State.int st 3000) ~f:(fun i -> i))
+    | 10 -> Stdlib.Obj.repr (Array.init (Random.State.int st 30) ~f:(fun _ -> Some (value (depth + 1))))
+    | _ -> Stdlib.Obj.repr (Some (value (depth + 1)), `Tag 3)
+  in
+  let same = ref 0
+  and same_unshared = ref 0 in
+  for _ = 1 to 1000 do
+    let v = value 0 in
+    Stdlib.Gc.full_major ();
+    let ours = Bytes.to_string (E.marshal v) in
+    if String.equal ours (Stdlib.Marshal.to_string v []) then Int.incr same;
+    let ours = Bytes.to_string (E.marshal ~sharing:false v) in
+    if String.equal ours (Stdlib.Marshal.to_string v [ No_sharing ]) then Int.incr same_unshared
+  done;
+  Stdio.printf "%d and %d of 1000 the same\n" !same !same_unshared;
+  [%expect {| 1000 and 1000 of 1000 the same |}]
 ;;

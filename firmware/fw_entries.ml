@@ -214,6 +214,11 @@ let table () =
     ; Obj.repr Fw_intern.input_value_from_bytes
     ; Obj.repr Fw_intern.input_int
     ; Obj.repr Fw_intern.output_int
+    ; Obj.repr Fw_bigstring.output_value
+    ; Obj.repr Fw_bigstring.output_value_to_bytes
+    ; Obj.repr Fw_bigstring.output_value_to_string
+    ; Obj.repr Fw_bigstring.output_value_to_buffer
+    ; Obj.repr Fw_intern.marshal_data_size
     ]
   in
   let table = Array.make (List.length entries) (Obj.repr 0) in

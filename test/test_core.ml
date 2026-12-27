@@ -84,7 +84,7 @@ let%expect_test "tags: ocamllex with position memory, and an empty token (firmwa
   let t = run ~layout:Zinc_isa.Layout.ddr ~firmware:true "tags_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 6091)) (t.cycles 163144))
+    ((Matched (steps 6091)) (t.cycles 164562))
     output: "ab=12 x=3 cd=456 word ef=7 \nempty: lexing: empty token\n", host calls: 23
     |}]
 ;;
@@ -147,7 +147,7 @@ let%expect_test "conv: format_int, int_of_string (firmware), Bigarray creation" 
   let t = run ~layout:Zinc_isa.Layout.ddr ~firmware:true "conv_test" in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 8298)) (t.cycles 232541))
+    ((Matched (steps 8298)) (t.cycles 233959))
     output: "0 7 -42 1000000000 1073741823 -1073741824 123456\n-17|   42|ff|-1234|BEEF|10|2147483647|7fffffff|17777777777|7|0\n123 -45 6 1000 1073741823 -1073741824 F 31 F F F\n5 z 3 77 2 0\n", host calls: 23
     |}]
 ;;
@@ -297,7 +297,7 @@ let%expect_test "fmt_small: float strings by the firmware" =
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   Stdio.print_s [%sexp (t.host_primitives : string list)];
   [%expect {|
-    ((Matched (steps 546)) (t.cycles 233264))
+    ((Matched (steps 546)) (t.cycles 234682))
     output: "1.5\n0.0025\n", host calls: 8
     (caml_ml_output caml_ml_output_char caml_ml_flush)
     |}]
@@ -342,7 +342,7 @@ let%expect_test "break: Ctrl-C (typed) raises Sys.Break (firmware's zinc_break)"
   Stdio.print_s [%sexp (t.outcome : Lockstep.outcome)];
   List.iter t.console ~f:(Stdio.printf "console|%s\n");
   [%expect {|
-    (Standalone_halted (steps 564754))
+    (Standalone_halted (steps 564282))
     console|Break out of a loop
     console|Break out of a recursion
     console|done
@@ -430,6 +430,44 @@ let%expect_test "eio fs: Eio.Path on the SD card's FAT32, standalone (Eio_zinc)"
     |}]
 ;;
 
+let%expect_test "marshal: Marshal's output standalone (firmware), as the reference" =
+  let t =
+    Lockstep.run
+      ~max_cycles:200_000_000
+      ~layout:Zinc_isa.Layout.ddr
+      ~environment:(environment "marshal_test")
+      ~firmware:"../firmware/firmware.byte"
+      ~standalone:true
+      ~byte:"programs/marshal_test.byte"
+      ~trace:"programs/marshal_test.trace"
+      ()
+  in
+  Stdio.print_s [%sexp (t.outcome : Lockstep.outcome)];
+  let reference = String.split_lines (Stdio.In_channel.read_all "programs/marshal_test.out") in
+  List.iter t.console ~f:(Stdio.printf "console|%s\n");
+  Stdio.printf "same as the reference: %b\n" ([%equal: string list] t.console reference);
+  [%expect {|
+    (Standalone_halted (steps 58152))
+    console|ints 63 9e807c944768 8a79044f51ed true
+    console|strings 400 2bda2e5576bd f1fbab8fa648 true
+    console|floats 57 6fa30a4b3da6 71915c8867af true
+    console|float array 46 d4c6426aab51 e65578f698d8 true
+    console|boxed 79 46fb11cfc0c0 f9ed9c6c893a true
+    console|record 50 21500122902b fa0a19c2c658 true
+    console|long list 3956 5b6b67ab3b5b 4dc811e72e73 true
+    console|shared 40 e9b5025df8fa 4b99100c981e true
+    console|variants 40 8d8b39abea43 280470ff854b true
+    console|exception 56 f730e989cc55 b218827faf71 true
+    console|big block 45 507acda5077a 771cc62a56fc true
+    console|to_buffer 35 true
+    console|Marshal.to_buffer: buffer overflow
+    console|cycle 26 1 2
+    console|output_value: functional value
+    console|done
+    same as the reference: true
+    |}]
+;;
+
 let%expect_test "stdlib fallbacks: Random, maths, bytes, float arrays, Digest, %h, standalone" =
   let t =
     Lockstep.run
@@ -513,7 +551,7 @@ let%expect_test "break after reading a line: Ctrl-C, no Return after it" =
   Stdio.print_s [%sexp (t.outcome : Lockstep.outcome)];
   List.iter t.console ~f:(Stdio.printf "console|%s\n");
   [%expect {|
-    (Standalone_halted (steps 315606))
+    (Standalone_halted (steps 315134))
     console|go
     console|read
     console|Break
@@ -565,13 +603,13 @@ let%expect_test "break: Ctrl-C held down (repeats, back to back and 10 ms apart)
   run "\001\001\003\003\003\003\003\003";
   run "\001\001\003\001\003\001\003\001\003\001\003\001\003";
   [%expect {|
-    (Uncaught_exception (steps 312915))
+    (Uncaught_exception (steps 312443))
     console|Interrupted 1
     console|Interrupted 2
     console|Interrupted 3
     console|Interrupted 4
     console|Interrupted 5
-    (Standalone_halted (steps 312996))
+    (Standalone_halted (steps 312524))
     console|Interrupted 1
     console|Interrupted 2
     console|Interrupted 3
@@ -606,7 +644,7 @@ let%expect_test "edit: the toplevel's editor, a file saved on the SD card" =
   Stdio.print_s [%sexp (t.outcome : Lockstep.outcome)];
   List.iter t.console ~f:(Stdio.printf "console|%s\n");
   [%expect {|
-    (Standalone_halted (steps 829473))
+    (Standalone_halted (steps 829144))
     console|let x = 1
     console|let y = x + 2
     console|hello.ml
@@ -898,7 +936,7 @@ let%expect_test "effects_test with firmware: fibres made and continuations taken
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   Stdio.print_s [%sexp (t.host_primitives : string list)];
   [%expect {|
-    ((Matched (steps 47091)) (t.cycles 358861))
+    ((Matched (steps 47091)) (t.cycles 360279))
     output: "counter: 15\nreturned 9\nraised Effects_test.Boom(7)\nreturned 99\nnested: 12\ndiscontinue: 42\nunhandled Get\nreturned 5\nalready resumed\nshallow: 16\ngenerated: 51200\nfibers: 1275\n", host calls: 47
     (caml_ml_output caml_ml_output_char caml_ml_flush zinc_store_int
      caml_array_unsafe_set)
@@ -926,7 +964,7 @@ let%expect_test "calc_test: ocamlyacc (host) and ocamllex (firmware) automata, f
   in
   Stdio.printf "output: %S, host calls: %d\n" t.output t.host_calls;
   [%expect {|
-    ((Matched (steps 16204)) (t.cycles 419904))
+    ((Matched (steps 16204)) (t.cycles 424683))
     output: "7 9 -2 \n42 80 0 \nparse error\n5 \n", host calls: 140
     |}]
 ;;

@@ -697,6 +697,12 @@ let fallbacks =
   ; "caml_input_value_from_bytes", 2
   ; "caml_ml_input_int", 1
   ; "caml_ml_output_int", 2
+  ; (* firmware/fw_extern.ml: Marshal's output *)
+    "caml_output_value", 3
+  ; "caml_output_value_to_bytes", 2
+  ; "caml_output_value_to_string", 2
+  ; "caml_output_value_to_buffer", 5
+  ; "caml_marshal_data_size", 2
   ]
 ;;
 

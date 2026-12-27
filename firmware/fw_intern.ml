@@ -73,11 +73,14 @@ let decode (s : Bytes.t) pos ~objects =
     Obj.repr (Int64.float_of_bits (if big then be64 s at else le64 s at))
   in
   let double_array n big =
-    let a = Obj.new_block Obj.double_array_tag n in
+    (* Array.create_float: a float array as the runtime lays it out (on
+       ZINC, Obj.new_block's size would be words, not floats). *)
+    let fa = Array.create_float n in
+    let a = Obj.repr fa in
     ignore (remember a);
     for k = 0 to n - 1 do
       let at = take 8 in
-      Obj.set_double_field a k (Int64.float_of_bits (if big then be64 s at else le64 s at))
+      Array.unsafe_set fa k (Int64.float_of_bits (if big then be64 s at else le64 s at))
     done;
     a
   in
@@ -193,4 +196,14 @@ let output_int (chan : Obj.t) (v : int) : unit =
     Bytes.unsafe_set b k (Char.unsafe_chr ((v asr (8 * (3 - k))) land 0xFF))
   done;
   ml_output chan b 0 4
+;;
+
+(* Marshal.data_size (caml_marshal_data_size): the data's length from the
+   header at [ofs]. *)
+let marshal_data_size (s : Bytes.t) (ofs : int) : int =
+  if small_magic s ofs
+  then be32 s (ofs + 4)
+  else if big_magic s ofs
+  then Int64.to_int (be64 s (ofs + 8))
+  else fail "bad object"
 ;;

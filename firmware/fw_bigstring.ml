@@ -260,3 +260,49 @@ let ml_input_bigarray (chan : Obj.t) (ba : Obj.t) (ofs : int) (len : int) : int 
    (unit: dll_sym's "not found"). *)
 let dynlink_open_lib (_ : Obj.t) : Obj.t = Obj.repr ()
 let dynlink_lookup_symbol (_ : Obj.t) (_ : Obj.t) : Obj.t = Obj.repr ()
+
+(* {1 Marshal's output without a host (Fw_extern), on ZINC's memory} *)
+
+module Zinc_raw = struct
+  let address = address
+  let blit v ofs (dst : Bytes.t) at n = blit_raw v ofs (Obj.repr dst) at n
+
+  (* A custom block's operations: its first word, an id (Zinc_isa.Layout). *)
+  let custom_kind v =
+    let id = load_int (address v) in
+    if id = Fw_layout.custom_int64
+    then `Int64
+    else if id = Fw_layout.custom_int32
+    then `Int32
+    else if id = Fw_layout.custom_nativeint
+    then `Nativeint
+    else `Other
+  ;;
+
+  let custom_data = 4
+end
+
+module Extern = Fw_extern.Make (Zinc_raw)
+
+external ml_output_bytes : Obj.t -> Bytes.t -> int -> int -> unit = "caml_ml_output_bytes"
+
+let output_value (chan : Obj.t) (v : Obj.t) (flags : Obj.t) : unit =
+  let b = Extern.marshal ~sharing:(Extern.sharing_of flags) v in
+  ml_output_bytes chan b 0 (Bytes.length b)
+;;
+
+let output_value_to_bytes (v : Obj.t) (flags : Obj.t) : Bytes.t =
+  Extern.marshal ~sharing:(Extern.sharing_of flags) v
+;;
+
+let output_value_to_string (v : Obj.t) (flags : Obj.t) : string =
+  Bytes.unsafe_to_string (output_value_to_bytes v flags)
+;;
+
+let output_value_to_buffer (buf : Bytes.t) (ofs : int) (len : int) (v : Obj.t) (flags : Obj.t) : int =
+  let b = output_value_to_bytes v flags in
+  let n = Bytes.length b in
+  if n > len then failwith "Marshal.to_buffer: buffer overflow";
+  Bytes.blit b 0 buf ofs n;
+  n
+;;
