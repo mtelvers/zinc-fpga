@@ -430,6 +430,33 @@ let%expect_test "eio fs: Eio.Path on the SD card's FAT32, standalone (Eio_zinc)"
     |}]
 ;;
 
+let%expect_test "graphics: the console's bitmap, plots, fills and points read back" =
+  let t =
+    Lockstep.run
+      ~max_cycles:20_000_000
+      ~layout:Zinc_isa.Layout.ddr
+      ~environment:(environment "graphics_test")
+      ~firmware:"../firmware/firmware.byte"
+      ~standalone:true
+      ~byte:"programs/graphics_test.byte"
+      ~trace:"programs/graphics_test.trace"
+      ()
+  in
+  Stdio.print_s [%sexp (t.outcome : Lockstep.outcome)];
+  List.iter t.console ~f:(Stdio.printf "console|%s\n");
+  [%expect {|
+    (Standalone_halted (steps 23454))
+    console|mode 1
+    console|busy 1
+    console|filled 1 1 1
+    console|plot 4 1
+    console|rect 9 9 1 1 1
+    console|outside 1
+    console|clipped 3 3 1 1
+    console|done
+    |}]
+;;
+
 let%expect_test "marshal: Marshal's output standalone (firmware), as the reference" =
   let t =
     Lockstep.run
@@ -644,7 +671,7 @@ let%expect_test "edit: the toplevel's editor, a file saved on the SD card" =
   Stdio.print_s [%sexp (t.outcome : Lockstep.outcome)];
   List.iter t.console ~f:(Stdio.printf "console|%s\n");
   [%expect {|
-    (Standalone_halted (steps 829144))
+    (Standalone_halted (steps 829141))
     console|let x = 1
     console|let y = x + 2
     console|hello.ml

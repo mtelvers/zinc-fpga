@@ -171,6 +171,7 @@ let create_with
   ?(phy_reset_cycles = 500_000)
   ?(ddr_init_delay = 4_000_000)
   ?(load_watchdog = 100_000_000)
+  ?(clock_hz = 50_000_000)
   ~layout
   ~memory
   ?dram
@@ -287,6 +288,17 @@ let create_with
      2 done or disarmed (the host spoke first). *)
   let autoboot = reg 2 in
   let autoboot_error = reg 4 in
+  (* Milliseconds since configuration (or reset), and their count when the
+     boot from the card started the core: Io_map.boot_ms. *)
+  let ms_cycles = clock_hz / 1000 in
+  let ms_tick =
+    Signal.reg_fb spec ~width:(Int.ceil_log2 ms_cycles) ~f:(fun c ->
+      Signal.(mux2 (c ==:. ms_cycles - 1) (zero (width c)) (c +:. 1)))
+  in
+  let ms_since_reset =
+    Signal.reg_fb spec ~width:32 ~f:(fun c -> Signal.(mux2 (ms_tick ==:. ms_cycles - 1) (c +:. 1) c))
+  in
+  let boot_ms = reg 32 in
   (* For 'V': the boot's load: bytes taken from the card, and whether the
      watchdog stopped it (bit 31) with memory busy (bit 30). *)
   let autoboot_taken = reg 24 in
@@ -399,6 +411,7 @@ let create_with
       ; stdio_value = lsb data |: stdio_force.value
       ; inject_valid = inject.value
       ; inject_byte = sel_bottom data 8
+      ; boot_ms = boot_ms.value
       }
   in
   io_rdata <== io.rdata;
@@ -545,7 +558,12 @@ let create_with
                      ; autoboot_error <-- sd_boot.error
                      ; when_
                          (sd_boot.error ==:. 0)
-                         [ stdio_set <-- vdd; stdio_force <-- vdd; standalone <--. 1; start <-- vdd ]
+                         [ stdio_set <-- vdd
+                         ; stdio_force <-- vdd
+                         ; standalone <--. 1
+                         ; start <-- vdd
+                         ; boot_ms <-- ms_since_reset
+                         ]
                      ]
                  ]
                  @ reply

@@ -1067,3 +1067,16 @@
    (with-stdout-to
     %{targets}
     (run %{dep:../../tools/i686/ocamlrund} ./marshal_test.byte)))))
+
+(rule
+ (targets graphics_test.byte)
+ (deps graphics_test.ml)
+ (action
+  (run %{bin:ocamlc} -use-runtime %{dep:../../tools/i686/ocamlrund} %{deps} -o %{targets})))
+
+;; No trace: it runs standalone (the reference has no console).
+
+(rule
+ (targets graphics_test.trace)
+ (action
+  (write-file graphics_test.trace "")))

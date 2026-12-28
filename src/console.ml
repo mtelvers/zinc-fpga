@@ -1,4 +1,6 @@
-(* An 80x25 text console on the VGA port: 8x16 characters (Font) at 640x400,
+(* An 80x25 text console on the VGA port, over a 320x200 bitmap of 16
+   colours (Io_map's gfx registers: plotting, reading back, and filling
+   rectangles a pixel a cycle; each pixel 2x2 on the screen): 8x16 characters (Font) at 640x400,
    70 Hz, the timing of a PC's text mode, with a pixel every
    [cycles_per_pixel] cycles of the system clock (25 MHz from 50).
 
@@ -174,6 +176,54 @@ let create
             ]
         ]
     ];
+  (* {1 Graphics} *)
+  let gfx_mode = Variable.reg spec ~width:2 in
+  let point_addr = Variable.reg spec ~width:16 in
+  let fill_busy = Variable.reg spec ~width:1 in
+  let fx = Variable.reg spec ~width:9 in
+  let fy = Variable.reg spec ~width:8 in
+  let fx0 = Variable.reg spec ~width:9 in
+  let fx1 = Variable.reg spec ~width:9 in
+  let fy1 = Variable.reg spec ~width:8 in
+  let from_x = Variable.reg spec ~width:9 in
+  let from_y = Variable.reg spec ~width:8 in
+  let fill_colour = Variable.reg spec ~width:4 in
+  (* y * 320 + x *)
+  let fb_address ~x ~y =
+    let y16 = uresize y 16 in
+    sll y16 8 +: sll y16 6 +: uresize x 16
+  in
+  let px = sel_bottom io.wdata 9
+  and py = sel_bottom (srl io.wdata 9) 8
+  and pc = sel_bottom (srl io.wdata 17) 4 in
+  let plot = io.we &: is Io_map.gfx_plot &: (px <:. Io_map.gfx_width) &: (py <:. Io_map.gfx_height) in
+  let min a b = mux2 (a <: b) a b
+  and max a b = mux2 (a <: b) b a in
+  compile
+    [ when_ (io.we &: is Io_map.gfx_mode) [ gfx_mode <-- sel_bottom io.wdata 2 ]
+    ; when_ (io.we &: is Io_map.gfx_point) [ point_addr <-- fb_address ~x:px ~y:py ]
+    ; when_ (io.we &: is Io_map.gfx_from) [ from_x <-- px; from_y <-- py ]
+    ; if_
+        (io.we &: is Io_map.gfx_fill)
+        (let clip_x v = mux2 (v >=:. Io_map.gfx_width) (of_int ~width:9 (Io_map.gfx_width - 1)) v
+         and clip_y v = mux2 (v >=:. Io_map.gfx_height) (of_int ~width:8 (Io_map.gfx_height - 1)) v in
+         let x0 = clip_x (min from_x.value px)
+         and x1 = clip_x (max from_x.value px)
+         and y0 = clip_y (min from_y.value py)
+         and y1 = clip_y (max from_y.value py) in
+         [ fx <-- x0; fx0 <-- x0; fx1 <-- x1; fy <-- y0; fy1 <-- y1; fill_colour <-- pc; fill_busy <--. 1 ])
+        [ (* a pixel a cycle, when the program isn't plotting *)
+          when_
+            (fill_busy.value &: ~:plot)
+            [ if_
+                (fx.value ==: fx1.value)
+                [ fx <-- fx0.value
+                ; if_ (fy.value ==: fy1.value) [ fill_busy <--. 0 ] [ fy <-- fy.value +:. 1 ]
+                ]
+                [ fx <-- fx.value +:. 1 ]
+            ]
+        ]
+    ];
   let divider = Variable.reg spec ~width:(Int.ceil_log2 (cycles_per_pixel + 1)) in
   let pixel_enable = divider.value ==:. cycles_per_pixel - 1 in
   let h = Variable.reg spec ~width:10 in
@@ -227,6 +277,30 @@ let create
         |]
       ()
   in
+  (* The bitmap: written by plots and fills; read by the beam (a pixel
+     2x2) and by the program (gfx_point). *)
+  let fb =
+    Ram.create
+      ~name:"bitmap"
+      ~attributes:[ Rtl_attribute.Vivado.Ram_style.block ]
+      ~collision_mode:Read_before_write
+      ~size:65536
+      ~write_ports:
+        [| { write_clock = clock
+           ; write_address = mux2 plot (fb_address ~x:px ~y:py) (fb_address ~x:fx.value ~y:fy.value)
+           ; write_enable = plot |: fill_busy.value
+           ; write_data = mux2 plot pc fill_colour.value
+           }
+        |]
+      ~read_ports:
+        [| { read_clock = clock
+           ; read_address = fb_address ~x:(sel_bottom (srl h 1) 9) ~y:(sel_bottom (srl v 1) 8)
+           ; read_enable = vdd
+           }
+         ; { read_clock = clock; read_address = point_addr.value; read_enable = vdd }
+        |]
+      ()
+  in
   (* Stage 1: the character's row of pixels, from the font. *)
   let cell = ports.(0) in
   let glyph_row =
@@ -254,11 +328,18 @@ let create
   (* The cursor is in the terminal's colour, not its cell's: a cell nothing
      has written is black on black, and the cursor was invisible there. *)
   let cursor_colour = colour (sel_bottom tty_colour 4) in
+  let bitmap = colour (delay fb.(0)) in
+  let mode = gfx_mode.value in
+  let behind = mux2 (mode ==:. 0) background bitmap in
+  let text_shown = mode <>:. 2 in
   let rgb =
     delay
       (mux2
          active2
-         (mux2 at_cursor cursor_colour (mux2 lit foreground background))
+         (mux2
+            (at_cursor &: text_shown)
+            cursor_colour
+            (mux2 (lit &: text_shown) foreground behind))
          (zero 12))
   in
   let io_reg_value =
@@ -271,8 +352,15 @@ let create
          (mux2
             (is Io_map.console_frame)
             (uresize frame.value 32)
-            (mux2 (is Io_map.tty) (uresize ~:(from_program.full) 32) (zero 32))))
+            (mux2
+               (is Io_map.tty)
+               (uresize ~:(from_program.full) 32)
+               (mux2
+                  (is Io_map.gfx_fill)
+                  (uresize fill_busy.value 32)
+                  (mux2 (is Io_map.gfx_mode) (uresize gfx_mode.value 32) (zero 32))))))
   in
+  let was_point = reg spec ~enable:io.re (is Io_map.gfx_point) in
   let was_cells = reg spec ~enable:io.re in_cells in
   let reg_read = reg spec ~enable:io.re io_reg_value in
   { O.red = rgb.:[11, 8]
@@ -280,7 +368,7 @@ let create
   ; blue = rgb.:[3, 0]
   ; hsync = delay (delay (delay hsync))
   ; vsync = delay (delay (delay vsync))
-  ; rdata = mux2 was_cells (uresize ports.(1) 32) reg_read
+  ; rdata = mux2 was_cells (uresize ports.(1) 32) (mux2 was_point (uresize fb.(1) 32) reg_read)
   ; pixel = delay (delay (delay (active &: pixel_enable)))
   }
 ;;

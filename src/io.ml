@@ -24,6 +24,7 @@ module I = struct
     ; stdio_value : 'a
     ; inject_valid : 'a (* from the host: a byte as if from the keyboard *)
     ; inject_byte : 'a [@bits 8]
+    ; boot_ms : 'a [@bits 32] (* the board's: Io_map.boot_ms *)
     }
   [@@deriving hardcaml]
 end
@@ -71,7 +72,7 @@ let create ?(ps2_idle_cycles = 100_000) ~clock ~clear (core : _ Core.O.t) (i : _
   let keys =
     Fifo.create
       ~showahead:true
-      ~capacity:64
+      ~capacity:2048 (* typing ahead while the toplevel is busy: one block RAM *)
       ~clock
       ~clear
       ~wr:(key.valid |: i.inject_valid)
@@ -108,7 +109,10 @@ let create ?(ps2_idle_cycles = 100_000) ~clock ~clear (core : _ Core.O.t) (i : _
                (mux2
                   (is Io_map.tty_in)
                   editor.value
-                  (mux2 (is Io_map.tty_line) (uresize editor.remaining 32) (zero 32))))))
+                  (mux2
+                     (is Io_map.tty_line)
+                     (uresize editor.remaining 32)
+                     (mux2 (is Io_map.boot_ms) i.boot_ms (zero 32)))))))
   in
   { O.interrupt = editor.interrupt
   ; red = console.red

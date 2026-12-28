@@ -59,6 +59,28 @@ let tty = 0x0104
 let tty_in = 0x0105
 let tty_colour = 0x0106
 let tty_line = 0x0107
+
+(* Milliseconds from the FPGA's configuration (or reset) to the core's start
+   by the boot from the SD card; 0 if it didn't boot so. *)
+let boot_ms = 0x0108
+
+(* Graphics (src/console.ml): a 320x200 bitmap of 16 colours (the console's
+   palette), each pixel 2x2 on the screen. A point is packed y lsl 9 lor x;
+   with a colour, c lsl 17 lor y lsl 9 lor x.
+     gfx_mode    0 text, 1 the bitmap with the text over it (its
+                 background transparent), 2 the bitmap alone
+     gfx_plot    write: a pixel (colour and point)
+     gfx_point   write: a point; read: its colour
+     gfx_from    write: a corner (a point)
+     gfx_fill    write: the opposite corner, with a colour: fills the
+                 rectangle, a pixel a cycle; read: 1 while filling *)
+let gfx_mode = 0x0110
+let gfx_plot = 0x0111
+let gfx_point = 0x0112
+let gfx_from = 0x0113
+let gfx_fill = 0x0114
+let gfx_width = 320
+let gfx_height = 200
 let keyboard = 0x0200
 let sd_control = 0x0300
 let sd_data = 0x0301

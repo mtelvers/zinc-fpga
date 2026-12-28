@@ -204,6 +204,7 @@ let run
           ; stdio_value = Signal.gnd
           ; inject_valid = Signal.gnd
           ; inject_byte = Signal.zero 8
+          ; boot_ms = Signal.zero 32
           }
         in
         Signal.(io_rdata <== io.rdata);

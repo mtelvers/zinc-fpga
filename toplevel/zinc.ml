@@ -373,3 +373,48 @@ let edit file =
   io_write console_cursor cursor;
   io_write stdio console
 ;;
+
+(* {1 Help, and the welcome on a board alone} *)
+
+(* For lessons (toplevel/lessons): text, and a pause for Enter. *)
+let say s = print_string s
+
+let pause () =
+  print_string "\n  [Enter] ";
+  ignore (read_line ())
+;;
+
+let boot_ms = 0x0108
+
+let help () =
+  print_string
+    {|ZINC: OCaml 5.5 on a processor whose instruction set is OCaml's bytecode.
+
+  1 + 2;;                 a phrase: typed, compiled, run; ;; ends it
+  Zinc.edit "f.ml";;      the editor: Ctrl-S save, Ctrl-Q quit, Ctrl-K cut
+  #use "f.ml";;           run a file           Ctrl-C   stop a computation
+  Zinc.ls ();;  Zinc.cat "f";;  Zinc.rm "f";;  Zinc.cd "d";;  Zinc.pwd ();;
+                          files on the SD card (FAT32: a PC reads it too)
+  #use "lesson1.ml";;     lessons 1 to 5: values, lists, effects, files, pictures
+  open Graphics;;  open_graph "";;  fill_circle 160 100 50;;   OCaml's Graphics
+  #quit;;                 start again
+
+  Eio and the web, from a library directory on the card (tools/eio-lib.sh):
+  #directory "/lib/eio";;  #use "zinc_eio.ml";;  #mod_use "web.ml";;
+  Web.get "http://example.com/";;   Web.serve (fun path -> "<h1>Hi</h1>");;
+|}
+;;
+
+(* On a board alone (the console is stdio), a word before the toplevel's
+   banner: how long the boot took, and where to start. *)
+let () =
+  if io_read stdio land 1 = 1
+  then (
+    let loaded = float_of_int (io_read boot_ms) /. 1000.0 in
+    Printf.printf
+      "ZINC, an OCaml computer: loaded in %.1f s, started in %.1f s.\n\
+       Zinc.help ();; for what's here.\n\n\
+       %!"
+      loaded
+      (Sys.time ()))
+;;

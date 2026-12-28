@@ -142,8 +142,14 @@ CPU RESET, and it boots from the card onto the VGA screen and keyboard.
 tools/zinc-pi.sh sd-write _build/default/toplevel/ocaml-toplevel.byte
 ```
 
-Files are the card's FAT32 partition's (readable on a PC too), and
-`Zinc` has an editor and a few shell-like helpers:
+It greets you with how long it took to boot; `Zinc.help ();;` shows what's
+there, and five lessons travel in its image (`#use "lesson1.ml";;`: values
+and functions, lists and recursion, effects, files and Marshal, pictures).
+OCaml's `Graphics` is built in, on a 320x200 bitmap of 16 colours with the
+text console over it: `open Graphics;; open_graph "";; fill_circle 160 100
+50;;`. A simple
+phrase takes about 20 ms. Files are the card's FAT32 partition's (readable
+on a PC too), and `Zinc` has an editor and a few shell-like helpers:
 
 ```
 # Zinc.edit "hello.ml";;      (* Ctrl-S save, Ctrl-Q quit, Ctrl-K cut a line *)
