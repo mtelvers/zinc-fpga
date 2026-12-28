@@ -50,95 +50,9 @@ let cd dir = Sys.chdir dir
 let pwd () = print_endline (Sys.getcwd ())
 let mkdir dir = Sys.mkdir dir 0o755
 
-(* {1 The keyboard, raw} *)
+(* {1 The keyboard, raw: Zinc_keys} *)
 
-(* (code, plain, shifted): UK layout, as Zinc_isa.Keymap *)
-let keys =
-  [ 0x16, '1', '!'; 0x25, '4', '$'; 0x2E, '5', '%'; 0x36, '6', '^'; 0x3D, '7', '&'
-  ; 0x3E, '8', '*'; 0x46, '9', '('; 0x45, '0', ')'; 0x4E, '-', '_'; 0x55, '=', '+'
-  ; 0x15, 'q', 'Q'; 0x1D, 'w', 'W'; 0x24, 'e', 'E'; 0x2D, 'r', 'R'; 0x2C, 't', 'T'
-  ; 0x35, 'y', 'Y'; 0x3C, 'u', 'U'; 0x43, 'i', 'I'; 0x44, 'o', 'O'; 0x4D, 'p', 'P'
-  ; 0x54, '[', '{'; 0x5B, ']', '}'; 0x1C, 'a', 'A'; 0x1B, 's', 'S'; 0x23, 'd', 'D'
-  ; 0x2B, 'f', 'F'; 0x34, 'g', 'G'; 0x33, 'h', 'H'; 0x3B, 'j', 'J'; 0x42, 'k', 'K'
-  ; 0x4B, 'l', 'L'; 0x4C, ';', ':'; 0x1A, 'z', 'Z'; 0x22, 'x', 'X'; 0x21, 'c', 'C'
-  ; 0x2A, 'v', 'V'; 0x32, 'b', 'B'; 0x31, 'n', 'N'; 0x3A, 'm', 'M'; 0x41, ',', '<'
-  ; 0x49, '.', '>'; 0x4A, '/', '?'; 0x29, ' ', ' '; 0x0E, '`', '\xac'; 0x1E, '2', '"'
-  ; 0x26, '3', '\xa3'; 0x52, '\'', '@'; 0x5D, '#', '~'; 0x61, '\\', '|'
-  ]
-;;
-
-type key =
-  | Char of char
-  | Ctrl of char
-  | Enter
-  | Backspace
-  | Delete
-  | Tab
-  | Escape
-  | Up
-  | Down
-  | Left
-  | Right
-  | Home
-  | End
-  | Page_up
-  | Page_down
-
-let shift = ref false
-let ctrl = ref false
-let caps = ref false
-
-(* The next key pressed (modifiers tracked), waiting for one. *)
-let rec next_key () =
-  let rec byte () =
-    let v = io_read keyboard in
-    if v = 0 then byte () else v land 0xFF
-  in
-  let b = byte () in
-  let extended = b = 0xE0 in
-  let b = if extended then byte () else b in
-  let release = b = 0xF0 in
-  let b = if release then byte () else b in
-  match b with
-  | 0x12 | 0x59 ->
-    shift := not release;
-    next_key ()
-  | 0x14 ->
-    ctrl := not release;
-    next_key ()
-  | _ when release -> next_key ()
-  | 0x58 ->
-    caps := not !caps;
-    next_key ()
-  | _ when extended ->
-    (match b with
-     | 0x75 -> Up
-     | 0x72 -> Down
-     | 0x6B -> Left
-     | 0x74 -> Right
-     | 0x6C -> Home
-     | 0x69 -> End
-     | 0x7D -> Page_up
-     | 0x7A -> Page_down
-     | 0x71 -> Delete
-     | 0x5A -> Enter
-     | 0x4A -> Char '/'
-     | _ -> next_key ())
-  | 0x5A -> Enter
-  | 0x66 -> Backspace
-  | 0x0D -> Tab
-  | 0x76 -> Escape
-  | _ ->
-    (match List.find_opt (fun (k, _, _) -> k = b) keys with
-     | None -> next_key ()
-     | Some (_, plain, shifted) ->
-       if !ctrl && plain >= 'a' && plain <= 'z'
-       then Ctrl plain
-       else (
-         let letter = plain >= 'a' && plain <= 'z' in
-         let up = if letter then !shift <> !caps else !shift in
-         Char (if up then shifted else plain)))
-;;
+open Zinc_keys
 
 (* {1 The screen} *)
 
@@ -266,6 +180,8 @@ let edit file =
   let cursor = io_read console_cursor in
   let console = io_read stdio in
   io_write stdio 0;
+  ctrl_c_breaks := false;
+  drop ();
   io_write console_origin 0;
   Array.fill shown 0 rows "\255";
   let quitting = ref false in
@@ -367,11 +283,13 @@ let edit file =
      io_write console_origin origin;
      io_write console_cursor cursor;
      io_write stdio console;
+     ctrl_c_breaks := true;
      raise e);
   Array.iteri (fun i v -> io_write (cells + i) v) saved;
   io_write console_origin origin;
   io_write console_cursor cursor;
-  io_write stdio console
+  io_write stdio console;
+  ctrl_c_breaks := true
 ;;
 
 (* {1 Help, and the welcome on a board alone} *)

@@ -45,8 +45,10 @@ let () = Zinc.pause ();;
 let () = Zinc.say {|
 Text too: moveto 10 10;; draw_string "Hello";;
 hide_text ();; shows the picture alone, show_text ();; brings the text
-back, and close_graph ();; goes back to text. Try your own: a house, a
-face, a chess board (fill_rect in two loops).
+back, and close_graph ();; goes back to text. Keys, for games:
+read_key () waits for one, key_pressed () only looks (Ctrl-C still stops
+a program). Try your own: a house, a face, a chess board (fill_rect in two
+loops), or a dot you steer with the keys w, a, s and d.
 |};;
 set_color black;;
 moveto 10 10;;

@@ -237,16 +237,22 @@ let input_scan_line (chan : Obj.t) : int =
     if newline then n else -n)
 ;;
 
+(* stdout and stderr here (the core writes them itself while the console
+   is stdio): the console's keyboard is raw (Graphics's events, stdio 0),
+   but the screen is still the place for output. Fw_entries sets it. *)
+let console_output : (Bytes.t -> int -> int -> unit) ref = ref (fun _ _ _ -> bad_fd ())
+let is_console chan = let fd = fd_of chan in fd = 1 || fd = 2
+
 let output (chan : Obj.t) (buf : Bytes.t) (ofs : int) (len : int) : unit =
-  write_bytes (channel chan) buf ofs len
+  if is_console chan then !console_output buf ofs len else write_bytes (channel chan) buf ofs len
 ;;
 
 let output_char (chan : Obj.t) (c : int) : unit =
   Bytes.set one 0 (Char.unsafe_chr c);
-  write_bytes (channel chan) one 0 1
+  if is_console chan then !console_output one 0 1 else write_bytes (channel chan) one 0 1
 ;;
 
-let flush (chan : Obj.t) : unit = sync (channel chan)
+let flush (chan : Obj.t) : unit = if not (is_console chan) then sync (channel chan)
 
 let close_channel (chan : Obj.t) : unit =
   let fd = fd_of chan in

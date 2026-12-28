@@ -1034,10 +1034,21 @@
  (copy ../../toplevel/zinc.ml zinc.ml))
 
 (rule
+ (copy ../../toplevel/zinc_keys.ml zinc_keys.ml))
+
+(rule
  (targets edit_test.byte)
- (deps zinc.ml edit_test.ml)
+ (deps zinc_keys.ml zinc.ml edit_test.ml)
  (action
-  (run %{bin:ocamlc} -use-runtime %{dep:../../tools/i686/ocamlrund} zinc.ml edit_test.ml -o %{targets})))
+  (run
+   %{bin:ocamlc}
+   -use-runtime
+   %{dep:../../tools/i686/ocamlrund}
+   zinc_keys.ml
+   zinc.ml
+   edit_test.ml
+   -o
+   %{targets})))
 
 (rule
  (targets edit_test.trace)
@@ -1080,3 +1091,29 @@
  (targets graphics_test.trace)
  (action
   (write-file graphics_test.trace "")))
+
+(rule
+ (copy ../../toplevel/graphics.ml graphics.ml))
+
+(rule
+ (copy ../../src/font.ml zinc_font.ml))
+
+(rule
+ (targets keys_test.byte)
+ (deps zinc_font.ml zinc_keys.ml graphics.ml keys_test.ml)
+ (action
+  (run
+   %{bin:ocamlc}
+   -use-runtime
+   %{dep:../../tools/i686/ocamlrund}
+   zinc_font.ml
+   zinc_keys.ml
+   graphics.ml
+   keys_test.ml
+   -o
+   %{targets})))
+
+(rule
+ (targets keys_test.trace)
+ (action
+  (write-file keys_test.trace "")))

@@ -28,15 +28,19 @@
  (copy ../src/font.ml zinc_font.ml))
 
 (rule
- (targets ocaml-toplevel.byte zinc.cmi graphics.cmi)
- (deps zinc_font.ml graphics.ml zinc.ml prims.txt)
+ (targets ocaml-toplevel.byte zinc.cmi graphics.cmi zinc_keys.cmi)
+ (deps zinc_font.ml zinc_keys.ml graphics.ml zinc.ml zinc_hooks.ml prims.txt)
  (action
   (run
    %{bin:ocamlmktop}
    -use-prims
    prims.txt
+   -I
+   +compiler-libs
    zinc_font.ml
+   zinc_keys.ml
    graphics.ml
    zinc.ml
+   zinc_hooks.ml
    -o
    ocaml-toplevel.byte)))

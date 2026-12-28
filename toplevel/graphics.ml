@@ -355,3 +355,96 @@ let synchronize () = ()
 let display_mode (_ : bool) = ()
 let remember_mode (_ : bool) = ()
 let sound (_ : int) (_ : int) = ()
+
+(* {1 Events: the keyboard (no mouse)}
+
+   The event functions take the keyboard raw (the console's line editor
+   off: what's typed isn't echoed), until the toplevel reads its next
+   phrase (Zinc_hooks). Ctrl-C still stops a program (Sys.Break). Keys
+   without a character (arrows...) are dropped. *)
+
+type status =
+  { mouse_x : int
+  ; mouse_y : int
+  ; button : bool
+  ; keypressed : bool
+  ; key : char
+  }
+
+type event =
+  | Button_down
+  | Button_up
+  | Key_pressed
+  | Mouse_motion
+  | Poll
+
+(* Only where the console is stdio (a board alone): with a host, stdin is
+   the host's and the keyboard is raw already. *)
+let raw () =
+  if (not !Zinc_keys.raw_for_graphics) && io_read Zinc_keys.stdio land 1 = 1
+  then (
+    Zinc_keys.drop ();
+    Zinc_keys.raw_for_graphics := true;
+    io_write Zinc_keys.stdio 0)
+;;
+
+let char_of_key : Zinc_keys.key -> char option = function
+  | Char c -> Some c
+  | Ctrl c -> Some (Char.chr (Char.code c - Char.code 'a' + 1))
+  | Enter -> Some '\r'
+  | Backspace -> Some '\b'
+  | Tab -> Some '\t'
+  | Escape -> Some '\027'
+  | Delete -> Some '\127'
+  | Up | Down | Left | Right | Home | End | Page_up | Page_down -> None
+;;
+
+(* The next character waiting, if any (other keys dropped). *)
+let rec peek () =
+  if Zinc_keys.pending ()
+  then (
+    match char_of_key (Queue.peek Zinc_keys.decoded) with
+    | Some c -> Some c
+    | None ->
+      ignore (Queue.pop Zinc_keys.decoded);
+      peek ())
+  else None
+;;
+
+let key_pressed () =
+  raw ();
+  Option.is_some (peek ())
+;;
+
+let rec read_key () =
+  raw ();
+  match peek () with
+  | Some c ->
+    ignore (Queue.pop Zinc_keys.decoded);
+    c
+  | None -> read_key ()
+;;
+
+let mouse_pos () = 0, 0
+let button_down () = false
+
+let wait_next_event events =
+  let status ~keypressed ~key = { mouse_x = 0; mouse_y = 0; button = false; keypressed; key } in
+  if List.mem Poll events
+  then (
+    raw ();
+    match peek () with
+    | Some c -> status ~keypressed:true ~key:c
+    | None -> status ~keypressed:false ~key:'\000')
+  else (* Key_pressed, or only mouse events, which never come: a key *)
+    status ~keypressed:true ~key:(read_key ())
+;;
+
+let loop_at_exit events handler =
+  try
+    while true do
+      handler (wait_next_event events)
+    done
+  with
+  | Exit -> ()
+;;
