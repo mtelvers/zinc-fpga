@@ -314,6 +314,7 @@ let help () =
   Zinc.ls ();;  Zinc.cat "f";;  Zinc.rm "f";;  Zinc.cd "d";;  Zinc.pwd ();;
                           files on the SD card (FAT32: a PC reads it too)
   #use "lesson1.ml";;     lessons 1 to 6: from values to pictures and sound
+  #use "snake.ml";;       a game: w a s d to steer, q to stop
   open Graphics;;  open_graph "";;  fill_circle 160 100 50;;   OCaml's Graphics
   Board.leds 0xFF;;  Board.switches ();;  Board.display 0xCAFE;;
   Board.beep 440 0.5;;    the board's lights, switches, display and sound
