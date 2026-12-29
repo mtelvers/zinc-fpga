@@ -205,6 +205,8 @@ let run
           ; inject_valid = Signal.gnd
           ; inject_byte = Signal.zero 8
           ; boot_ms = Signal.zero 32
+          ; switches = Signal.zero 16
+          ; buttons = Signal.zero 5
           }
         in
         Signal.(io_rdata <== io.rdata);

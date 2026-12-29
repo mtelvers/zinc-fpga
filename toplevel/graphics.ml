@@ -354,7 +354,16 @@ let auto_synchronize (_ : bool) = ()
 let synchronize () = ()
 let display_mode (_ : bool) = ()
 let remember_mode (_ : bool) = ()
-let sound (_ : int) (_ : int) = ()
+(* A note on the board's audio output: [freq] Hz for [ms] milliseconds
+   (Io_map.tone: the half period at 50 MHz). *)
+let sound freq ms =
+  io_write 0x0604 (if freq <= 0 then 0 else 25_000_000 / freq);
+  let until = Sys.time () +. (float_of_int ms /. 1000.0) in
+  while Sys.time () < until do
+    ()
+  done;
+  io_write 0x0604 0
+;;
 
 (* {1 Events: the keyboard (no mouse)}
 

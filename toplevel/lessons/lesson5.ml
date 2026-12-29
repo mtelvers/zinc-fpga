@@ -49,6 +49,7 @@ back, and close_graph ();; goes back to text. Keys, for games:
 read_key () waits for one, key_pressed () only looks (Ctrl-C still stops
 a program). Try your own: a house, a face, a chess board (fill_rect in two
 loops), or a dot you steer with the keys w, a, s and d.
+Then #use "lesson6.ml";; for the board's lights, switches and sound.
 |};;
 set_color black;;
 moveto 10 10;;

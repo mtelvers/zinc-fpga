@@ -28,7 +28,8 @@ let () = Zinc.say {|
 Any value can be saved whole with Marshal, and read back later:
 
   let scores = [ ("ada", 42); ("alan", 37) ];;
-  let oc = open_out_bin "scores.bin" in Marshal.to_channel oc scores []; close_out oc;;
+  let oc = open_out_bin "scores.bin" in
+  Marshal.to_channel oc scores []; close_out oc;;
   let ic = open_in_bin "scores.bin";;
   (Marshal.from_channel ic : (string * int) list);;
 |};;
@@ -41,5 +42,6 @@ let () = Zinc.say {|
 Zinc.ls ();; shows them. To write programs, use the editor:
   Zinc.edit "hello.ml";;   (Ctrl-S saves, Ctrl-Q quits)
   #use "hello.ml";;
-That's the whole loop: edit, save, #use, repeat. #use "lesson5.ml";; for pictures.
+That's the whole loop: edit, save, #use, repeat.
+#use "lesson5.ml";; for pictures.
 |};;

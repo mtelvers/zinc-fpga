@@ -76,6 +76,8 @@ module I = struct
     ; eth_rxd : 'a [@bits 2] [@rtlname "ETH_RXD"]
     ; eth_rxerr : 'a [@rtlname "ETH_RXERR"]
     ; sw0 : 'a [@rtlname "SW0"] (* up: boot from the SD card without a host *)
+    ; sw_hi : 'a [@bits 15] [@rtlname "SW_HI"] (* SW15..SW1, the program's *)
+    ; btn : 'a [@bits 5] [@rtlname "BTN"] (* down, right, left, up, centre *)
     }
   [@@deriving hardcaml]
 end
@@ -106,6 +108,8 @@ module O = struct
     ; eth_txen : 'a [@rtlname "ETH_TXEN"]
     ; eth_txd : 'a [@bits 2] [@rtlname "ETH_TXD"]
     ; eth_refclk : 'a [@rtlname "ETH_REFCLK"] (* from the clocking, in create_top *)
+    ; aud_pwm : 'a [@rtlname "AUD_PWM"] (* open drain, in the top level: 1 floats *)
+    ; aud_sd : 'a [@rtlname "AUD_SD"] (* the amplifier on *)
     }
   [@@deriving hardcaml]
 end
@@ -412,6 +416,8 @@ let create_with
       ; inject_valid = inject.value
       ; inject_byte = sel_bottom data 8
       ; boot_ms = boot_ms.value
+      ; switches = i.sw_hi @: i.sw0
+      ; buttons = i.btn
       }
   in
   io_rdata <== io.rdata;
@@ -740,21 +746,26 @@ let create_with
          ]
          @ reply ~bytes:1 (mux2 machine.busy (char 'M') (char 'T')))
     ];
-  let shown = mux2 display_set.value display.value steps.value in
+  let shown =
+    mux2 io.display_owned io.display (mux2 display_set.value display.value steps.value)
+  in
   let seven = Seven_seg.create spec shown in
   let segment n = seven.seg.:(n) in
   ( { O.led =
-        concat_msb
-          [ core.opcode
-          ; sw0
-          ; from_sd.value
-          ; dram.init_done
-          ; machine.busy
-          ; core.uncaught
-          ; core.unimplemented
-          ; core.halted
-          ; core.running
-          ]
+        mux2
+          io.leds_owned
+          io.leds
+          (concat_msb
+             [ core.opcode
+             ; sw0
+             ; from_sd.value
+             ; dram.init_done
+             ; machine.busy
+             ; core.uncaught
+             ; core.unimplemented
+             ; core.halted
+             ; core.running
+             ])
     ; uart_tx = tx.tx
     ; an = seven.an
     ; ca = segment 0
@@ -770,6 +781,8 @@ let create_with
     ; vga_b = io.blue
     ; vga_hs = io.hsync
     ; vga_vs = io.vsync
+    ; aud_pwm = io.tone
+    ; aud_sd = io.tone_on
     ; sd_reset = gnd
     ; (* The SD card is the loader's while it's loading. *)
       sd_sck = mux2 sd_boot.active sd_boot.sck io.sd_sck

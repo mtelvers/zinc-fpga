@@ -79,6 +79,20 @@ let gfx_plot = 0x0111
 let gfx_point = 0x0112
 let gfx_from = 0x0113
 let gfx_fill = 0x0114
+(* The board's own (src/io.ml):
+     leds      16 LEDs: once written, the program's (until reset), not the
+               machine's status
+     switches  read: SW15..SW0
+     buttons   read: bit 0 centre, 1 up, 2 left, 3 right, 4 down
+     display   the 7-segment display: 8 hex digits (once written, the
+               program's)
+     tone      a square wave on the audio output: the half period in
+               clock cycles (50 MHz: 25_000_000 / Hz), 0 silence *)
+let leds = 0x0600
+let switches = 0x0601
+let buttons = 0x0602
+let display = 0x0603
+let tone = 0x0604
 let gfx_width = 320
 let gfx_height = 200
 let keyboard = 0x0200

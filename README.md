@@ -143,11 +143,13 @@ tools/zinc-pi.sh sd-write _build/default/toplevel/ocaml-toplevel.byte
 ```
 
 It greets you with how long it took to boot; `Zinc.help ();;` shows what's
-there, and five lessons travel in its image (`#use "lesson1.ml";;`: values
-and functions, lists and recursion, effects, files and Marshal, pictures).
+there, and six lessons travel in its image (`#use "lesson1.ml";;`: values
+and functions, lists and recursion, effects, files and Marshal, pictures, the board).
 OCaml's `Graphics` is built in, on a 320x200 bitmap of 16 colours with the
 text console over it: `open Graphics;; open_graph "";; fill_circle 160 100
-50;;`. A simple
+50;;`. `Board` drives the board's own: its LEDs, switches, buttons, 7-segment
+display and a tone on the audio output (`Board.leds 0xFF;;`,
+`Board.beep 440 0.5;;`); lesson 6 is about them. A simple
 phrase takes about 20 ms. Files are the card's FAT32 partition's (readable
 on a PC too), and `Zinc` has an editor and a few shell-like helpers:
 

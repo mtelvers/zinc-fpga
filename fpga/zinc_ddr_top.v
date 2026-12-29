@@ -27,6 +27,10 @@ module top (
     input  wire  [1:0] ETH_RXD,
     input  wire        ETH_RXERR,
     input  wire        SW0,
+    input  wire [15:1] SW,
+    input  wire        BTNC, BTNU, BTNL, BTNR, BTND,
+    output wire        AUD_PWM,
+    output wire        AUD_SD,
     output wire        ETH_RSTN,
     output wire        ETH_TXEN,
     output wire  [1:0] ETH_TXD,
@@ -103,6 +107,11 @@ module top (
       .wb_ctrl_we(wb_we)
   );
 
+  // The audio output is open drain (the board's filter pulls it up): low,
+  // or let go.
+  wire aud_pwm;
+  assign AUD_PWM = aud_pwm ? 1'bz : 1'b0;
+
   zinc_ddr zinc (
       .CLK100MHZ(CLK100MHZ),
       .CPU_RESETN(CPU_RESETN),
@@ -128,6 +137,10 @@ module top (
       .ETH_RXD(ETH_RXD),
       .ETH_RXERR(ETH_RXERR),
       .SW0(SW0),
+      .SW_HI(SW[15:1]),
+      .BTN({BTND, BTNR, BTNL, BTNU, BTNC}),
+      .AUD_PWM(aud_pwm),
+      .AUD_SD(AUD_SD),
       .ETH_RSTN(ETH_RSTN),
       .ETH_TXEN(ETH_TXEN),
       .ETH_TXD(ETH_TXD),

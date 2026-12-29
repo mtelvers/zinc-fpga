@@ -313,8 +313,10 @@ let help () =
   #use "f.ml";;           run a file           Ctrl-C   stop a computation
   Zinc.ls ();;  Zinc.cat "f";;  Zinc.rm "f";;  Zinc.cd "d";;  Zinc.pwd ();;
                           files on the SD card (FAT32: a PC reads it too)
-  #use "lesson1.ml";;     lessons 1 to 5: values, lists, effects, files, pictures
+  #use "lesson1.ml";;     lessons 1 to 6: from values to pictures and sound
   open Graphics;;  open_graph "";;  fill_circle 160 100 50;;   OCaml's Graphics
+  Board.leds 0xFF;;  Board.switches ();;  Board.display 0xCAFE;;
+  Board.beep 440 0.5;;    the board's lights, switches, display and sound
   #quit;;                 start again
 
   Eio and the web, from a library directory on the card (tools/eio-lib.sh):

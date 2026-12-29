@@ -25,6 +25,8 @@ module I = struct
     ; eth_rxd : 'a [@bits 2] [@rtlname "ETH_RXD"]
     ; eth_rxerr : 'a [@rtlname "ETH_RXERR"]
     ; sw0 : 'a [@rtlname "SW0"]
+    ; sw_hi : 'a [@bits 15] [@rtlname "SW_HI"]
+    ; btn : 'a [@bits 5] [@rtlname "BTN"]
     ; dram_clock : 'a
     ; dram_clear : 'a
     ; init_done : 'a
@@ -89,6 +91,8 @@ let create (i : _ I.t) : _ O.t =
       ; eth_rxd = i.eth_rxd
       ; eth_rxerr = i.eth_rxerr
       ; sw0 = i.sw0
+      ; sw_hi = i.sw_hi
+      ; btn = i.btn
       }
   in
   (* The bridge's two halves hand over with toggles, so they must be reset

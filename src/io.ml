@@ -25,6 +25,8 @@ module I = struct
     ; inject_valid : 'a (* from the host: a byte as if from the keyboard *)
     ; inject_byte : 'a [@bits 8]
     ; boot_ms : 'a [@bits 32] (* the board's: Io_map.boot_ms *)
+    ; switches : 'a [@bits 16]
+    ; buttons : 'a [@bits 5]
     }
   [@@deriving hardcaml]
 end
@@ -43,6 +45,12 @@ module O = struct
     ; eth_txd : 'a [@bits 2]
     ; rdata : 'a [@bits 32]
     ; interrupt : 'a (* Ctrl-C on the keyboard, while the console is stdio *)
+    ; leds : 'a [@bits 16]
+    ; leds_owned : 'a
+    ; display : 'a [@bits 32]
+    ; display_owned : 'a
+    ; tone : 'a (* the square wave's level *)
+    ; tone_on : 'a
     }
   [@@deriving hardcaml]
 end
@@ -57,6 +65,23 @@ let create ?(ps2_idle_cycles = 100_000) ~clock ~clear (core : _ Core.O.t) (i : _
       spec
       ~enable:((core.io_we &: is Io_map.stdio) |: i.stdio_set)
       (mux2 i.stdio_set i.stdio_value (lsb core.io_wdata))
+  in
+  (* The board's: switches and buttons (synchronised), LEDs, the 7-segment
+     display and a tone, the program's once it writes them. *)
+  let sync x = reg spec (reg spec x) in
+  let switches = sync i.switches
+  and buttons = sync i.buttons in
+  let leds = reg spec ~enable:(core.io_we &: is Io_map.leds) (sel_bottom core.io_wdata 16) in
+  let leds_owned = reg_fb spec ~width:1 ~f:(fun o -> o |: (core.io_we &: is Io_map.leds)) in
+  let display = reg spec ~enable:(core.io_we &: is Io_map.display) core.io_wdata in
+  let display_owned = reg_fb spec ~width:1 ~f:(fun o -> o |: (core.io_we &: is Io_map.display)) in
+  let half_period = reg spec ~enable:(core.io_we &: is Io_map.tone) (sel_bottom core.io_wdata 26) in
+  let tone_count =
+    reg_fb spec ~width:26 ~f:(fun c -> mux2 (c >=: half_period -:. 1) (zero 26) (c +:. 1))
+  in
+  let tone_on = half_period <>:. 0 in
+  let tone_level =
+    reg_fb spec ~width:1 ~f:(fun l -> mux2 (tone_on &: (tone_count >=: half_period -:. 1)) ~:l l)
   in
   let port = Io_port.of_core core in
   let echo_valid = Signal.wire 1
@@ -112,7 +137,16 @@ let create ?(ps2_idle_cycles = 100_000) ~clock ~clear (core : _ Core.O.t) (i : _
                   (mux2
                      (is Io_map.tty_line)
                      (uresize editor.remaining 32)
-                     (mux2 (is Io_map.boot_ms) i.boot_ms (zero 32)))))))
+                     (mux2
+                        (is Io_map.boot_ms)
+                        i.boot_ms
+                        (mux2
+                           (is Io_map.leds)
+                           (uresize leds 32)
+                           (mux2
+                              (is Io_map.switches)
+                              (uresize switches 32)
+                              (mux2 (is Io_map.buttons) (uresize buttons 32) (zero 32))))))))))
   in
   { O.interrupt = editor.interrupt
   ; red = console.red
@@ -126,5 +160,11 @@ let create ?(ps2_idle_cycles = 100_000) ~clock ~clear (core : _ Core.O.t) (i : _
   ; eth_tx_en = eth.tx_en
   ; eth_txd = eth.txd
   ; rdata = reg spec ~enable:core.io_re value |: console.rdata |: sd.rdata |: eth.rdata
+  ; leds
+  ; leds_owned
+  ; display
+  ; display_owned
+  ; tone = tone_level
+  ; tone_on
   }
 ;;
