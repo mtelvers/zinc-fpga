@@ -5,10 +5,13 @@ A CPU whose instruction set is OCaml bytecode, written in
 A7-100T. It runs the unmodified OCaml 5.5.2 toplevel, with code and heap in
 the board's DDR2.
 
-OCaml programs on it can also use the board's devices: an 80x25 text
-console on the VGA port, the keyboard, the microSD card and Ethernet. With
-them it gets an address by DHCP, answers ping and serves web pages, all in
-OCaml.
+It's a computer in its own right, like the 1980s micros with BASIC built
+in but with OCaml: from the microSD card it boots in ten seconds to an
+OCaml prompt on a VGA screen and USB keyboard, with an editor, files,
+lessons, OCaml's `Graphics` (320x200, 16 colours), the board's LEDs,
+switches, display and sound, and the network: DHCP, TCP, DNS, NTP and HTTP
+(Eio and cohttp-eio, on ZINC's own Eio backend), all in OCaml.
+[`docs/tour.md`](docs/tour.md) walks through it.
 
 The name comes from Xavier Leroy's 1990 report *The ZINC experiment: an
 economical implementation of the ML language*, which introduced the abstract
